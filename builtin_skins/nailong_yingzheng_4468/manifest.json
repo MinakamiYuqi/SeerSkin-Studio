@@ -1,0 +1,109 @@
+{
+  "id": "nailong_yingzheng_4468",
+  "pid": "4468",
+  "title": "奶龙·始皇帝·嬴政",
+  "pet_name": "始皇帝·嬴政",
+  "author": "作者自制",
+  "tags": [
+    "原皮改模",
+    "帝冕奶龙",
+    "大笑金玉玺"
+  ],
+  "desc": "头戴倾斜金红冕旒冠、手持顶着大笑小金奶龙的传国玉玺，配奶龙托玺掌、握剑圆拳与三趾奶龙脚，保留兵马俑与帝袍原版特效。",
+  "tex_name": "4468._Atlas_",
+  "patch_count": 7,
+  "has_head": true,
+  "patches": [
+    {
+      "id": "body_34",
+      "file": "body_34_266x567.png",
+      "tex_name": "4468._Atlas_",
+      "rect": [
+        3806,
+        566,
+        4072,
+        1133
+      ],
+      "width": 266,
+      "height": 567
+    },
+    {
+      "id": "body_38",
+      "file": "body_38_199x537.png",
+      "tex_name": "4468._Atlas_",
+      "rect": [
+        3195,
+        1067,
+        3394,
+        1604
+      ],
+      "width": 199,
+      "height": 537
+    },
+    {
+      "id": "body_39",
+      "file": "body_39_338x294.png",
+      "tex_name": "4468._Atlas_",
+      "rect": [
+        1474,
+        75,
+        1812,
+        369
+      ],
+      "width": 338,
+      "height": 294
+    },
+    {
+      "id": "body_41",
+      "file": "body_41_333x265.png",
+      "tex_name": "4468._Atlas_",
+      "rect": [
+        4164,
+        1003,
+        4497,
+        1268
+      ],
+      "width": 333,
+      "height": 265
+    },
+    {
+      "id": "body_61",
+      "file": "body_61_290x158.png",
+      "tex_name": "4468._Atlas_",
+      "rect": [
+        7320,
+        2957,
+        7610,
+        3115
+      ],
+      "width": 290,
+      "height": 158
+    },
+    {
+      "id": "body_63",
+      "file": "body_63_216x210.png",
+      "tex_name": "4468._Atlas_",
+      "rect": [
+        5370,
+        1218,
+        5586,
+        1428
+      ],
+      "width": 216,
+      "height": 210
+    },
+    {
+      "id": "body_120",
+      "file": "body_120_105x104.png",
+      "tex_name": "4468._Atlas_",
+      "rect": [
+        6024,
+        565,
+        6129,
+        669
+      ],
+      "width": 105,
+      "height": 104
+    }
+  ]
+}
