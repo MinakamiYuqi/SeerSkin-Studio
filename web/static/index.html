@@ -447,6 +447,44 @@ html, body {
   user-select: text;
 }
 
+/* Mode Extra Grids (Somua & AutoCard) */
+.scene-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px;
+}
+.scene-card {
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;
+  transition: border-color 0.15s, transform 0.12s;
+}
+.scene-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+.scene-thumb {
+  width: 100%; aspect-ratio: 21 / 10; background: #101828; overflow: hidden;
+  display: grid; place-items: center; position: relative;
+}
+.scene-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.card-art-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(162px, 1fr)); gap: 12px;
+}
+.art-card {
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 11px; overflow: hidden; display: flex; flex-direction: column;
+  transition: border-color 0.15s, transform 0.12s;
+}
+.art-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+.art-thumb {
+  width: 100%; aspect-ratio: 340 / 480; background: #101828; overflow: hidden;
+  display: grid; place-items: center; position: relative;
+}
+.art-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.art-thumb.square { aspect-ratio: 1 / 1; }
+.art-thumb.sumo-box { aspect-ratio: 512 / 407; background: #141c2c; }
+.art-thumb.sumo-box img { object-fit: contain; padding: 4px; }
+.art-body { padding: 9px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.art-badge {
+  position: absolute; right: 6px; top: 6px; font-size: 10.5px; font-weight: 700;
+  padding: 2px 7px; border-radius: 999px; background: rgba(12,18,30,0.82); color: #fde68a;
+}
+
 /* Toast */
 .toast {
   position: fixed; right: 24px; top: 72px; z-index: 999;
@@ -458,7 +496,93 @@ html, body {
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.err { border-color: var(--danger); color: var(--danger); }
+
+/* Somua Studio: Spine Stage, DIY Lab & Dialogue Editor */
+.sumo-studio-grid { display: grid; grid-template-columns: 440px 1fr; gap: 18px; align-items: start; }
+@media (max-width: 1100px) { .sumo-studio-grid { grid-template-columns: 1fr; } }
+.sumo-stage-wrap {
+  position: relative; width: 100%; aspect-ratio: 1 / 1; max-width: 440px;
+  border-radius: 14px; border: 1px solid var(--border); overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+}
+.sumo-stage-wrap.bg-checker {
+  background-color: #161e2e;
+  background-image:
+    linear-gradient(45deg, rgba(255,255,255,0.06) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255,255,255,0.06) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.06) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.06) 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+.sumo-stage-wrap.bg-dark { background: radial-gradient(circle at 50% 45%, #1e2a45, #0b1020); }
+.sumo-stage-wrap.bg-light { background: #f8fafc; }
+.sumo-stage-wrap canvas { width: 100%; height: 100%; display: block; }
+.sumo-bubble-preview {
+  position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+  max-width: 84%; padding: 7px 16px; border-radius: 999px;
+  font-size: 14px; font-weight: 800; text-align: center;
+  pointer-events: none; display: none;
+  animation: sumoBubbleFloat 1.8s ease-in-out infinite;
+}
+@keyframes sumoBubbleFloat {
+  0%, 100% { transform: translate(-50%, 0px); }
+  50% { transform: translate(-50%, -3px); }
+}
+.sumo-bubble-preview.style-cute,
+.sumo-bubble-preview:not(.style-meme):not(.style-cyber) {
+  background: #fffdf6; color: #402c23; border: 2.5px solid #5e4438;
+  box-shadow: 0 4px 10px rgba(94,68,56,0.22);
+}
+.sumo-bubble-preview.style-cyber {
+  background: rgba(24,34,66,0.95); color: #f8fbff; border: 2px solid #76a2ff;
+  box-shadow: 0 4px 14px rgba(59,130,246,0.35);
+}
+.sumo-bubble-preview.style-meme {
+  background: transparent; border: none; box-shadow: none; color: #ffffff;
+  font-size: 17px;
+  text-shadow: -2px -2px 0 #382620, 2px -2px 0 #382620, -2px 2px 0 #382620, 2px 2px 0 #382620, 0 2px 4px rgba(0,0,0,0.4);
+}
+/* Searchable Select Widget */
+.ss-wrap { position: relative; width: 100%; min-width: 0; }
+.ss-btn {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; text-align: left; cursor: pointer;
+}
+.ss-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.ss-arrow { opacity: 0.65; font-size: 11px; flex-shrink: 0; }
+.ss-pop {
+  display: none; position: absolute; left: 0; right: 0; top: calc(100% + 4px);
+  z-index: 60; background: var(--bg-card); border: 1px solid var(--accent);
+  border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,0.35); padding: 6px;
+  min-width: 190px;
+}
+.ss-wrap.open .ss-pop { display: block; }
+.ss-search { width: 100%; margin-bottom: 6px; padding: 6px 9px; font-size: 12.5px; }
+.ss-list { max-height: 240px; overflow-y: auto; display: block; }
+.ss-item {
+  display: block; padding: 7px 10px; margin-bottom: 2px; border-radius: 7px;
+  font-size: 13px; line-height: 1.4; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ss-item:hover { background: rgba(99,102,241,0.14); }
+.ss-item.selected { background: rgba(99,102,241,0.24); font-weight: 700; color: var(--accent); }
+.ss-empty { padding: 10px; text-align: center; font-size: 12px; color: var(--text-muted); }
+.diy-parts-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 900px) { .diy-parts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.diy-part-item { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px; }
+.dlg-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 11px 13px; border-radius: 10px; background: var(--bg);
+  border: 1px solid var(--border); margin-bottom: 8px;
+}
+.modal-box {
+  width: min(560px, 92vw); max-height: 88vh; overflow-y: auto;
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+}
 </style>
+<script src="/static/vendor/spine-webgl-4.0.js"></script>
 </head>
 <body>
 <div class="shell">
@@ -487,6 +611,18 @@ html, body {
       </button>
       <button class="nav-btn" data-page="special">
         <span>🧬 多形态改调用</span>
+      </button>
+      <button class="nav-btn" data-page="sumo">
+        <span>🍡 苏摩换肤</span>
+        <span class="nav-pill" id="pill-sumo">NEW</span>
+      </button>
+      <button class="nav-btn" data-page="autocard">
+        <span>🃏 群星牌换肤</span>
+        <span class="nav-pill" id="pill-autocard">NEW</span>
+      </button>
+      <button class="nav-btn" data-page="littlehero">
+        <span>🎭 牌手全能工坊</span>
+        <span class="nav-pill" id="pill-lh">NEW</span>
       </button>
       <button class="nav-btn" data-page="active">
         <span>📦 已生效 &amp; 方案</span>
@@ -853,14 +989,799 @@ html, body {
         </div>
       </section>
 
+      <!-- PAGE 3B: SOMUA (DANGO) SKIN STUDIO -->
+      <section class="page" id="page-sumo">
+        <div class="card">
+          <div class="card-title">
+            <span>🍡 苏摩全能工作台</span>
+            <span class="tag tag-teal">73 团子 Spine · 68 总骨架 9 部件 DIY · 透明 GIF · 300 条台词</span>
+          </div>
+          <p class="card-desc">支持团子动态换肤与自制贴图、全部苏摩动作预览与透明 GIF 表情包导出、9 部件贴贴混血 DIY 捏团子（含预设库与一键写入游戏），以及全部随机台词与触发条件编辑。</p>
+
+          <div class="subtabs">
+            <button class="subtab sumo-subtab active" data-sumosub="swap">1. 团子自由互换</button>
+            <button class="subtab sumo-subtab" data-sumosub="custom">2. 自制立绘 &amp; Spine 改图</button>
+            <button class="subtab sumo-subtab" data-sumosub="anim">3. 🎬 动作预览 &amp; GIF 表情包</button>
+            <button class="subtab sumo-subtab" data-sumosub="diy">4. 🧩 DIY 捏团子（贴贴混血）</button>
+            <button class="subtab sumo-subtab" data-sumosub="dialogues">5. 💬 随机台词 &amp; 触发条件</button>
+          </div>
+
+          <div class="subpanel sumo-subpanel active" id="sumo-sub-swap">
+            <div class="swap-stage">
+              <div class="pet-slot">
+                <div class="avatar-box" id="sumo-ava-target">目标</div>
+                <div style="flex:1;min-width:0">
+                  <label class="field-label">目标苏摩（被替换谁）</label>
+                  <input class="input" id="sumo-in-target" placeholder="在下方图鉴点选，如 dango_108" readonly />
+                  <div style="font-size:12px;color:var(--text-sec);margin-top:5px" id="sumo-lbl-target">请在下方图鉴点击「设为目标」</div>
+                </div>
+              </div>
+              <div class="swap-arrow">←</div>
+              <div class="pet-slot">
+                <div class="avatar-box" id="sumo-ava-source">来源</div>
+                <div style="flex:1;min-width:0">
+                  <label class="field-label">来源苏摩（换成谁的外观）</label>
+                  <input class="input" id="sumo-in-source" placeholder="在下方图鉴点选，如 dango_5000" readonly />
+                  <div style="font-size:12px;color:var(--text-sec);margin-top:5px" id="sumo-lbl-source">请在下方图鉴点击「设为来源」</div>
+                </div>
+              </div>
+            </div>
+            <div class="row" style="margin-top:14px;justify-content:space-between">
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+                <input type="checkbox" id="sumo-chk-portrait" checked /> 同步替换大作战 / 图鉴静态立绘 (512×407)
+              </label>
+              <div class="row">
+                <button class="btn btn-danger btn-sm" onclick="restoreExtraDomain('sumo')">↩️ 还原全部苏摩</button>
+                <button class="btn btn-primary" id="btn-sumo-swap" onclick="doSumoSwap()">⚡ 立即执行苏摩换肤</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="subpanel sumo-subpanel" id="sumo-sub-custom">
+            <div class="grid-2">
+              <div class="card" style="margin-bottom:0;background:var(--bg)">
+                <div class="card-title" style="font-size:14px">🖼️ 自定义大作战 / 图鉴静态立绘 (512×407)</div>
+                <p class="card-desc">选择一只带静态立绘的苏摩和本地 PNG/JPG，自动等比适配至 512×407 透明画布注入。</p>
+                <div style="margin-bottom:10px">
+                  <label class="field-label">目标苏摩立绘</label>
+                  <select class="input" id="sumo-sel-portrait"></select>
+                </div>
+                <div class="row" style="margin-bottom:12px">
+                  <input class="input" id="sumo-custom-portrait-path" style="flex:1" placeholder="选择本地 PNG / JPG 图片..." />
+                  <button class="btn btn-sm" onclick="browseModeFileInto('sumo-custom-portrait-path','png')">📁 选择图片</button>
+                </div>
+                <button class="btn btn-teal" onclick="doSumoCustomPortrait()">✨ 注入自定义立绘</button>
+              </div>
+
+              <div class="card" style="margin-bottom:0;background:var(--bg)">
+                <div class="card-title" style="font-size:14px">🎨 苏摩动态 Spine 贴图导出 / 回填</div>
+                <p class="card-desc">导出任意团子的 Spine 贴图 PNG 用 PS 改绘，再一键回填（自动适配预乘 Alpha）。</p>
+                <div style="margin-bottom:10px">
+                  <label class="field-label">目标团子 Spine</label>
+                  <select class="input" id="sumo-sel-spine"></select>
+                </div>
+                <div class="row" style="margin-bottom:10px">
+                  <button class="btn btn-sm" onclick="doSumoExportSpine()">📤 导出原版 Spine 贴图</button>
+                  <button class="btn btn-sm" id="btn-sumo-open-exp" style="display:none" onclick="openLastSumoExport()">📂 打开导出目录</button>
+                </div>
+                <div class="row" style="margin-bottom:10px">
+                  <input class="input" id="sumo-custom-spine-path" style="flex:1" placeholder="选择改好的 Spine 贴图 PNG..." />
+                  <button class="btn btn-sm" onclick="browseModeFileInto('sumo-custom-spine-path','png')">📁 选择贴图</button>
+                </div>
+                <div class="row" style="justify-content:space-between">
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                    <input type="checkbox" id="sumo-chk-pma" checked /> 预乘 Alpha (pma:true，防边缘黑边)
+                  </label>
+                  <button class="btn btn-primary btn-sm" onclick="doSumoCustomSpine()">⚡ 回填 Spine 贴图</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUBTAB 3: Action Preview & Transparent GIF Sticker Exporter -->
+          <div class="subpanel sumo-subpanel" id="sumo-sub-anim">
+            <div class="sumo-studio-grid">
+              <div>
+                <div class="sumo-stage-wrap bg-checker" id="sumo-anim-stage-wrap">
+                  <div class="sumo-bubble-preview" id="sumo-anim-bubble-preview"></div>
+                  <canvas id="sumo-anim-canvas" width="440" height="440"></canvas>
+                </div>
+                <div style="font-size:12px;color:var(--text-sec);margin-top:8px" id="sumo-anim-status">切换到此页签自动加载 Spine 4.0 总骨架...</div>
+                <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+                  <button class="btn btn-sm" id="btn-anim-play" onclick="sumoStudio.toggleStagePlay('anim')">⏸ 暂停</button>
+                  <label style="font-size:12px;display:flex;align-items:center;gap:4px">缩放
+                    <input type="range" id="sumo-anim-zoom" min="0.5" max="1.8" step="0.05" value="1.0" style="width:82px" oninput="sumoStudio.updateStageControls('anim')" />
+                  </label>
+                  <label style="font-size:12px;display:flex;align-items:center;gap:4px">倍速
+                    <select class="input" id="sumo-anim-speed" style="width:74px;padding:3px 6px" onchange="sumoStudio.updateStageControls('anim')">
+                      <option value="0.5">0.5x</option>
+                      <option value="1.0" selected>1.0x</option>
+                      <option value="1.5">1.5x</option>
+                      <option value="2.0">2.0x</option>
+                    </select>
+                  </label>
+                  <select class="input" id="sumo-anim-bg" style="width:94px;padding:3px 6px" onchange="sumoStudio.updateStageControls('anim')">
+                    <option value="checker" selected>透明棋盘</option>
+                    <option value="dark">深空底</option>
+                    <option value="light">纯白底</option>
+                  </select>
+                  <label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer" title="关闭可导出无黑影的纯净表情包">
+                    <input type="checkbox" id="sumo-anim-shadow" onchange="sumoStudio.updateStageControls('anim')" /> 脚底黑影
+                  </label>
+                </div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:12px">
+                <div class="card" style="margin-bottom:0;background:var(--bg)">
+                  <div class="row" style="gap:10px;margin-bottom:10px">
+                    <div style="width:180px">
+                      <label class="field-label">模型来源</label>
+                      <select class="input" id="sumo-anim-mode" onchange="sumoStudio.onAnimSourceModeChange()">
+                        <option value="master">总骨架 (68只·11动作+表情)</option>
+                        <option value="tuanzi">独立团子 (73只·含幼年/走路/生病)</option>
+                      </select>
+                    </div>
+                    <div style="flex:1" id="sumo-anim-master-wrap">
+                      <label class="field-label">选择总骨架苏摩</label>
+                      <select class="input" id="sumo-anim-sel-master" onchange="sumoStudio.loadSelectedAnimSumo()"></select>
+                    </div>
+                    <div style="flex:1;display:none" id="sumo-anim-tuanzi-wrap">
+                      <label class="field-label">选择独立团子</label>
+                      <select class="input" id="sumo-anim-sel-tuanzi" onchange="sumoStudio.loadSelectedAnimSumo()"></select>
+                    </div>
+                  </div>
+
+                  <div id="sumo-anim-master-controls">
+                    <label class="field-label">动作轨道（Track 0）</label>
+                    <div class="filter-tabs" id="sumo-anim-action-btns" style="margin-bottom:10px"></div>
+                    <label class="field-label">表情叠加层（Track 1，可与任意动作自由组合）</label>
+                    <div class="filter-tabs" id="sumo-anim-expr-btns"></div>
+                  </div>
+                  <div id="sumo-anim-tuanzi-controls" style="display:none">
+                    <label class="field-label">团子动作列表</label>
+                    <div class="filter-tabs" id="sumo-anim-tuanzi-btns"></div>
+                  </div>
+                </div>
+
+                <div class="card" style="margin-bottom:0;background:var(--bg)">
+                  <div class="card-title" style="font-size:14px;margin-bottom:8px">🎞️ 透明背景 GIF 表情包 &amp; PNG 导出</div>
+                  <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap">
+                    <input class="input" id="sumo-anim-bubble" style="flex:1;min-width:160px" placeholder="可选：叠加头顶聊天气泡文字（自动紧贴头顶微浮）" oninput="sumoStudio.syncBubbleOverlay('anim')" />
+                    <select class="input" id="sumo-anim-bubble-style" style="width:128px;padding:4px 8px" onchange="sumoStudio.syncBubbleOverlay('anim')">
+                      <option value="cute" selected>🍡 软萌奶油泡</option>
+                      <option value="meme">😂 斗图大字幕</option>
+                      <option value="cyber">✨ 赛博星光泡</option>
+                    </select>
+                    <button class="btn btn-sm" onclick="sumoStudio.fillRandomBubble('sumo-anim-bubble')">🎲 抽一句台词</button>
+                  </div>
+                  <div class="row" style="gap:10px;margin-bottom:12px;flex-wrap:wrap">
+                    <label style="font-size:12px;display:flex;align-items:center;gap:6px">导出帧率
+                      <select class="input" id="sumo-anim-gif-fps" style="width:92px;padding:4px 8px">
+                        <option value="15">15 FPS</option>
+                        <option value="20" selected>20 FPS</option>
+                        <option value="25">25 FPS</option>
+                        <option value="30">30 FPS</option>
+                      </select>
+                    </label>
+                    <label style="font-size:12px;display:flex;align-items:center;gap:6px">导出尺寸（自动紧裁去留白）
+                      <select class="input" id="sumo-anim-gif-size" style="width:142px;padding:4px 8px">
+                        <option value="360">360px 轻量</option>
+                        <option value="480" selected>480px 高清(推荐)</option>
+                        <option value="600">600px 超清大图</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="row" style="gap:8px;flex-wrap:wrap">
+                    <button class="btn btn-primary" id="sumo-anim-btn-gif" onclick="sumoStudio.exportStageGif('anim')">🎞️ 导出透明 GIF 表情包</button>
+                    <button class="btn btn-teal" onclick="sumoStudio.exportStagePng('anim')">🖼️ 导出透明 PNG</button>
+                    <button class="btn btn-sm" id="sumo-anim-btn-open-gif" style="display:none" onclick="sumoStudio.openGifDir()">📂 打开导出目录</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUBTAB 4: DIY 9-Part Breeding Lab + Preset Vault + Game Writer -->
+          <div class="subpanel sumo-subpanel" id="sumo-sub-diy">
+            <div class="sumo-studio-grid">
+              <div>
+                <div class="sumo-stage-wrap bg-checker" id="sumo-diy-stage-wrap">
+                  <div class="sumo-bubble-preview" id="sumo-diy-bubble-preview"></div>
+                  <canvas id="sumo-diy-canvas" width="440" height="440"></canvas>
+                </div>
+                <div style="font-size:12px;color:var(--text-sec);margin-top:8px" id="sumo-diy-status">基于游戏原生 9 皮肤解耦总骨架（somua.skel），任意混搭绝不错位！</div>
+                <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+                  <button class="btn btn-sm" id="btn-diy-play" onclick="sumoStudio.toggleStagePlay('diy')">⏸ 暂停</button>
+                  <select class="input" id="sumo-diy-action" style="width:118px;padding:4px 6px" onchange="sumoStudio.refreshDiyPreview()"></select>
+                  <select class="input" id="sumo-diy-expr" style="width:114px;padding:4px 6px" onchange="sumoStudio.refreshDiyPreview()"></select>
+                  <select class="input" id="sumo-diy-bg" style="width:92px;padding:4px 6px" onchange="sumoStudio.updateStageControls('diy')">
+                    <option value="checker" selected>透明棋盘</option>
+                    <option value="dark">深空底</option>
+                    <option value="light">纯白底</option>
+                  </select>
+                  <label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer" title="关闭可导出无黑影的纯净表情包">
+                    <input type="checkbox" id="sumo-diy-shadow" onchange="sumoStudio.updateStageControls('diy')" /> 脚底黑影
+                  </label>
+                </div>
+                <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">
+                  <input class="input" id="sumo-diy-bubble" style="flex:1;min-width:130px" placeholder="导出气泡文字（紧贴头顶微浮）..." oninput="sumoStudio.syncBubbleOverlay('diy')" />
+                  <select class="input" id="sumo-diy-bubble-style" style="width:118px;padding:4px 6px" onchange="sumoStudio.syncBubbleOverlay('diy')">
+                    <option value="cute" selected>🍡 软萌泡</option>
+                    <option value="meme">😂 大字幕</option>
+                    <option value="cyber">✨ 星光泡</option>
+                  </select>
+                  <button class="btn btn-sm" onclick="sumoStudio.fillRandomBubble('sumo-diy-bubble')" title="随机抽一句苏摩游戏台词">🎲</button>
+                </div>
+                <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">
+                  <select class="input" id="sumo-diy-gif-fps" style="width:82px;padding:4px 6px"><option value="15">15fps</option><option value="20" selected>20fps</option><option value="25">25fps</option></select>
+                  <select class="input" id="sumo-diy-gif-size" style="width:128px;padding:4px 6px"><option value="360">360px 轻量</option><option value="480" selected>480px 高清</option><option value="600">600px 超清</option></select>
+                  <button class="btn btn-sm btn-teal" id="sumo-diy-btn-gif" onclick="sumoStudio.exportStageGif('diy')">🎞️ 导出透明 GIF 表情包</button>
+                  <button class="btn btn-sm" onclick="sumoStudio.exportStagePng('diy')">🖼️ 导出透明 PNG</button>
+                  <button class="btn btn-sm" id="sumo-diy-btn-open-gif" style="display:none" onclick="sumoStudio.openGifDir()">📂 打开目录</button>
+                </div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:12px">
+                <div class="card" style="margin-bottom:0;background:var(--bg)">
+                  <div class="card-title" style="font-size:14px;margin-bottom:8px">💕 模拟游戏「贴贴繁殖」与底模快选</div>
+                  <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                    <select class="input" id="sumo-diy-parent-a" style="flex:1;min-width:130px"></select>
+                    <span style="font-weight:700;color:var(--accent)">×</span>
+                    <select class="input" id="sumo-diy-parent-b" style="flex:1;min-width:130px"></select>
+                    <button class="btn btn-sm btn-primary" onclick="sumoStudio.breedFromParents()">💕 亲代贴贴遗传</button>
+                    <button class="btn btn-sm" onclick="sumoStudio.randomizeAllParts()">🎲 全图鉴盲盒</button>
+                  </div>
+                  <div class="row" style="gap:8px;flex-wrap:wrap">
+                    <select class="input" id="sumo-diy-base" style="flex:1;min-width:160px"></select>
+                    <button class="btn btn-sm" onclick="sumoStudio.loadBaseIntoDiy()">📥 载入该苏摩原版底模</button>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="card-title" style="font-size:14px;margin-bottom:8px">🧩 9 大解耦部件自由拼装（骨骼与层级精确校准）</div>
+                  <div class="diy-parts-grid" id="sumo-diy-parts-grid"></div>
+                </div>
+
+                <div class="card" style="margin-bottom:0;background:var(--bg)">
+                  <div class="card-title" style="font-size:14px;margin-bottom:8px">💾 预留保存 &amp; ⚡ 一键覆写进游戏</div>
+                  <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap">
+                    <input class="input" id="sumo-diy-name" style="flex:1;min-width:160px" placeholder="给你的 DIY 混血团子起个名字..." />
+                    <button class="btn btn-teal" onclick="sumoStudio.saveCurrentDiyPreset()">💾 保存为 DIY 预留方案</button>
+                    <button class="btn btn-sm" onclick="sumoStudio.importPresetJson()">📥 导入分享码</button>
+                  </div>
+                  <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px">
+                    <label class="field-label">将当前 DIY 9 部件混血写入游戏（替换指定目标苏摩的总骨架皮肤）</label>
+                    <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                      <select class="input" id="sumo-diy-write-target" style="flex:1;min-width:160px"></select>
+                      <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                        <input type="checkbox" id="sumo-diy-sync-portrait" checked /> 同步更新 512×407 图鉴立绘
+                      </label>
+                      <button class="btn btn-primary" id="btn-diy-apply-game" onclick="sumoStudio.applyDiyToGame()">⚡ 一键写入游戏</button>
+                    </div>
+                    <div style="font-size:11.5px;color:var(--text-sec)">安全提示：首次写入自动备份原版 somuamodel 与立绘合包，且自动展开共享 LinkedMesh 防止断链，随时可在下方「已生效列表」一键无损撤销。</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-top:16px;margin-bottom:0;background:var(--bg)">
+              <div class="card-title" style="font-size:14px">
+                <span>📦 本地 DIY 苏摩预留方案库</span>
+                <span style="font-size:12px;color:var(--text-sec)">支持随时载入预览、导出 GIF、复制分享码或写入游戏</span>
+              </div>
+              <div id="sumo-diy-preset-list"></div>
+            </div>
+          </div>
+
+          <!-- SUBTAB 5: Somua Dialogues & Trigger Conditions Editor -->
+          <div class="subpanel sumo-subpanel" id="sumo-sub-dialogues">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+              <div class="filter-tabs" id="sumo-dlg-subtabs">
+                <button class="tab-chip active" data-dlgtab="actions" onclick="sumoStudio.switchDialogueSub('actions')">💬 随机冒泡 / 互动台词 (dangoAction)</button>
+                <button class="tab-chip" data-dlgtab="stories" onclick="sumoStudio.switchDialogueSub('stories')">📖 出行 / 抱抱事件文案 (dangoStory)</button>
+              </div>
+              <div class="row" style="gap:8px;flex-wrap:wrap">
+                <span style="font-size:12px" id="sumo-dlg-dirty-tip"></span>
+                <button class="btn btn-sm" id="btn-dlg-add-action" onclick="sumoStudio.openActionEditor(-1)">➕ 新增一条台词</button>
+                <button class="btn btn-sm btn-danger" onclick="sumoStudio.restoreDialoguesOfficial()">↩️ 恢复官方台词</button>
+                <button class="btn btn-primary btn-sm" id="btn-dlg-save" onclick="sumoStudio.saveDialoguesToGame()">⚡ 写入游戏配置</button>
+              </div>
+            </div>
+
+            <div class="row" id="sumo-dlg-action-filters" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+              <input class="input" id="sumo-dlg-search" style="flex:1;min-width:200px" placeholder="搜索台词内容、角色名、触发条件或 ID..." oninput="sumoStudio.renderDialogueTable()" />
+              <select class="input" id="sumo-dlg-filter-pet" style="width:185px" onchange="sumoStudio.renderDialogueTable()"></select>
+              <select class="input" id="sumo-dlg-filter-cond" style="width:175px" onchange="sumoStudio.renderDialogueTable()">
+                <option value="all">全部触发条件</option>
+                <option value="1">日常冒泡 / 同屋彩蛋</option>
+                <option value="2">事件触发 / 关系反应</option>
+                <option value="3">抚摸 / 贴贴 / 抱抱</option>
+              </select>
+              <select class="input" id="sumo-dlg-filter-anim" style="width:140px" onchange="sumoStudio.renderDialogueTable()">
+                <option value="all">全部表情动作</option>
+                <option value="happy">开心 (happy)</option>
+                <option value="power">元气 (power)</option>
+                <option value="sad">难过 (sad)</option>
+                <option value="pain">委屈 (pain)</option>
+                <option value="">默认 (空)</option>
+              </select>
+            </div>
+            <div style="font-size:12px;color:var(--text-sec);margin-bottom:8px" id="sumo-dlg-count"></div>
+            <div id="sumo-dlg-list" style="max-height:540px;overflow-y:auto;padding-right:4px"></div>
+          </div>
+        </div>
+
+        <div class="card" id="sumo-catalog-card">
+          <div class="card-title">
+            <span>苏摩本地图鉴</span>
+            <span style="font-size:12px;color:var(--text-sec)" id="sumo-count-tip">加载中...</span>
+          </div>
+          <div class="catalog-toolbar">
+            <input class="input" id="sumo-search" style="max-width:300px" placeholder="搜索苏摩名称或编号（如 雷伊 / 谱尼 / 布鲁）" oninput="renderSumoGrid()" />
+            <div class="filter-tabs" id="sumo-filter-tabs">
+              <button class="tab-chip active" data-sfilter="all">全部</button>
+              <button class="tab-chip" data-sfilter="adult">成年团子</button>
+              <button class="tab-chip" data-sfilter="young">幼年 / 成长</button>
+              <button class="tab-chip" data-sfilter="portrait_only">大作战专属</button>
+            </div>
+            <button class="btn btn-sm" onclick="loadSumoCatalog(true)">🔄 刷新图鉴</button>
+          </div>
+          <div class="card-art-grid" id="sumo-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>已生效的苏摩换肤</span>
+            <div class="row" style="gap:8px">
+              <button class="btn btn-teal btn-sm" onclick="reloadExtraDomain('sumo')">🔄 一键重载苏摩</button>
+              <button class="btn btn-danger btn-sm" onclick="restoreExtraDomain('sumo')">↩️ 还原全部苏摩</button>
+            </div>
+          </div>
+          <div id="sumo-active-list"></div>
+        </div>
+      </section>
+
+      <!-- PAGE 3C: AUTOCARD (群星牌) SKIN STUDIO -->
+      <section class="page" id="page-autocard">
+        <div class="card">
+          <div class="card-title">
+            <span>🃏 群星牌全系换肤工作台</span>
+            <span class="tag tag-teal">3D 棋盘 · 24 位小小牌手 · 410 张卡面/异画 · 55 位英雄</span>
+          </div>
+          <p class="card-desc">基于同包容器重定向、资产依赖同步与无损像素流替换技术，实现群星牌棋盘、牌手、异画卡面与英雄本地换肤，随时可逐项或一键还原官方。</p>
+
+          <div class="subtabs">
+            <button class="subtab ac-subtab active" data-acsub="scene">🌌 棋盘场景</button>
+            <button class="subtab ac-subtab" data-acsub="player">🎭 小小牌手</button>
+            <button class="subtab ac-subtab" data-acsub="card">🃏 卡牌异画 &amp; 自制卡面</button>
+            <button class="subtab ac-subtab" data-acsub="role">👑 英雄换肤</button>
+          </div>
+
+          <!-- AC SUB 1: SCENES -->
+          <div class="subpanel ac-subpanel active" id="ac-sub-scene">
+            <div class="swap-stage" style="margin-bottom:14px">
+              <div class="pet-slot">
+                <div class="avatar-box" id="ac-scene-ava-t" style="width:92px">目标</div>
+                <div style="flex:1;min-width:0">
+                  <label class="field-label">目标棋盘（被替换谁）</label>
+                  <select class="input" id="ac-scene-sel-t" onchange="updateAcSceneSlots()"></select>
+                </div>
+              </div>
+              <div class="swap-arrow">←</div>
+              <div class="pet-slot">
+                <div class="avatar-box" id="ac-scene-ava-s" style="width:92px">来源</div>
+                <div style="flex:1;min-width:0">
+                  <label class="field-label">来源棋盘（换成哪套 3D 棋盘）</label>
+                  <select class="input" id="ac-scene-sel-s" onchange="updateAcSceneSlots()"></select>
+                </div>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:16px;justify-content:space-between">
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+                <input type="checkbox" id="ac-scene-chk-preview" checked /> 同步替换选图预览背景 (2016×960)
+              </label>
+              <button class="btn btn-primary" id="btn-ac-scene-swap" onclick="doAcSceneSwap()">⚡ 立即应用棋盘换肤</button>
+            </div>
+            <div class="scene-grid" id="ac-scene-grid"></div>
+          </div>
+
+          <!-- AC SUB 2: LITTLE HERO PLAYERS -->
+          <div class="subpanel ac-subpanel" id="ac-sub-player">
+            <div class="swap-stage" style="margin-bottom:14px">
+              <div class="pet-slot">
+                <div class="avatar-box" id="ac-pl-ava-t">目标</div>
+                <div style="flex:1;min-width:0">
+                  <label class="field-label">目标小小牌手（你实际使用的牌手）</label>
+                  <input class="input" id="ac-pl-in-t" placeholder="在下方点选，如 布布种子" readonly />
+                  <div style="font-size:12px;color:var(--text-sec);margin-top:4px" id="ac-pl-lbl-t">推荐选默认免费的布布种子 / 伊优 / 小火猴</div>
+                </div>
+              </div>
+              <div class="swap-arrow">←</div>
+              <div class="pet-slot">
+                <div class="avatar-box" id="ac-pl-ava-s">来源</div>
+                <div style="flex:1;min-width:0">
+                  <label class="field-label">来源小小牌手（换成谁的模型与特效）</label>
+                  <input class="input" id="ac-pl-in-s" placeholder="在下方点选，如 蒂朵 / 阿克希亚 / 小小灵神SP" readonly />
+                  <div style="font-size:12px;color:var(--text-sec);margin-top:4px" id="ac-pl-lbl-s">全套 Spine、粒子特效与淘汰动画自动带走</div>
+                </div>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:14px;justify-content:space-between">
+              <div class="row">
+                <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+                  <input type="checkbox" id="ac-pl-chk-ui" checked /> 同步替换 4 套 UI 头像/立绘/背景条
+                </label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+                  <input type="checkbox" id="ac-pl-chk-act" checked /> 同步大厅/藏品形象、专属动作与站位偏移
+                </label>
+              </div>
+              <button class="btn btn-primary" id="btn-ac-pl-swap" onclick="doAcPlayerSwap()">⚡ 立即变身牌手</button>
+            </div>
+            <div class="catalog-toolbar">
+              <input class="input" id="ac-pl-search" style="max-width:260px" placeholder="搜索牌手名称（如 蒂朵 / 灵神 / 帝皇）" oninput="renderAcPlayers()" />
+              <div class="filter-tabs" id="ac-pl-filters">
+                <button class="tab-chip active" data-pfilter="all">全部 (24)</button>
+                <button class="tab-chip" data-pfilter="传说">传说</button>
+                <button class="tab-chip" data-pfilter="史诗">史诗</button>
+                <button class="tab-chip" data-pfilter="经典">经典</button>
+              </div>
+            </div>
+            <div class="card-art-grid" id="ac-player-grid"></div>
+          </div>
+
+          <!-- AC SUB 3: CARDS & CUSTOM CARD ART -->
+          <div class="subpanel ac-subpanel" id="ac-sub-card">
+            <div class="swap-stage" style="margin-bottom:12px">
+              <div class="pet-slot">
+                <div class="avatar-box" id="ac-card-ava-t" style="width:54px;height:80px">目标</div>
+                <div style="flex:1;min-width:0">
+                  <label class="field-label">目标卡牌（被替换卡面）</label>
+                  <input class="input" id="ac-card-in-t" placeholder="如 card_1（布布种子）" oninput="updateAcCardSlots()" />
+                  <div style="font-size:12px;color:var(--text-sec);margin-top:4px" id="ac-card-lbl-t">在下方图鉴点「设为目标」或手动填 card_编号</div>
+                </div>
+              </div>
+              <div class="swap-arrow">←</div>
+              <div class="pet-slot">
+                <div class="avatar-box" id="ac-card-ava-s" style="width:54px;height:80px">来源</div>
+                <div style="flex:1;min-width:0">
+                  <label class="field-label">来源卡面（官方异画或任意卡面）</label>
+                  <input class="input" id="ac-card-in-s" placeholder="如 card_50004（初夏·沧岚）" oninput="updateAcCardSlots()" />
+                  <div style="font-size:12px;color:var(--text-sec);margin-top:4px" id="ac-card-lbl-s">26 款官方异画可直接无损替换</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="row" style="margin-bottom:14px;justify-content:space-between;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:10px">
+              <div class="row" style="flex:1">
+                <span style="font-size:12.5px;font-weight:700;color:var(--teal)">🖼️ 自制卡面注入 (340×512)：</span>
+                <input class="input" id="ac-card-custom-path" style="max-width:320px;padding:6px 10px;font-size:12.5px" placeholder="选择本地图片替换左侧目标卡牌..." />
+                <button class="btn btn-sm" onclick="browseModeFileInto('ac-card-custom-path','png')">📁 选图</button>
+                <button class="btn btn-teal btn-sm" onclick="doAcCardCustom()">✨ 注入自制卡面</button>
+              </div>
+              <button class="btn btn-primary" id="btn-ac-card-swap" onclick="doAcCardSwap()">⚡ 执行卡面互换</button>
+            </div>
+
+            <div class="catalog-toolbar">
+              <input class="input" id="ac-card-search" style="max-width:280px" placeholder="搜索卡名或编号（如 沧岚 / 阿克希亚 / card_1）" oninput="renderAcCards(true)" />
+              <div class="filter-tabs" id="ac-card-filters">
+                <button class="tab-chip active" data-cfilter="skin">✨ 官方异画 (26)</button>
+                <button class="tab-chip" data-cfilter="all">全部卡面 (410)</button>
+                <button class="tab-chip" data-cfilter="normal">普通卡牌</button>
+              </div>
+              <span style="font-size:12px;color:var(--text-sec)" id="ac-card-count-tip"></span>
+            </div>
+            <div class="card-art-grid" id="ac-card-grid"></div>
+            <div class="row" style="margin-top:12px;justify-content:center">
+              <button class="btn btn-sm" id="btn-ac-card-more" style="display:none" onclick="renderAcCards(false)">加载更多卡面</button>
+            </div>
+          </div>
+
+          <!-- AC SUB 4: HERO ROLES -->
+          <div class="subpanel ac-subpanel" id="ac-sub-role">
+            <div class="swap-stage" style="margin-bottom:12px">
+              <div class="pet-slot">
+                <div class="avatar-box" id="ac-role-ava-t">目标</div>
+                <div style="flex:1;min-width:0">
+                  <label class="field-label">目标英雄（被替换谁）</label>
+                  <input class="input" id="ac-role-in-t" placeholder="在下方点选英雄" readonly />
+                  <div style="font-size:12px;color:var(--text-sec);margin-top:4px" id="ac-role-lbl-t">支持动态 Spine + 卡面 + 头像同步互换</div>
+                </div>
+              </div>
+              <div class="swap-arrow">←</div>
+              <div class="pet-slot">
+                <div class="avatar-box" id="ac-role-ava-s">来源</div>
+                <div style="flex:1;min-width:0">
+                  <label class="field-label">来源英雄（换成谁的外观）</label>
+                  <input class="input" id="ac-role-in-s" placeholder="在下方点选英雄" readonly />
+                  <div style="font-size:12px;color:var(--text-sec);margin-top:4px" id="ac-role-lbl-s">共 52 套独立英雄动态 Spine</div>
+                </div>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:14px;justify-content:space-between;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:10px">
+              <div class="row" style="flex:1">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+                  <input type="checkbox" id="ac-role-chk-ui" checked /> 同步卡面与头像
+                </label>
+                <span style="color:var(--border)">|</span>
+                <input class="input" id="ac-role-custom-path" style="max-width:240px;padding:6px 10px;font-size:12px" placeholder="自制英雄立绘/头像图片..." />
+                <button class="btn btn-sm" onclick="browseModeFileInto('ac-role-custom-path','png')">📁 选图</button>
+                <button class="btn btn-teal btn-sm" onclick="doAcRoleCustom('card')">注入立绘</button>
+                <button class="btn btn-sm" onclick="doAcRoleCustom('head')">注入头像</button>
+              </div>
+              <button class="btn btn-primary" id="btn-ac-role-swap" onclick="doAcRoleSwap()">⚡ 立即互换英雄</button>
+            </div>
+            <div class="catalog-toolbar">
+              <input class="input" id="ac-role-search" style="max-width:280px" placeholder="搜索英雄名称或技能（如 罗杰 / 派特 / 破界者）" oninput="renderAcRoles()" />
+            </div>
+            <div class="card-art-grid" id="ac-role-grid"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>已生效的群星牌换肤</span>
+            <div class="row" style="gap:8px">
+              <button class="btn btn-teal btn-sm" onclick="reloadExtraDomain('autocard')">🔄 一键重载群星牌</button>
+              <button class="btn btn-danger btn-sm" onclick="restoreExtraDomain('autocard')">↩️ 还原全部群星牌</button>
+            </div>
+          </div>
+          <div id="ac-active-list"></div>
+        </div>
+      </section>
+
+      <!-- PAGE 3.5: LITTLEHERO FULL-SPEC STUDIO (牌手全能工坊) -->
+      <section class="page" id="page-littlehero">
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px">
+            <span>🎭 牌手全能工坊</span>
+            <span class="tag tag-teal" id="lh-top-stats">点击加载档案...</span>
+          </div>
+          <div style="font-size:12.5px;color:var(--text-sec);margin-bottom:12px">
+            完整拆解 24 位小小牌手的 6 大组件（UI 4 图 / Spine 4.0 骨骼 / 特效母板 / 大招视频 / 语音字幕 / 配置表），支持透明高清 GIF 表情包导出、部件拆图试看、音频视频替换与顶配 DIY 组装。
+          </div>
+          <div class="subtabs" style="margin-bottom:14px">
+            <button class="subtab lh-subtab active" data-lhsub="dossier" onclick="lhStudio.switchSub('dossier')">1. 📋 全景档案 &amp; UI 4 图</button>
+            <button class="subtab lh-subtab" data-lhsub="anim" onclick="lhStudio.switchSub('anim')">2. 🎬 动作预览 &amp; GIF 表情包</button>
+            <button class="subtab lh-subtab" data-lhsub="parts" onclick="lhStudio.switchSub('parts')">3. 🎨 部件拆图 &amp; 贴图魔改</button>
+            <button class="subtab lh-subtab" data-lhsub="media" onclick="lhStudio.switchSub('media')">4. 🎙️ 试音室 &amp; 大招影院</button>
+            <button class="subtab lh-subtab" data-lhsub="diy" onclick="lhStudio.switchSub('diy')">5. 🧩 顶配 DIY 组装台 &amp; 预设库</button>
+          </div>
+
+          <!-- LH SUB 1: DOSSIER & UI 4 SLOTS -->
+          <div class="subpanel lh-subpanel active" id="lh-sub-dossier">
+            <div style="display:grid;grid-template-columns:minmax(220px,280px) 1fr;gap:14px;align-items:start">
+              <div>
+                <input class="input" id="lh-dossier-search" placeholder="搜索牌手名 / res / ID..." oninput="lhStudio.renderDossierList()" style="margin-bottom:8px" />
+                <div id="lh-dossier-list" style="display:flex;flex-direction:column;gap:6px;max-height:600px;overflow-y:auto;padding-right:4px"></div>
+              </div>
+              <div id="lh-dossier-detail" style="background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:14px;min-height:360px"></div>
+            </div>
+          </div>
+
+          <!-- LH SUB 2: SPINE 4.0 PREVIEW & GIF STICKER -->
+          <div class="subpanel lh-subpanel" id="lh-sub-anim">
+            <div class="row" style="gap:8px;margin-bottom:12px;flex-wrap:wrap">
+              <button class="btn btn-sm tab-chip lh-pool-btn active" data-pool="player" onclick="lhStudio.setAnimPool('player')">🧸 24 位小小牌手（含胜利演出）</button>
+              <button class="btn btn-sm tab-chip lh-pool-btn" data-pool="role" onclick="lhStudio.setAnimPool('role')">⚔️ 群星牌英雄动态 Spine</button>
+            </div>
+            <div style="display:grid;grid-template-columns:minmax(320px,460px) 1fr;gap:16px;align-items:start">
+              <div>
+                <div class="sumo-stage-wrap bg-checker" id="lh-anim-stage-wrap" style="width:100%;aspect-ratio:1/1;position:relative;border-radius:14px;overflow:hidden;border:1px solid var(--border)">
+                  <canvas id="lh-anim-canvas" width="440" height="440"></canvas>
+                  <div class="sumo-bubble-preview style-cute" id="lh-bubble-preview"></div>
+                </div>
+                <div style="font-size:12px;color:var(--text-sec);margin:7px 0" id="lh-anim-status">准备就绪，请选择角色</div>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <button class="btn btn-sm" id="btn-lh-play" onclick="lhStudio.togglePlay()">⏸ 暂停</button>
+                  <label style="font-size:12px;color:var(--text-sec);display:flex;align-items:center;gap:4px">缩放
+                    <input type="range" min="0.45" max="2.0" step="0.05" value="1.0" oninput="lhStudio.setZoom(this.value)" style="width:76px" />
+                  </label>
+                  <label style="font-size:12px;color:var(--text-sec);display:flex;align-items:center;gap:4px">倍速
+                    <input type="range" min="0.3" max="2.0" step="0.1" value="1.0" oninput="lhStudio.setSpeed(this.value)" style="width:72px" />
+                  </label>
+                  <select class="input" style="max-width:110px;padding:4px 8px;font-size:12px" onchange="lhStudio.setStageBg(this.value)">
+                    <option value="bg-checker">透明棋盘</option>
+                    <option value="bg-dark">深色背景</option>
+                    <option value="bg-light">纯白背景</option>
+                  </select>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:12px">
+                <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:12px">
+                  <label class="field-label">选择角色（支持关键词搜索）</label>
+                  <div class="row" style="gap:8px">
+                    <input class="input" id="lh-anim-char-search" style="max-width:160px" placeholder="搜索..." oninput="lhStudio._renderAnimCharSelect()" />
+                    <select class="input" id="lh-anim-char-select" onchange="lhStudio.selectAnimChar(this.value,'')" style="flex:1"></select>
+                  </div>
+                  <div style="font-size:12px;color:var(--text-sec);margin:10px 0 6px">实测动画列表（绿框高亮为 <code>walk</code> 原地跑步循环）：</div>
+                  <div id="lh-anim-buttons" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+                </div>
+
+                <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:9px">
+                  <div style="font-weight:700;font-size:13px">💬 表情包气泡文案 &amp; 高清透明 GIF 导出</div>
+                  <div class="row" style="gap:8px">
+                    <input class="input" id="lh-gif-bubble" placeholder="留空导出纯透明角色动画，填写文字自动贴合浮空表情包气泡..." oninput="lhStudio.updateBubblePreview()" style="flex:1" />
+                    <button class="btn btn-sm" onclick="lhStudio.randomQuote()">🎲 随机牌手台词</button>
+                  </div>
+                  <div class="row" style="gap:8px;flex-wrap:wrap">
+                    <select class="input" id="lh-gif-style" style="max-width:150px" onchange="lhStudio.updateBubblePreview()">
+                      <option value="cute">可爱描边气泡</option>
+                      <option value="cyber">赛博深蓝气泡</option>
+                      <option value="meme">无框大字表情包</option>
+                    </select>
+                    <select class="input" id="lh-gif-size" style="max-width:140px">
+                      <option value="480" selected>大图 480px (推荐QQ)</option>
+                      <option value="360">中图 360px</option>
+                      <option value="600">超清 600px</option>
+                    </select>
+                    <select class="input" id="lh-gif-fps" style="max-width:110px">
+                      <option value="16">16 FPS</option>
+                      <option value="20" selected>20 FPS</option>
+                      <option value="25">25 FPS</option>
+                    </select>
+                  </div>
+                  <div class="row" style="gap:8px;flex-wrap:wrap">
+                    <button class="btn btn-primary" id="btn-lh-export-gif" onclick="lhStudio.exportGif()">🎬 导出透明高清 GIF（QQ 表情包）</button>
+                    <button class="btn btn-teal" onclick="lhStudio.exportPng()">📸 导出当前帧透明 PNG</button>
+                  </div>
+                  <div id="lh-gif-result" style="font-size:12px;color:var(--text-sec)"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- LH SUB 3: ATLAS PART SPLITTER & OVERRIDE -->
+          <div class="subpanel lh-subpanel" id="lh-sub-parts">
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+              <select class="input" id="lh-parts-res-select" onchange="lhStudio.onPartsCharChange()" style="max-width:260px"></select>
+              <button class="btn btn-primary btn-sm" onclick="lhStudio.splitParts()">✂️ 一键按 .atlas 拆解部件</button>
+              <button class="btn btn-sm" onclick="lhStudio.refreshParts(false)">🔄 刷新目录</button>
+              <button class="btn btn-sm" onclick="lhStudio.openPartsFolder()">📂 打开部件目录</button>
+              <button class="btn btn-sm" id="btn-lh-parts-modonly" onclick="lhStudio.togglePartsModFilter()">仅看已修改</button>
+              <button class="btn btn-teal btn-sm" onclick="lhStudio.togglePartsPreview()">🧪 试看已改部件（不写游戏）</button>
+              <button class="btn btn-primary btn-sm" onclick="lhStudio.applyParts()">⚡ 拼回图集并写入游戏</button>
+            </div>
+            <div style="font-size:12px;color:var(--text-sec);margin-bottom:10px" id="lh-parts-tip">请选择牌手并点击「一键按 .atlas 拆解部件」。</div>
+            <div id="lh-parts-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:9px;max-height:460px;overflow-y:auto;padding-right:4px"></div>
+
+            <div style="margin-top:14px;padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:10px">
+              <div style="font-weight:700;font-size:13px;margin-bottom:8px">🖼️ 整张 Spine 图集导出 / 直替（适合 PS 大改）</div>
+              <div class="row" style="gap:8px;flex-wrap:wrap">
+                <button class="btn btn-sm" onclick="lhStudio.exportSpineAtlas()">📤 导出整张原图</button>
+                <input class="input" id="lh-whole-spine-path" style="flex:1;min-width:220px" placeholder="选择修改后的整张 PNG 图集..." />
+                <button class="btn btn-sm" onclick="browseModeFileInto('lh-whole-spine-path','png')">📁 选图</button>
+                <button class="btn btn-teal btn-sm" onclick="lhStudio.injectCustomSpine()">⚡ 注入整张图集</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- LH SUB 4: CV VOICE STUDIO & VIDEO CINEMA -->
+          <div class="subpanel lh-subpanel" id="lh-sub-media">
+            <div style="margin-bottom:16px">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+                <div style="font-weight:700;font-size:14px">🎬 大招影院（4 支原生 H.264 <code>.mp4</code> · 支持进度拖动预览与替换）</div>
+                <span style="font-size:11.5px;color:var(--text-muted)">替换建议：H.264 + AAC 编码、1920×1080 或 1280×720 .mp4</span>
+              </div>
+              <div id="lh-video-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px"></div>
+            </div>
+
+            <div>
+              <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+                <div style="font-weight:700;font-size:14px">🎙️ 牌手 CV 试音室 &amp; 语音触发配置（<code>autoCardVideo.bytes</code> · 自动 PCM16 FSB5 无损回填）</div>
+                <button class="btn btn-primary btn-sm" onclick="lhStudio.saveSubtitles()">💾 保存台词备注到游戏</button>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:10px">注：游戏对局中仅播放配音、不显示文字字幕；此处台词文本为官方配音备注，也可在「动作预览」一键抽取为表情包气泡文案。</div>
+              <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+                <button class="tab-chip lh-cv-chip active" data-cv="4" onclick="lhStudio.setCvFilter('4')">蒂朵 (#4 · 20条)</button>
+                <button class="tab-chip lh-cv-chip" data-cv="13" onclick="lhStudio.setCvFilter('13')">阿克希亚 (#13 · 20条)</button>
+                <button class="tab-chip lh-cv-chip" data-cv="20" onclick="lhStudio.setCvFilter('20')">圣光灵神SP (#20 · 20条)</button>
+                <button class="tab-chip lh-cv-chip" data-cv="sfx_4" onclick="lhStudio.setCvFilter('sfx_4')">蒂朵特效音 (SFX · 9条)</button>
+                <input class="input" id="lh-cv-search" style="max-width:220px" placeholder="搜台词 / 触发条件 / key..." oninput="lhStudio.renderMediaCvList()" />
+              </div>
+              <div id="lh-cv-list" style="display:flex;flex-direction:column;gap:8px;max-height:520px;overflow-y:auto;padding-right:4px"></div>
+            </div>
+          </div>
+
+          <!-- LH SUB 5: FULL-SPEC DIY ASSEMBLER & PRESET VAULT -->
+          <div class="subpanel lh-subpanel" id="lh-sub-diy">
+            <div style="display:grid;grid-template-columns:minmax(290px,380px) 1fr;gap:16px;align-items:start">
+              <div>
+                <div class="sumo-stage-wrap bg-checker" style="width:100%;aspect-ratio:1/1;border-radius:14px;overflow:hidden;border:1px solid var(--border)">
+                  <canvas id="lh-diy-canvas" width="380" height="380"></canvas>
+                </div>
+                <div style="font-size:12px;color:var(--text-sec);margin:8px 0" id="lh-diy-preview-tip">选择外观模型后自动实时渲染</div>
+                <div id="lh-diy-summary" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px"></div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:11px">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+                  <div>
+                    <label class="field-label">① 目标槽位牌手（对谁升级）</label>
+                    <select class="input" id="lh-diy-target" onchange="lhStudio.updateDiySpecSummary()"></select>
+                  </div>
+                  <div>
+                    <label class="field-label">② 外观 Spine 模型（用谁的形象）</label>
+                    <select class="input" id="lh-diy-model" onchange="lhStudio.rebuildDiyAliasRows();lhStudio.refreshDiyPreview()"></select>
+                  </div>
+                  <div>
+                    <label class="field-label">③ 特效母板壳（挂载哪套特效/动画槽）</label>
+                    <select class="input" id="lh-diy-shell" onchange="lhStudio.updateDiySpecSummary()"></select>
+                  </div>
+                </div>
+
+                <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+                  <input type="checkbox" id="lh-diy-use-parts" onchange="lhStudio.refreshDiyPreview()" />
+                  叠加工坊「部件拆图 &amp; 贴图魔改」中已修改的贴图
+                </label>
+
+                <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px">
+                  <div style="font-weight:700;font-size:12.5px;margin-bottom:7px">④ 无损动作补齐映射（自动克隆至目标 <code>.skel</code>）</div>
+                  <div id="lh-diy-aliases" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:7px"></div>
+                </div>
+
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px">
+                  <div>
+                    <label class="field-label">⑤ 淘汰大招视频</label>
+                    <select class="input" id="lh-diy-video-mode" onchange="lhStudio.onDiyVideoModeChange();lhStudio.updateDiySpecSummary()"></select>
+                  </div>
+                  <div>
+                    <label class="field-label">⑥ CV 配音克隆（自动注册虚拟语音包）</label>
+                    <select class="input" id="lh-diy-cv" onchange="lhStudio.updateDiySpecSummary()"></select>
+                  </div>
+                  <div>
+                    <label class="field-label">⑦ UI 4 图同步策略</label>
+                    <select class="input" id="lh-diy-ui-mode">
+                      <option value="keep">保留目标牌手原 UI</option>
+                      <option value="model">同步外观模型 UI 4 图</option>
+                      <option value="shell">同步特效壳 UI 4 图</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="row" id="lh-diy-custom-vid-row" style="display:none;gap:8px">
+                  <input class="input" id="lh-diy-custom-vid-path" readonly placeholder="请选择本地 .mp4 大招视频文件..." style="flex:1" />
+                  <button class="btn btn-sm" onclick="lhStudio.pickDiyCustomVideo()">📁 选择 .mp4</button>
+                </div>
+
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <input class="input" id="lh-diy-name" style="flex:1;min-width:180px" placeholder="给这套顶配 DIY 起个名字（如：顶配布布种子·蒂朵壳）" />
+                  <button class="btn btn-primary" id="btn-lh-diy-apply" onclick="lhStudio.applyDiy()">⚡ 写入游戏（顶配生效）</button>
+                  <button class="btn btn-teal btn-sm" onclick="lhStudio.savePreset()">💾 存为预设</button>
+                  <button class="btn btn-sm" onclick="lhStudio.importPreset()">📥 导入分享码</button>
+                </div>
+
+                <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px">
+                  <div style="font-weight:700;font-size:12.5px;margin-bottom:7px">📚 本地顶配 DIY 预设库</div>
+                  <div id="lh-diy-presets-list" style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- PAGE 4: ACTIVE SWAPS, PRESETS & WEEKLY PLAN -->
       <section class="page" id="page-active">
         <div class="card">
           <div class="card-title">
-            <span>当前已生效换肤</span>
-            <button class="btn btn-danger btn-sm" onclick="restoreAll()">↩️ 一键全部还原</button>
+            <span>当前已生效精灵换肤</span>
+            <div class="row" style="gap:8px">
+              <button class="btn btn-teal btn-sm" onclick="syncAllInactive(true)">🔄 检测并重载未生效项</button>
+              <button class="btn btn-danger btn-sm" onclick="restoreAll()">↩️ 一键全部还原（含苏摩与群星牌）</button>
+            </div>
           </div>
           <div id="active-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>🍡 苏摩 &amp; 🃏 群星牌已生效换肤</span>
+            <div class="row" style="gap:8px">
+              <button class="btn btn-teal btn-sm" onclick="reloadExtraDomain('')">🔄 一键重载全部苏摩与群星牌</button>
+              <button class="btn btn-danger btn-sm" onclick="restoreExtraDomain('')">↩️ 还原全部苏摩与群星牌</button>
+            </div>
+          </div>
+          <div id="extra-active-list-main"></div>
         </div>
 
         <div class="grid-2">
@@ -871,13 +1792,17 @@ html, body {
 
           <div class="card">
             <div class="card-title">
-              <span>🔁 周更一键重施方案</span>
+              <span>🔁 周更自动护航 &amp; 一键重施方案</span>
               <div class="row">
-                <button class="btn btn-primary btn-sm" onclick="reapplyPlan()">⚡ 一键重施</button>
+                <button class="btn btn-primary btn-sm" onclick="reapplyPlan()">⚡ 一键重施全部</button>
                 <button class="btn btn-sm" onclick="clearPlan()">清空</button>
               </div>
             </div>
-            <p class="card-desc">每周游戏更新覆盖清单后，点此一键恢复你常用的换肤组合。</p>
+            <p class="card-desc">覆盖精灵自由换肤、✨ 作者自制（奶龙）、全部已生效苏摩（含 DIY 混血与台词）与群星牌换肤；周更清单被覆盖后可一键全量恢复。</p>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;padding:8px 10px;border-radius:9px;background:var(--bg);border:1px solid var(--border);cursor:pointer">
+              <input type="checkbox" id="chk-auto-reapply" checked onchange="toggleAutoReapply(this.checked)" />
+              <span><strong>启动软件时自动检测未生效换肤并自动重载</strong>（仅在游戏未运行时执行）</span>
+            </label>
             <div id="plan-list"></div>
           </div>
         </div>
@@ -940,7 +1865,7 @@ html, body {
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.0</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.1</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -951,7 +1876,7 @@ html, body {
     <div class="notice-body">
       <ul class="notice-list">
         <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复。</li>
-        <li><b>丰富自制功能</b>：支持自由换肤与双形态自动联动、60FPS 动画实时预览（待机/物攻/特攻/属性/受击/变形）、UV/Spine 自动部件拆解改图、自定义 <code>.bundle</code> 与 PNG 头像注入。</li>
+        <li><b>全玩法覆盖</b>：现已全面支持<b>精灵换肤与自制工坊</b>、<b>🍡 苏摩团子动态 Spine / 大作战立绘换肤</b>，以及<b>🃏 群星牌 3D 棋盘 / 24 位小小牌手 / 410 张卡面与异画 / 55 位英雄换肤</b>！</li>
         <li><b>彩蛋皮肤合集</b>：「🎨 自制皮肤工坊 → ✨ 作者自制」内置 3 款自制奶龙联动皮肤（东辉 / 盖亚 / 嬴政），欢迎先试看动画再一键体验！</li>
         <li><b>使用提醒</b>：写入皮肤前请先关闭赛尔号客户端，替换完成后重启游戏生效；若游戏周更重置清单，可在「📦 已生效 &amp; 方案」一键重施。</li>
       </ul>
@@ -1017,6 +1942,9 @@ const PAGE_TITLES = {
   workshop: "自制皮肤工坊（部件拆解 / 贴图改色 / 自定义 .bundle / 头像注入）",
   preview: "游戏同款全动作动画实时预览",
   special: "多形态改调用（ConfigPackage）",
+  sumo: "🍡 苏摩（团子）换肤 & 自制贴图工坊",
+  autocard: "🃏 群星牌换肤（棋盘 / 小小牌手 / 卡牌异画 / 英雄）",
+  littlehero: "🎭 牌手全能工坊（全景档案 / GIF 表情包 / 部件魔改 / 试音影院 / 顶配 DIY）",
   active: "已生效换肤、预设与周更方案",
   settings: "官方一致性体检 & 目录设置",
 };
@@ -1025,16 +1953,42 @@ function switchPage(p) {
   document.querySelectorAll(".page").forEach(sec => sec.classList.toggle("active", sec.id === "page-" + p));
   document.getElementById("topbar-title").textContent = PAGE_TITLES[p] || "";
   if (p === "preview") resizeAnimCanvas();
+  if (p === "sumo" && !SUMO_CATALOG) loadSumoCatalog(false);
+  if (p === "autocard" && !AC_CATALOG) loadAcCatalog(false);
+  if (p === "littlehero" && window.lhStudio) window.lhStudio.ensureLoaded();
 }
 document.querySelectorAll(".nav-btn").forEach(btn => {
   btn.addEventListener("click", () => switchPage(btn.dataset.page));
 });
 
-document.querySelectorAll(".subtab").forEach(btn => {
+document.querySelectorAll(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab)").forEach(btn => {
   btn.addEventListener("click", () => {
     const sub = btn.dataset.sub;
-    document.querySelectorAll(".subtab").forEach(b => b.classList.toggle("active", b === btn));
-    document.querySelectorAll(".subpanel").forEach(p => p.classList.toggle("active", p.id === "sub-" + sub));
+    document.querySelectorAll(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab)").forEach(b => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".subpanel:not(.sumo-subpanel):not(.ac-subpanel):not(.lh-subpanel)").forEach(p => p.classList.toggle("active", p.id === "sub-" + sub));
+  });
+});
+
+document.querySelectorAll(".sumo-subtab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const sub = btn.dataset.sumosub;
+    document.querySelectorAll(".sumo-subtab").forEach(b => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".sumo-subpanel").forEach(p => p.classList.toggle("active", p.id === "sumo-sub-" + sub));
+    const catCard = document.getElementById("sumo-catalog-card");
+    if (catCard) catCard.style.display = (sub === "swap" || sub === "custom") ? "block" : "none";
+    if (window.sumoStudio) {
+      if (sub === "anim") window.sumoStudio.initSumoAnimTab();
+      else if (sub === "diy") window.sumoStudio.initSumoDiyTab();
+      else if (sub === "dialogues") window.sumoStudio.initSumoDialoguesTab(false);
+    }
+  });
+});
+
+document.querySelectorAll(".ac-subtab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const sub = btn.dataset.acsub;
+    document.querySelectorAll(".ac-subtab").forEach(b => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".ac-subpanel").forEach(p => p.classList.toggle("active", p.id === "ac-sub-" + sub));
   });
 });
 
@@ -1073,8 +2027,13 @@ function toggleLogBar() {
 function renderState(st) {
   STATE = st;
   applyTheme(st.theme || "dark");
+  const extraSwaps = st.extra_swaps || [];
   document.getElementById("pill-catalog").textContent = st.catalog_count || 0;
-  document.getElementById("pill-active").textContent = (st.active_swaps || []).length;
+  document.getElementById("pill-active").textContent = (st.active_swaps || []).length + extraSwaps.length;
+  const sumoCnt = extraSwaps.filter(e => e.domain === "sumo").length;
+  const acCnt = extraSwaps.filter(e => e.domain === "autocard").length;
+  document.getElementById("pill-sumo").textContent = sumoCnt > 0 ? String(sumoCnt) : "NEW";
+  document.getElementById("pill-autocard").textContent = acCnt > 0 ? String(acCnt) : "NEW";
   document.getElementById("topbar-path").textContent = st.game_root || "未设置游戏目录";
   document.getElementById("topbar-path").title = st.game_root || "";
   document.getElementById("set-game-root").value = st.game_root || "";
@@ -1091,8 +2050,11 @@ function renderState(st) {
   txtProc.textContent = st.game_running ? `运行中 (${st.game_running})` : "游戏未运行（可写入）";
 
   renderActiveList(st.active_swaps || []);
+  renderExtraActiveLists(st.extra_swaps || []);
   renderPresets(st.presets || []);
   renderPlan(st.swap_plan || []);
+  const chkAuto = document.getElementById("chk-auto-reapply");
+  if (chkAuto) chkAuto.checked = st.auto_reapply_on_startup !== false;
 }
 
 function renderActiveList(list) {
@@ -1103,6 +2065,7 @@ function renderActiveList(list) {
   }
   const kindLabel = {
     swap: ["自由换肤", "tag-ok"],
+    builtin_skin: ["✨ 作者自制", "tag-skin"],
     recolor: ["贴图改色", "tag-teal"],
     custom_bundle: ["自制 .bundle", "tag-skin"],
     custom_head: ["自定义头像", "tag-teal"],
@@ -1110,6 +2073,9 @@ function renderActiveList(list) {
   };
   el.innerHTML = list.map(r => {
     const [kl, kc] = kindLabel[r.kind] || [r.kind, "tag-ok"];
+    const liveBadge = r.live === false
+      ? `<span class="tag" style="margin-left:6px;background:rgba(245,158,11,0.18);color:#f59e0b;border:1px solid rgba(245,158,11,0.4)" title="${esc(r.live_reason || "")}">⚠️ 未生效</span>`
+      : `<span class="tag tag-ok" style="margin-left:6px">🟢 已生效</span>`;
     return `
       <div class="list-item">
         <div class="row">
@@ -1120,13 +2086,17 @@ function renderActiveList(list) {
               <span style="color:var(--text-muted);margin:0 6px">←</span>
               <span style="color:var(--accent)">${esc(r.skin_name || r.skin_pid)}</span>
               <span class="tag ${kc}" style="margin-left:8px">${kl}</span>
+              ${liveBadge}
             </div>
             <div style="font-size:12px;color:var(--text-sec);margin-top:3px">
-              影响包：${esc((r.packages || []).join(", "))} · 时间：${esc(r.time)}
+              影响包：${esc((r.packages || []).join(", "))} · 时间：${esc(r.time)}${r.live === false && r.live_reason ? " · 状态：" + esc(r.live_reason) : ""}
             </div>
           </div>
         </div>
-        <button class="btn btn-sm btn-danger" onclick="restoreOne('${esc(r.target_pid)}')">还原此项</button>
+        <div class="row" style="gap:6px;flex-shrink:0">
+          <button class="btn btn-sm btn-teal" onclick="reloadOnePet('${esc(r.target_pid)}')">🔄 重载</button>
+          <button class="btn btn-sm btn-danger" onclick="restoreOne('${esc(r.target_pid)}')">还原此项</button>
+        </div>
       </div>`;
   }).join("");
 }
@@ -1152,22 +2122,29 @@ function renderPresets(list) {
 
 function renderPlan(list) {
   const el = document.getElementById("plan-list");
-  if (!list.length) {
-    el.innerHTML = `<div style="color:var(--text-muted);font-size:13px">暂无周更方案记录。执行换肤或导入自制模型后会自动加入此处。</div>`;
+  const extraCount = (STATE?.extra_swaps || []).length;
+  if (!list.length && !extraCount) {
+    el.innerHTML = `<div style="color:var(--text-muted);font-size:13px">暂无周更方案记录。执行自由换肤、作者自制（奶龙）、苏摩或群星牌换肤后会自动纳入护航。</div>`;
     return;
   }
-  el.innerHTML = list.map((it, i) => `
+  const rowsHtml = list.map((it, i) => `
     <div class="list-item">
       <div>
         <div style="font-weight:600;font-size:13px">
-          ${it.kind === "custom_bundle"
-            ? `#${esc(it.target_pid)} ← 自制模型 ${esc(it.source_label || it.bundle_path)}`
-            : `#${esc(it.target_pid)} ← #${esc(it.skin_pid)}`}
+          ${it.kind === "builtin_skin"
+            ? `#${esc(it.target_pid)} ← ✨ ${esc(it.title || it.skin_id)}`
+            : (it.kind === "custom_bundle"
+              ? `#${esc(it.target_pid)} ← 自制模型 ${esc(it.source_label || it.bundle_path)}`
+              : `#${esc(it.target_pid)} ← #${esc(it.skin_pid)}`)}
         </div>
         <div style="font-size:11.5px;color:var(--text-muted)">${esc(it.time || "")}</div>
       </div>
       <button class="btn btn-sm" onclick="removePlanItem(${i})">移除</button>
     </div>`).join("");
+  const extraTip = extraCount > 0
+    ? `<div style="font-size:12px;color:var(--text-sec);margin-top:8px;padding:6px 10px;border-radius:8px;background:var(--bg);border:1px dashed var(--border)">🍡 已自动关联上方 <strong>${extraCount}</strong> 项苏摩 / 群星牌换肤（含 DIY 混血与台词），点「⚡ 一键重施全部」或启动自动检测时将同步护航重载。</div>`
+    : "";
+  el.innerHTML = rowsHtml + extraTip;
 }
 
 function updateSlotPreview(which) {
@@ -1933,16 +2910,67 @@ async function restoreAll() {
   try {
     const res = await api("restore_all");
     renderState(res.state);
+    if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
+      window.lhStudio.syncAfterStateChange(true);
+    }
     toast(`已还原 ${res.result.restored_pets} 只精灵至官方原版`);
   } catch (e) { toast(e.message, true); }
   pollLogs();
 }
 
+async function toggleAutoReapply(enabled) {
+  try {
+    const res = await api("set_auto_reapply", { enabled: !!enabled });
+    renderState(res.state);
+    toast(enabled ? "已开启：启动软件自动检测并重载未生效换肤" : "已关闭启动自动重载");
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
+async function reloadOnePet(targetPid) {
+  try {
+    toast(`正在重新应用精灵 #${targetPid} 换肤...`);
+    const res = await api("reload_pet", { target_pid: targetPid });
+    renderState(res.state);
+    toast(`精灵 #${targetPid} 已重新生效！`);
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
+async function syncAllInactive(onlyInactive = true, isStartup = false) {
+  try {
+    const res = await api("sync_all_inactive", { only_inactive: onlyInactive, include_plan: true, is_startup: isStartup });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    const r = res.result || {};
+    if (r.skipped_running) {
+      toast(`检测到 ${r.inactive_found} 项换肤未生效，请关闭游戏后点「⚡ 一键重施全部」重载！`, true);
+      return;
+    }
+    const total = (r.reloaded_pets || 0) + (r.reloaded_extra || 0);
+    if (total > 0) {
+      toast(`已自动重载 ${r.reloaded_pets || 0} 项精灵 + ${r.reloaded_extra || 0} 项苏摩/群星牌换肤，全部生效！`);
+    } else if (!isStartup) {
+      toast("检测完成：全部已生效换肤状态完好，无需重载！");
+    }
+  } catch (e) {
+    if (!isStartup) toast(e.message, true);
+  }
+  pollLogs();
+}
+
 async function reapplyPlan() {
   try {
+    toast("正在全量重施全部精灵、奶龙自制、苏摩与群星牌换肤...");
     const res = await api("reapply_plan");
+    MODE_IMG_BUST++;
     renderState(res.state);
-    toast(`周更方案重施完成：共 ${res.result.reapplied} 项`);
+    const r = res.result || {};
+    if (r.skipped_running) {
+      toast(`检测到游戏正在运行，请先关闭游戏再执行一键重施！`, true);
+    } else {
+      toast(`全量重施完成：精灵 ${r.reloaded_pets || 0} 项 + 苏摩/群星牌 ${r.reloaded_extra || 0} 项！`);
+    }
   } catch (e) { toast(e.message, true); }
   pollLogs();
 }
@@ -2103,11 +3131,618 @@ async function applyBuiltinSkin(skinId, title) {
   }
 }
 
+// =========================================================================
+// Somua (苏摩) & AutoCard (群星牌) Studio Logic
+// =========================================================================
+let SUMO_CATALOG = null;
+let SUMO_FILTER = "all";
+let LAST_SUMO_EXPORT_DIR = "";
+let AC_CATALOG = null;
+let AC_PL_FILTER = "all";
+let AC_CARD_FILTER = "skin";
+let AC_CARD_SHOWN = 60;
+let MODE_IMG_BUST = 1;
+
+function modeImgUrl(kind, itemId, live = false) {
+  return `/api/mode_img/${encodeURIComponent(kind)}/${encodeURIComponent(itemId)}?v=${MODE_IMG_BUST}${live ? "&live=1" : ""}`;
+}
+
+async function browseModeFileInto(inputId, kind = "png") {
+  try {
+    const cur = document.getElementById(inputId)?.value || "";
+    const res = await api("browse_file", { kind, initial_dir: cur });
+    if (!res.cancelled && res.path) {
+      document.getElementById(inputId).value = res.path;
+    }
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderExtraActiveListInto(elId, entries, emptyText) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (!entries.length) {
+    el.innerHTML = `<div style="color:var(--text-muted);font-size:13px;padding:8px 0">${esc(emptyText)}</div>`;
+    return;
+  }
+  const kindTag = {
+    sumo_swap: ["苏摩互换", "tag-ok"],
+    sumo_portrait_swap: ["苏摩立绘", "tag-ok"],
+    sumo_portrait_custom: ["自制立绘", "tag-teal"],
+    sumo_spine_custom: ["自制Spine贴图", "tag-teal"],
+    sumo_diy: ["DIY混血", "tag-skin"],
+    sumo_dialogue_action: ["随机台词", "tag-teal"],
+    sumo_dialogue_story: ["事件文案", "tag-teal"],
+    ac_scene_swap: ["3D 棋盘", "tag-skin"],
+    ac_player_swap: ["小小牌手", "tag-ok"],
+    ac_card_swap: ["卡面/异画", "tag-skin"],
+    ac_card_custom: ["自制卡面", "tag-teal"],
+    ac_role_swap: ["英雄换肤", "tag-ok"],
+    ac_role_custom: ["自制英雄图", "tag-teal"],
+    ac_player_ui_custom: ["牌手UI图", "tag-teal"],
+    ac_player_spine_custom: ["牌手改绘", "tag-teal"],
+    ac_video_custom: ["大招视频", "tag-skin"],
+    ac_cv_subtitles: ["牌手字幕", "tag-teal"],
+    ac_cv_audio_custom: ["牌手语音", "tag-teal"],
+    ac_player_diy: ["顶配牌手DIY", "tag-skin"],
+  };
+  el.innerHTML = entries.slice().reverse().map(e => {
+    const [tl, tc] = kindTag[e.kind] || [e.kind, "tag-ok"];
+    const liveBadge = e.live === false
+      ? `<span class="tag" style="margin-left:6px;background:rgba(245,158,11,0.18);color:#f59e0b;border:1px solid rgba(245,158,11,0.4)" title="${esc(e.live_reason || "")}">⚠️ 未生效</span>`
+      : `<span class="tag tag-ok" style="margin-left:6px">🟢 已生效</span>`;
+    const loadWorkshopBtn = (e.kind === "sumo_diy" || e.kind === "ac_player_diy")
+      ? `<button class="btn btn-sm" onclick="loadExtraDiyToWorkshop('${esc(e.id)}')">🧩 载入工坊</button>`
+      : "";
+    return `
+      <div class="list-item">
+        <div>
+          <div style="font-weight:700;font-size:13.5px">
+            ${esc(e.label || e.id)}
+            <span class="tag ${tc}" style="margin-left:8px">${tl}</span>
+            ${liveBadge}
+          </div>
+          <div style="font-size:12px;color:var(--text-sec);margin-top:3px">
+            目标：${esc(e.target)} ← ${esc(e.source)} · 时间：${esc(e.time || "")}${e.live === false && e.live_reason ? " · " + esc(e.live_reason) : ""}
+          </div>
+        </div>
+        <div class="row" style="gap:6px;flex-shrink:0">
+          ${loadWorkshopBtn}
+          <button class="btn btn-sm btn-teal" onclick="reloadExtraOne('${esc(e.id)}')">🔄 重载</button>
+          <button class="btn btn-sm btn-danger" onclick="restoreExtraOne('${esc(e.id)}')">撤销此项</button>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+function loadExtraDiyToWorkshop(entryId) {
+  const ent = (STATE?.extra_swaps || []).find(x => x.id === entryId);
+  if (!ent) return;
+  if (ent.kind === "sumo_diy" && window.sumoStudio) {
+    window.sumoStudio.loadActiveDiyIntoWorkshop(ent);
+  } else if (ent.kind === "ac_player_diy" && window.lhStudio) {
+    window.lhStudio.loadActiveDiyIntoWorkshop(ent);
+  }
+}
+
+async function reloadExtraOne(entryId) {
+  try {
+    toast("正在强制重新编译并写入该项换肤...");
+    const res = await api("extra_reload", { entry_id: entryId, force: true });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
+      window.lhStudio.syncAfterStateChange(true);
+    }
+    toast("已按最新引擎强制重载生效，重启游戏即可查看！");
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
+async function reloadExtraDomain(domain) {
+  try {
+    toast("正在强制重新编译并写入苏摩 / 群星牌换肤...");
+    const res = await api("extra_reload", { domain: domain || "", force: true });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
+      window.lhStudio.syncAfterStateChange(true);
+    }
+    toast(`已重载 ${res.result?.reloaded || 0} 项苏摩 / 群星牌换肤！`);
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
+function renderExtraActiveLists(entries) {
+  renderExtraActiveListInto("sumo-active-list", entries.filter(e => e.domain === "sumo"), "当前没有生效中的苏摩换肤记录。");
+  renderExtraActiveListInto("ac-active-list", entries.filter(e => e.domain === "autocard"), "当前没有生效中的群星牌换肤记录。");
+  renderExtraActiveListInto("extra-active-list-main", entries, "当前没有生效中的苏摩或群星牌换肤记录。");
+}
+
+async function restoreExtraOne(entryId) {
+  try {
+    const res = await api("extra_restore_one", { entry_id: entryId });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
+      window.lhStudio.syncAfterStateChange(true);
+    }
+    toast("已撤销该项换肤并无损恢复");
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
+async function restoreExtraDomain(domain) {
+  const label = domain === "sumo" ? "全部苏摩" : (domain === "autocard" ? "全部群星牌" : "全部苏摩与群星牌");
+  if (!confirm(`确定还原${label}修改并恢复官方原包吗？`)) return;
+  try {
+    const res = await api("extra_restore_all", { domain });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
+      window.lhStudio.syncAfterStateChange(true);
+    }
+    toast(`已无损还原${label}`);
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
+// --- Somua ---
+document.querySelectorAll("#sumo-filter-tabs .tab-chip").forEach(btn => {
+  btn.addEventListener("click", () => {
+    SUMO_FILTER = btn.dataset.sfilter;
+    document.querySelectorAll("#sumo-filter-tabs .tab-chip").forEach(b => b.classList.toggle("active", b === btn));
+    renderSumoGrid();
+  });
+});
+
+async function loadSumoCatalog(force = false) {
+  if (!force && SUMO_CATALOG) return;
+  const grid = document.getElementById("sumo-grid");
+  grid.innerHTML = `<div style="color:var(--text-sec);font-size:13px;padding:12px">正在读取本地苏摩图鉴...</div>`;
+  try {
+    SUMO_CATALOG = await api("sumo_catalog");
+    window.SUMO_CATALOG = SUMO_CATALOG;
+    const items = SUMO_CATALOG.items || [];
+    const selP = document.getElementById("sumo-sel-portrait");
+    selP.innerHTML = items.filter(x => x.has_portrait).map(x =>
+      `<option value="${esc(x.portrait_id)}" data-name="${esc(x.name)}">${esc(x.name)} (#${esc(x.portrait_id)})</option>`
+    ).join("");
+    const selS = document.getElementById("sumo-sel-spine");
+    selS.innerHTML = items.filter(x => x.has_spine && x.key !== "dango_10").map(x =>
+      `<option value="${esc(x.key)}" data-name="${esc(x.name)}">${esc(x.name)} (${esc(x.key)})</option>`
+    ).join("");
+    renderSumoGrid();
+  } catch (e) {
+    grid.innerHTML = `<div style="color:var(--danger);font-size:13px">加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+function pickSumo(which, key) {
+  const item = ((SUMO_CATALOG && SUMO_CATALOG.items) || []).find(x => x.key === key);
+  if (!item) return;
+  document.getElementById(which === "target" ? "sumo-in-target" : "sumo-in-source").value = item.key;
+  document.getElementById(which === "target" ? "sumo-lbl-target" : "sumo-lbl-source").textContent =
+    `${item.name} · ${item.stage_label}${item.has_portrait ? " · 含512×407立绘" : ""}`;
+  document.getElementById(which === "target" ? "sumo-ava-target" : "sumo-ava-source").innerHTML =
+    `<img src="${modeImgUrl(item.preview_kind, item.preview_id)}" style="object-fit:contain;padding:2px" />`;
+  toast(`已设为${which === "target" ? "目标" : "来源"}苏摩：${item.name}`);
+}
+
+function renderSumoGrid() {
+  const grid = document.getElementById("sumo-grid");
+  const all = (SUMO_CATALOG && SUMO_CATALOG.items) || [];
+  const q = (document.getElementById("sumo-search").value || "").trim().toLowerCase();
+  const list = all.filter(it => {
+    if (SUMO_FILTER === "adult" && it.stage !== "adult" && it.stage !== "sp") return false;
+    if (SUMO_FILTER === "young" && it.stage !== "baby" && it.stage !== "teen") return false;
+    if (SUMO_FILTER === "portrait_only" && it.stage !== "portrait_only") return false;
+    if (q && !it.name.toLowerCase().includes(q) && !it.key.toLowerCase().includes(q) && !String(it.portrait_id).includes(q)) return false;
+    return true;
+  });
+  document.getElementById("sumo-count-tip").textContent =
+    `共 ${all.length} 只苏摩（Spine ${SUMO_CATALOG?.stats?.spine_count || 0} / 立绘 ${SUMO_CATALOG?.stats?.portrait_count || 0}），当前显示 ${list.length}`;
+  if (!list.length) {
+    grid.innerHTML = `<div style="color:var(--text-muted);font-size:13px;padding:12px">未匹配到苏摩。</div>`;
+    return;
+  }
+  grid.innerHTML = list.map(it => `
+    <div class="art-card">
+      <div class="art-thumb sumo-box">
+        <img src="${modeImgUrl(it.preview_kind, it.preview_id)}" loading="lazy" alt="${esc(it.name)}" />
+        <span class="art-badge">${esc(it.stage_label)}</span>
+      </div>
+      <div class="art-body">
+        <div class="pet-name" title="${esc(it.name)}">${esc(it.name)}</div>
+        <div style="font-size:11px;color:var(--text-sec)">${esc(it.key)}${it.tag ? " · " + esc(it.tag) : ""}</div>
+        <div class="pet-card-acts" style="margin-top:auto">
+          <button class="btn btn-sm" style="justify-content:center" onclick="pickSumo('target','${esc(it.key)}')">设为目标</button>
+          <button class="btn btn-sm btn-primary" style="justify-content:center" onclick="pickSumo('source','${esc(it.key)}')">设为来源</button>
+        </div>
+      </div>
+    </div>`).join("");
+}
+
+async function doSumoSwap() {
+  const target_key = document.getElementById("sumo-in-target").value.trim();
+  const source_key = document.getElementById("sumo-in-source").value.trim();
+  const sync_portrait = document.getElementById("sumo-chk-portrait").checked;
+  if (!target_key || !source_key) return toast("请先在下方图鉴选择目标苏摩和来源苏摩", true);
+  const btn = document.getElementById("btn-sumo-swap");
+  btn.disabled = true;
+  try {
+    const res = await api("sumo_swap", { target_key, source_key, sync_portrait });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    toast(`苏摩换肤成功：${res.result.entry.label}，重启游戏生效！`);
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; pollLogs(); }
+}
+
+async function doSumoCustomPortrait() {
+  const sel = document.getElementById("sumo-sel-portrait");
+  const target_portrait_id = sel.value;
+  const display_name = sel.options[sel.selectedIndex]?.dataset?.name || target_portrait_id;
+  const image_path = document.getElementById("sumo-custom-portrait-path").value.trim();
+  if (!target_portrait_id || !image_path) return toast("请选择目标苏摩和本地图片", true);
+  try {
+    const res = await api("sumo_custom_portrait", { target_portrait_id, display_name, image_path });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    toast(`已成功注入 ${display_name} 的 512×407 自定义立绘！`);
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
+async function doSumoExportSpine() {
+  const sumo_key = document.getElementById("sumo-sel-spine").value;
+  if (!sumo_key) return toast("请选择要导出的团子", true);
+  try {
+    const res = await api("sumo_export_spine", { sumo_key });
+    LAST_SUMO_EXPORT_DIR = res.out_dir;
+    document.getElementById("btn-sumo-open-exp").style.display = "inline-flex";
+    toast(`已导出 ${sumo_key} Spine 贴图到导出目录`);
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
+async function openLastSumoExport() {
+  if (!LAST_SUMO_EXPORT_DIR) return;
+  try { await api("open_folder", { path: LAST_SUMO_EXPORT_DIR }); } catch (e) { toast(e.message, true); }
+}
+
+async function doSumoCustomSpine() {
+  const sel = document.getElementById("sumo-sel-spine");
+  const sumo_key = sel.value;
+  const display_name = sel.options[sel.selectedIndex]?.dataset?.name || sumo_key;
+  const image_path = document.getElementById("sumo-custom-spine-path").value.trim();
+  const premultiply_alpha = document.getElementById("sumo-chk-pma").checked;
+  if (!sumo_key || !image_path) return toast("请选择目标团子和改好的 Spine 贴图 PNG", true);
+  try {
+    const res = await api("sumo_custom_spine", { sumo_key, display_name, image_path, premultiply_alpha });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    toast(`已成功回填 ${display_name} 的动态 Spine 贴图！`);
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
+// --- AutoCard ---
+document.querySelectorAll("#ac-pl-filters .tab-chip").forEach(btn => {
+  btn.addEventListener("click", () => {
+    AC_PL_FILTER = btn.dataset.pfilter;
+    document.querySelectorAll("#ac-pl-filters .tab-chip").forEach(b => b.classList.toggle("active", b === btn));
+    renderAcPlayers();
+  });
+});
+
+document.querySelectorAll("#ac-card-filters .tab-chip").forEach(btn => {
+  btn.addEventListener("click", () => {
+    AC_CARD_FILTER = btn.dataset.cfilter;
+    document.querySelectorAll("#ac-card-filters .tab-chip").forEach(b => b.classList.toggle("active", b === btn));
+    renderAcCards(true);
+  });
+});
+
+async function loadAcCatalog(force = false) {
+  if (!force && AC_CATALOG) return;
+  try {
+    AC_CATALOG = await api("autocard_catalog");
+    renderAcScenes();
+    renderAcPlayers();
+    renderAcCards(true);
+    renderAcRoles();
+  } catch (e) {
+    toast("加载群星牌图鉴失败：" + e.message, true);
+  }
+}
+
+function renderAcScenes() {
+  const scenes = (AC_CATALOG && AC_CATALOG.scenes) || [];
+  const selT = document.getElementById("ac-scene-sel-t");
+  const selS = document.getElementById("ac-scene-sel-s");
+  selT.innerHTML = scenes.map(s => `<option value="${esc(s.res)}">${esc(s.name)} (${esc(s.res)})</option>`).join("");
+  selS.innerHTML = scenes.map(s => `<option value="${esc(s.res)}">${esc(s.name)} (${esc(s.tag)})</option>`).join("");
+  if (scenes.length > 1) selS.selectedIndex = 1;
+  updateAcSceneSlots();
+
+  const grid = document.getElementById("ac-scene-grid");
+  grid.innerHTML = scenes.map(s => `
+    <div class="scene-card">
+      <div class="scene-thumb">
+        <img src="${modeImgUrl("ac_scene", s.res)}" loading="lazy" alt="${esc(s.name)}" />
+        <span class="art-badge">${esc(s.tag)}</span>
+      </div>
+      <div style="padding:12px;display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;justify-content:space-between;align-items:baseline">
+          <div style="font-weight:800;font-size:14.5px">${esc(s.name)}</div>
+          <span style="font-size:11.5px;color:var(--text-sec)">${esc(s.res)}</span>
+        </div>
+        <div style="font-size:12px;color:var(--text-sec)">${esc(s.desc)} ${s.is_default ? "· 默认棋盘" : ""}</div>
+        <div class="pet-card-acts">
+          <button class="btn btn-sm" style="justify-content:center" onclick="quickPickAcScene('t','${esc(s.res)}')">设为目标</button>
+          <button class="btn btn-sm btn-primary" style="justify-content:center" onclick="quickPickAcScene('s','${esc(s.res)}')">设为来源</button>
+        </div>
+      </div>
+    </div>`).join("");
+}
+
+function quickPickAcScene(which, res) {
+  document.getElementById(which === "t" ? "ac-scene-sel-t" : "ac-scene-sel-s").value = res;
+  updateAcSceneSlots();
+}
+
+function updateAcSceneSlots() {
+  const tr = document.getElementById("ac-scene-sel-t").value;
+  const sr = document.getElementById("ac-scene-sel-s").value;
+  if (tr) document.getElementById("ac-scene-ava-t").innerHTML = `<img src="${modeImgUrl("ac_scene", tr)}" />`;
+  if (sr) document.getElementById("ac-scene-ava-s").innerHTML = `<img src="${modeImgUrl("ac_scene", sr)}" />`;
+}
+
+async function doAcSceneSwap() {
+  const target_res = document.getElementById("ac-scene-sel-t").value;
+  const source_res = document.getElementById("ac-scene-sel-s").value;
+  const sync_preview = document.getElementById("ac-scene-chk-preview").checked;
+  if (!target_res || !source_res) return toast("请选择目标棋盘与来源棋盘", true);
+  const btn = document.getElementById("btn-ac-scene-swap");
+  btn.disabled = true;
+  try {
+    const res = await api("autocard_scene_swap", { target_res, source_res, sync_preview });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    toast(`棋盘换肤成功：${res.result.entry.label}，重启游戏生效！`);
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; pollLogs(); }
+}
+
+function pickAcPlayer(which, id) {
+  const pl = ((AC_CATALOG && AC_CATALOG.players) || []).find(x => x.id === id);
+  if (!pl) return;
+  const inEl = document.getElementById(which === "t" ? "ac-pl-in-t" : "ac-pl-in-s");
+  inEl.value = pl.id;
+  inEl.dataset.name = pl.name;
+  document.getElementById(which === "t" ? "ac-pl-lbl-t" : "ac-pl-lbl-s").textContent =
+    `${pl.name} (${pl.res}) · ${pl.rarity}${pl.acts ? " · 含专属动作" : ""}`;
+  document.getElementById(which === "t" ? "ac-pl-ava-t" : "ac-pl-ava-s").innerHTML =
+    `<img src="${modeImgUrl("ac_player", pl.id)}" />`;
+  toast(`已设为${which === "t" ? "目标" : "来源"}牌手：${pl.name}`);
+}
+
+function renderAcPlayers() {
+  const all = (AC_CATALOG && AC_CATALOG.players) || [];
+  const q = (document.getElementById("ac-pl-search").value || "").trim().toLowerCase();
+  const list = all.filter(p => {
+    if (AC_PL_FILTER !== "all" && p.rarity !== AC_PL_FILTER) return false;
+    if (q && !p.name.toLowerCase().includes(q) && !p.res.toLowerCase().includes(q) && !p.id.includes(q)) return false;
+    return true;
+  });
+  const grid = document.getElementById("ac-player-grid");
+  grid.innerHTML = list.map(p => `
+    <div class="art-card">
+      <div class="art-thumb square">
+        <img src="${modeImgUrl("ac_player", p.id)}" loading="lazy" alt="${esc(p.name)}" />
+        <span class="art-badge">${esc(p.rarity)}</span>
+      </div>
+      <div class="art-body">
+        <div class="pet-name" title="${esc(p.name)}">${esc(p.name)}</div>
+        <div style="font-size:11px;color:var(--text-sec)">#${esc(p.id)} · ${esc(p.res)}</div>
+        <div class="pet-card-acts" style="margin-top:auto">
+          <button class="btn btn-sm" style="justify-content:center" onclick="pickAcPlayer('t','${esc(p.id)}')">设为目标</button>
+          <button class="btn btn-sm btn-primary" style="justify-content:center" onclick="pickAcPlayer('s','${esc(p.id)}')">设为来源</button>
+        </div>
+      </div>
+    </div>`).join("");
+}
+
+async function doAcPlayerSwap() {
+  const target_id = document.getElementById("ac-pl-in-t").value.trim();
+  const source_id = document.getElementById("ac-pl-in-s").value.trim();
+  const sync_ui = document.getElementById("ac-pl-chk-ui").checked;
+  const sync_actions = document.getElementById("ac-pl-chk-act").checked;
+  if (!target_id || !source_id) return toast("请先在下方选择目标小小牌手和来源小小牌手", true);
+  const btn = document.getElementById("btn-ac-pl-swap");
+  btn.disabled = true;
+  try {
+    const res = await api("autocard_player_swap", { target_id, source_id, sync_ui, sync_actions });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    toast(`小小牌手换肤成功：${res.result.entry.label}，重启游戏生效！`);
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; pollLogs(); }
+}
+
+function updateAcCardSlots() {
+  const cards = (AC_CATALOG && AC_CATALOG.cards) || [];
+  const byRes = {};
+  cards.forEach(c => { byRes[c.card_res.toLowerCase()] = c; });
+  for (const [which, inId, avaId, lblId] of [
+    ["t", "ac-card-in-t", "ac-card-ava-t", "ac-card-lbl-t"],
+    ["s", "ac-card-in-s", "ac-card-ava-s", "ac-card-lbl-s"],
+  ]) {
+    const v = document.getElementById(inId).value.trim();
+    const hit = byRes[v.toLowerCase()];
+    const ava = document.getElementById(avaId);
+    const lbl = document.getElementById(lblId);
+    if (hit) {
+      ava.innerHTML = `<img src="${modeImgUrl("ac_card", hit.card_res)}" />`;
+      lbl.textContent = `${hit.name} (${hit.card_res}) · ${hit.rarity}`;
+    } else if (v) {
+      ava.innerHTML = `<img src="${modeImgUrl("ac_card", v)}" onerror="this.style.display='none'" />`;
+      lbl.textContent = v;
+    } else {
+      ava.textContent = which === "t" ? "目标" : "来源";
+    }
+  }
+}
+
+function pickAcCard(which, cardRes) {
+  document.getElementById(which === "t" ? "ac-card-in-t" : "ac-card-in-s").value = cardRes;
+  updateAcCardSlots();
+  toast(`已设为${which === "t" ? "目标" : "来源"}卡面：${cardRes}`);
+}
+
+function renderAcCards(reset = true) {
+  const all = (AC_CATALOG && AC_CATALOG.cards) || [];
+  const q = (document.getElementById("ac-card-search").value || "").trim().toLowerCase();
+  const filtered = all.filter(c => {
+    if (AC_CARD_FILTER === "skin" && !c.is_skin) return false;
+    if (AC_CARD_FILTER === "normal" && c.is_skin) return false;
+    if (q && !c.name.toLowerCase().includes(q) && !c.card_res.toLowerCase().includes(q) && !String(c.base_card_id).includes(q)) return false;
+    return true;
+  });
+  if (reset) AC_CARD_SHOWN = 48;
+  else AC_CARD_SHOWN += 48;
+  const slice = filtered.slice(0, AC_CARD_SHOWN);
+  document.getElementById("ac-card-count-tip").textContent = `匹配 ${filtered.length} 张卡面（显示 ${slice.length}）`;
+  const grid = document.getElementById("ac-card-grid");
+  grid.innerHTML = slice.map(c => `
+    <div class="art-card">
+      <div class="art-thumb">
+        <img src="${modeImgUrl("ac_card", c.card_res)}" loading="lazy" alt="${esc(c.name)}" />
+        ${c.is_skin ? `<span class="art-badge">${esc(c.rarity)}${c.has_spine ? "·动" : ""}</span>` : ""}
+      </div>
+      <div class="art-body">
+        <div class="pet-name" title="${esc(c.name)}">${esc(c.name)}</div>
+        <div style="font-size:11px;color:var(--text-sec)">${esc(c.card_res)}${c.base_card_id ? " · 原卡#" + esc(c.base_card_id) : ""}</div>
+        <div class="pet-card-acts" style="margin-top:auto">
+          <button class="btn btn-sm" style="justify-content:center" onclick="pickAcCard('t','${esc(c.card_res)}')">设为目标</button>
+          <button class="btn btn-sm btn-primary" style="justify-content:center" onclick="pickAcCard('s','${esc(c.card_res)}')">设为来源</button>
+        </div>
+      </div>
+    </div>`).join("");
+  document.getElementById("btn-ac-card-more").style.display = slice.length < filtered.length ? "inline-flex" : "none";
+}
+
+async function doAcCardSwap() {
+  const target_card_res = document.getElementById("ac-card-in-t").value.trim();
+  const source_card_res = document.getElementById("ac-card-in-s").value.trim();
+  if (!target_card_res || !source_card_res) return toast("请选择目标卡面与来源卡面", true);
+  const btn = document.getElementById("btn-ac-card-swap");
+  btn.disabled = true;
+  try {
+    const res = await api("autocard_card_swap", { target_card_res, source_card_res });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    toast(`卡面换肤成功：${res.result.entry.label}`);
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; pollLogs(); }
+}
+
+async function doAcCardCustom() {
+  const target_card_res = document.getElementById("ac-card-in-t").value.trim();
+  const image_path = document.getElementById("ac-card-custom-path").value.trim();
+  if (!target_card_res || !image_path) return toast("请先选择左侧目标卡牌并选择本地图片", true);
+  const hit = ((AC_CATALOG && AC_CATALOG.cards) || []).find(x => x.card_res.toLowerCase() === target_card_res.toLowerCase());
+  try {
+    const res = await api("autocard_card_custom", {
+      target_card_res,
+      display_name: hit ? hit.name : target_card_res,
+      image_path,
+    });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    toast(`自制卡面已注入 ${hit ? hit.name : target_card_res}，重启游戏生效！`);
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
+function pickAcRole(which, id) {
+  const rl = ((AC_CATALOG && AC_CATALOG.roles) || []).find(x => x.id === id);
+  if (!rl) return;
+  const inEl = document.getElementById(which === "t" ? "ac-role-in-t" : "ac-role-in-s");
+  inEl.value = rl.id;
+  inEl.dataset.name = rl.name;
+  document.getElementById(which === "t" ? "ac-role-lbl-t" : "ac-role-lbl-s").textContent =
+    `${rl.name} (#${rl.id}) · 技能：${rl.skill_name}`;
+  document.getElementById(which === "t" ? "ac-role-ava-t" : "ac-role-ava-s").innerHTML =
+    `<img src="${modeImgUrl(rl.has_head ? "ac_role_head" : "ac_role_card", rl.id)}" />`;
+  toast(`已设为${which === "t" ? "目标" : "来源"}英雄：${rl.name}`);
+}
+
+function renderAcRoles() {
+  const all = (AC_CATALOG && AC_CATALOG.roles) || [];
+  const q = (document.getElementById("ac-role-search").value || "").trim().toLowerCase();
+  const list = all.filter(r => !q || r.name.toLowerCase().includes(q) || (r.skill_name || "").toLowerCase().includes(q) || r.id.includes(q));
+  const grid = document.getElementById("ac-role-grid");
+  grid.innerHTML = list.map(r => `
+    <div class="art-card">
+      <div class="art-thumb">
+        <img src="${modeImgUrl(r.has_card ? "ac_role_card" : "ac_role_head", r.id)}" loading="lazy" alt="${esc(r.name)}" />
+        ${r.has_spine ? `<span class="art-badge">Spine动态</span>` : ""}
+      </div>
+      <div class="art-body">
+        <div class="pet-name" title="${esc(r.name)}">${esc(r.name)}</div>
+        <div style="font-size:11px;color:var(--text-sec)">#${esc(r.id)} · ${esc(r.skill_name || "")}</div>
+        <div class="pet-card-acts" style="margin-top:auto">
+          <button class="btn btn-sm" style="justify-content:center" onclick="pickAcRole('t','${esc(r.id)}')">设为目标</button>
+          <button class="btn btn-sm btn-primary" style="justify-content:center" onclick="pickAcRole('s','${esc(r.id)}')">设为来源</button>
+        </div>
+      </div>
+    </div>`).join("");
+}
+
+async function doAcRoleSwap() {
+  const target_role_id = document.getElementById("ac-role-in-t").value.trim();
+  const source_role_id = document.getElementById("ac-role-in-s").value.trim();
+  const sync_ui = document.getElementById("ac-role-chk-ui").checked;
+  if (!target_role_id || !source_role_id) return toast("请先选择目标英雄与来源英雄", true);
+  const btn = document.getElementById("btn-ac-role-swap");
+  btn.disabled = true;
+  try {
+    const res = await api("autocard_role_swap", { target_role_id, source_role_id, sync_ui });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    toast(`群星牌英雄换肤成功：${res.result.entry.label}`);
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; pollLogs(); }
+}
+
+async function doAcRoleCustom(slot) {
+  const target_role_id = document.getElementById("ac-role-in-t").value.trim();
+  const image_path = document.getElementById("ac-role-custom-path").value.trim();
+  if (!target_role_id || !image_path) return toast("请先选择目标英雄和本地图片", true);
+  const rl = ((AC_CATALOG && AC_CATALOG.roles) || []).find(x => x.id === target_role_id);
+  try {
+    const res = await api("autocard_role_custom", {
+      target_role_id,
+      slot,
+      display_name: rl ? rl.name : target_role_id,
+      image_path,
+    });
+    MODE_IMG_BUST++;
+    renderState(res.state);
+    toast(`已注入英雄${slot === "head" ? "头像" : "立绘"}：${rl ? rl.name : target_role_id}`);
+  } catch (e) { toast(e.message, true); }
+  pollLogs();
+}
+
 async function refreshState() {
   try {
     const st = await api("state");
     renderState(st);
     loadBuiltinSkins();
+    if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
+      window.lhStudio.syncAfterStateChange(true);
+    }
   } catch (e) { toast(e.message, true); }
 }
 
@@ -2136,7 +3771,67 @@ function closeNoticeModal() {
   if (localStorage.getItem("seerskin_notice_hide_v1") !== "1") {
     openNoticeModal();
   }
+  // Auto-detect & silently reapply any inactive swaps (e.g. after game weekly update) when game is not running
+  if (STATE && STATE.game_root_valid && STATE.auto_reapply_on_startup !== false) {
+    const hasTracked = (STATE.active_swaps || []).length > 0 || (STATE.extra_swaps || []).length > 0 || (STATE.swap_plan || []).length > 0;
+    if (hasTracked) {
+      await syncAllInactive(true, true);
+    }
+  }
 })();
 </script>
+<!-- Somua Dialogue Row Editor Modal -->
+<div class="modal-backdrop" id="dlg-edit-modal" onclick="if(event.target===this)sumoStudio.closeActionEditor()">
+  <div class="modal-box" style="max-width:560px">
+    <div class="card-title" style="margin-bottom:12px">
+      <span id="dlg-modal-title">编辑苏摩台词</span>
+      <button class="btn btn-sm" onclick="sumoStudio.closeActionEditor()">✕</button>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div>
+        <label class="field-label">台词内容</label>
+        <textarea class="input" id="dlg-ed-text" rows="3" placeholder="输入苏摩会说出的台词..."></textarea>
+      </div>
+      <div class="grid-2" style="gap:10px">
+        <div>
+          <label class="field-label">归属角色（0 为通用）</label>
+          <select class="input" id="dlg-ed-pet"></select>
+        </div>
+        <div>
+          <label class="field-label">触发条件类型</label>
+          <select class="input" id="dlg-ed-cond"></select>
+        </div>
+      </div>
+      <div class="grid-2" style="gap:10px">
+        <div>
+          <label class="field-label">触发时伴随表情 / 动作</label>
+          <select class="input" id="dlg-ed-anim"></select>
+        </div>
+        <div class="row" style="gap:8px">
+          <div style="flex:1">
+            <label class="field-label">随机权重（越大越常说）</label>
+            <input class="input" type="number" id="dlg-ed-weight" min="1" max="9999" value="30" />
+          </div>
+          <div style="width:100px">
+            <label class="field-label">阶段</label>
+            <select class="input" id="dlg-ed-stage"><option value="1">常规(1)</option><option value="2">阶段2</option></select>
+          </div>
+        </div>
+      </div>
+      <div>
+        <label class="field-label">限定同屋 / 互动对象苏摩（留空代表不限对象）</label>
+        <div id="dlg-ed-params-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
+        <select class="input" id="dlg-ed-param-add" onchange="sumoStudio.addEditParam()"></select>
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:6px">
+        <button class="btn" onclick="sumoStudio.closeActionEditor()">取消</button>
+        <button class="btn btn-primary" onclick="sumoStudio.commitActionEditor()">✅ 确认暂存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/static/sumo_studio.js"></script>
+<script src="/static/littlehero_studio.js"></script>
 </body>
 </html>

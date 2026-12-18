@@ -19,7 +19,11 @@ from core import anim_preview as anim_p
 from core import atlas_parts as ap
 from core import builtin_skins as bskins
 from core import game_env as ge
+from core import littlehero_studio as lhs
+from core import modes_catalog as mc
+from core import modes_engine as me
 from core import skin_engine as se
+from core import sumo_studio as ss
 
 
 class StudioController:
@@ -27,6 +31,9 @@ class StudioController:
 
     def __init__(self, data_root: Optional[str] = None, game_root_override: Optional[str] = None):
         self.engine = se.SkinEngine(data_root=data_root)
+        self.modes = me.ModesEngine(data_root=self.engine.data_root, lock=self.engine._lock)
+        self._mode_preview_cache_dir = os.path.join(self.engine.data_root, "mode_preview_cache")
+        self._sumo_tex_cache_dir = os.path.join(self.engine.data_root, "sumo_spine_tex_cache")
         self.token = secrets.token_urlsafe(24)
         self.window = None  # optional pywebview window
         self._busy_lock = threading.Lock()
@@ -91,6 +98,8 @@ class StudioController:
 
         catalog_count = 0
         name_map: Dict[str, str] = {}
+        pet_live_map: Dict[str, Dict[str, Any]] = {}
+        extra_live_map: Dict[str, Dict[str, Any]] = {}
         if valid:
             try:
                 cat = self.engine.get_monster_catalog(self.game_root)
@@ -98,23 +107,57 @@ class StudioController:
                 name_map = {x["id"]: x["name"] for x in cat}
             except Exception:
                 pass
+            try:
+                pet_live_map = self.engine.inspect_active_live_status(self.game_root)
+            except Exception:
+                pass
+            try:
+                extra_live_map = self.modes.inspect_live_status(self.game_root)
+            except Exception:
+                pass
 
+        builtin_by_pid = {str(x.get("pid")): x for x in bskins.list_builtin_skins(None)}
         active_list = []
+        inactive_count = 0
         for pid, info in sorted(grouped.items(), key=lambda kv: kv[1]["time"], reverse=True):
             info["target_name"] = name_map.get(pid, f"#{pid}")
             sk = str(info.get("skin_pid", ""))
-            info["skin_name"] = name_map.get(sk, sk) if sk.isdigit() else sk
+            # Upgrade legacy Nailong custom_recolor display gracefully
+            if info.get("kind") == "recolor" and sk == "custom_recolor" and pid in builtin_by_pid:
+                info["kind"] = "builtin_skin"
+                info["skin_name"] = builtin_by_pid[pid].get("title", sk)
+            else:
+                info["skin_name"] = name_map.get(sk, sk) if sk.isdigit() else sk
+            lv = pet_live_map.get(pid, {"live": True, "reason": "已生效"})
+            info["live"] = bool(lv.get("live", True))
+            info["live_reason"] = str(lv.get("reason") or ("已生效" if info["live"] else "未生效"))
+            if not info["live"]:
+                inactive_count += 1
             active_list.append(info)
+
+        extra_swaps_raw = self.modes.load_active_entries()
+        extra_swaps = []
+        for ent in extra_swaps_raw:
+            e_copy = dict(ent)
+            lv = extra_live_map.get(e_copy["id"], {"live": True, "reason": "已生效"})
+            e_copy["live"] = bool(lv.get("live", True))
+            e_copy["live_reason"] = str(lv.get("reason") or ("已生效" if e_copy["live"] else "未生效"))
+            if not e_copy["live"]:
+                inactive_count += 1
+            extra_swaps.append(e_copy)
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.0.0",
+            "version": "1.3.2",
             "game_root": self.game_root,
             "game_root_valid": valid,
             "game_running": running or "",
             "catalog_count": catalog_count,
             "active_swaps": active_list,
             "active_record_count": len(active_swaps),
+            "extra_swaps": extra_swaps,
+            "inactive_count": inactive_count,
+            "auto_reapply_on_startup": bool(self._config.get("auto_reapply_on_startup", True)),
             "presets": self.engine.load_presets(),
             "swap_plan": self.engine.load_swap_plan(),
             "theme": self._config.get("theme", "dark"),
@@ -274,6 +317,12 @@ class StudioController:
         elif kind == "png":
             ft = [("图片文件", "*.png;*.jpg;*.jpeg;*.webp"), ("所有文件", "*.*")]
             title = "选择贴图或头像图片"
+        elif kind == "mp4":
+            ft = [("MP4 视频文件", "*.mp4"), ("所有文件", "*.*")]
+            title = "选择自定义大招视频 (.mp4)"
+        elif kind == "wav":
+            ft = [("WAV 音频文件", "*.wav"), ("所有文件", "*.*")]
+            title = "选择自定义语音文件 (.wav)"
         else:
             ft = [("所有文件", "*.*")]
             title = "选择文件"
@@ -528,12 +577,15 @@ class StudioController:
         )
 
     def api_restore_all(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
-        return self._run_exclusive(
-            lambda: {
-                "result": self.engine.restore(self.game_root, log=self.log),
+        def _do():
+            r_extra = self.modes.restore_all(self.game_root, log=self.log)
+            r_pet = self.engine.restore(self.game_root, log=self.log)
+            return {
+                "result": {"pet": r_pet, "extra": r_extra},
                 "state": self.get_state(),
             }
-        )
+
+        return self._run_exclusive(_do)
 
     def api_add_preset(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.engine.add_preset(
@@ -558,10 +610,180 @@ class StudioController:
             }
         )
 
+    def api_set_auto_reapply(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        enabled = bool(payload.get("enabled", True))
+        self._config["auto_reapply_on_startup"] = enabled
+        self._save_config()
+        self.log(f"[设置] 启动自动检测并重载未生效换肤：{'已开启' if enabled else '已关闭'}")
+        return {"auto_reapply_on_startup": enabled, "state": self.get_state()}
+
+    def api_reload_pet(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_pid = str(payload.get("target_pid", "")).strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.engine.reload_active_pet(self.game_root, target_pid, log=self.log),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_extra_reload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        entry_id = str(payload.get("entry_id", "")).strip() or None
+        domain = str(payload.get("domain", "")).strip() or None
+        force = bool(payload.get("force", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.reload_entries(
+                    self.game_root,
+                    entry_id=entry_id,
+                    domain=domain,
+                    force=force,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def _sync_all_impl(self, *, only_inactive: bool = True, include_plan: bool = True, is_startup: bool = False) -> Dict[str, Any]:
+        if not ge.is_valid_game_root(self.game_root):
+            return {"reloaded_pets": 0, "reloaded_extra": 0, "inactive_found": 0, "skipped_running": False, "errors": []}
+
+        pet_live = self.engine.inspect_active_live_status(self.game_root)
+        extra_live = self.modes.inspect_live_status(self.game_root)
+        inactive_pets = [pid for pid, st in pet_live.items() if not st.get("live", True)]
+        inactive_extra = [eid for eid, st in extra_live.items() if not st.get("live", True)]
+
+        # Also check if swap_plan contains entries not yet in active_swaps (e.g. after clean update)
+        active_pids = set(pet_live.keys())
+        plan_missing = []
+        if include_plan:
+            for item in self.engine.load_swap_plan():
+                tpid = str(item.get("target_pid", ""))
+                if tpid and tpid not in active_pids:
+                    plan_missing.append(item)
+
+        total_inactive = len(inactive_pets) + len(inactive_extra) + len(plan_missing)
+        if only_inactive and total_inactive == 0:
+            if is_startup and (len(pet_live) + len(extra_live)) > 0:
+                self.log(f"[自检] 全部 {len(pet_live) + len(extra_live)} 项换肤均已正常生效")
+            return {
+                "reloaded_pets": 0,
+                "reloaded_extra": 0,
+                "inactive_found": 0,
+                "skipped_running": False,
+                "errors": [],
+            }
+
+        running = ge.detect_running_game_process()
+        if running:
+            self.log(f"[自检] 检测到 {total_inactive} 项换肤未生效，但游戏 {running} 正在运行，请关闭游戏后点击「一键重载」")
+            return {
+                "reloaded_pets": 0,
+                "reloaded_extra": 0,
+                "inactive_found": total_inactive,
+                "skipped_running": True,
+                "running_process": running,
+                "errors": [],
+            }
+
+        reloaded_pets = 0
+        reloaded_extra = 0
+        errors: List[str] = []
+
+        # 1) Reload active pet swaps (inactive only, or all if force)
+        pids_to_reload = inactive_pets if only_inactive else list(pet_live.keys())
+        for pid in pids_to_reload:
+            try:
+                self.engine.reload_active_pet(self.game_root, pid, log=self.log)
+                reloaded_pets += 1
+            except Exception as e:
+                errors.append(f"精灵 #{pid}: {e}")
+                self.log(f"[自检重载跳过] 精灵 #{pid}：{e}")
+
+        # 2) Reapply weekly plan items not already reloaded above
+        if include_plan and (plan_missing or not only_inactive):
+            handled_pids = set(pids_to_reload)
+            for item in self.engine.load_swap_plan():
+                tpid = str(item.get("target_pid", ""))
+                if not tpid or tpid in handled_pids:
+                    continue
+                if only_inactive and tpid in active_pids and pet_live.get(tpid, {}).get("live", False):
+                    continue
+                try:
+                    ek = item.get("kind")
+                    if ek == "swap":
+                        self.engine.swap_batch(
+                            self.game_root,
+                            [(tpid, str(item["skin_pid"]), item.get("head_target"))],
+                            record_plan=False,
+                            log=self.log,
+                        )
+                        reloaded_pets += 1
+                    elif ek == "builtin_skin":
+                        bskins.apply_builtin_skin(
+                            self.engine,
+                            self.game_root,
+                            str(item["skin_id"]),
+                            sync_head=bool(item.get("sync_head", True)),
+                            log=self.log,
+                        )
+                        reloaded_pets += 1
+                    elif ek == "custom_bundle" and os.path.isfile(item.get("bundle_path", "")):
+                        self.engine.install_custom_bundle(
+                            self.game_root,
+                            tpid,
+                            item["bundle_path"],
+                            source_label=item.get("source_label", ""),
+                            log=self.log,
+                        )
+                        reloaded_pets += 1
+                    handled_pids.add(tpid)
+                except Exception as e:
+                    errors.append(f"方案 #{tpid}: {e}")
+                    self.log(f"[方案重载跳过] #{tpid}：{e}")
+
+        # 3) Reload Somua & AutoCard active entries
+        if (not only_inactive and len(extra_live) > 0) or len(inactive_extra) > 0:
+            try:
+                eres = self.modes.reload_entries(
+                    self.game_root,
+                    force=True,
+                    only_inactive=only_inactive,
+                    log=self.log,
+                )
+                reloaded_extra = int(eres.get("reloaded", 0))
+            except Exception as e:
+                errors.append(f"苏摩/群星牌: {e}")
+                self.log(f"[自检重载失败] 苏摩/群星牌：{e}")
+
+        if reloaded_pets or reloaded_extra:
+            self.log(f"[自动重载完成] 已重新生效 {reloaded_pets} 项精灵换肤 + {reloaded_extra} 项苏摩/群星牌换肤")
+        return {
+            "reloaded_pets": reloaded_pets,
+            "reloaded_extra": reloaded_extra,
+            "inactive_found": total_inactive,
+            "skipped_running": False,
+            "errors": errors,
+        }
+
+    def api_sync_all_inactive(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        only_inactive = bool(payload.get("only_inactive", True))
+        include_plan = bool(payload.get("include_plan", True))
+        is_startup = bool(payload.get("is_startup", False))
+        return self._run_exclusive(
+            lambda: {
+                "result": self._sync_all_impl(
+                    only_inactive=only_inactive,
+                    include_plan=include_plan,
+                    is_startup=is_startup,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
     def api_reapply_plan(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         return self._run_exclusive(
             lambda: {
-                "result": self.engine.reapply_swap_plan(self.game_root, log=self.log),
+                "result": self._sync_all_impl(only_inactive=False, include_plan=True, is_startup=False),
                 "state": self.get_state(),
             }
         )
@@ -602,6 +824,668 @@ class StudioController:
                 f"  [体检] {r['package']}: {r['status']} (版本 {r.get('version') or '-'}, 差异 {r.get('diff_count', 0)}, {r.get('elapsed_ms', 0)}ms)"
             )
         return {"packages": results}
+
+    # ------------------------------------------------------------------
+    # Somua (苏摩) & AutoCard (群星牌) APIs
+    # ------------------------------------------------------------------
+    def get_mode_preview_png(self, kind: str, item_id: str, prefer_live: bool = False) -> Optional[bytes]:
+        safe_k = "".join(ch for ch in str(kind) if ch.isalnum() or ch == "_")
+        safe_i = "".join(ch for ch in str(item_id) if ch.isalnum() or ch in ("_", "-"))
+        if not safe_k or not safe_i:
+            return None
+        os.makedirs(self._mode_preview_cache_dir, exist_ok=True)
+        cpath = os.path.join(self._mode_preview_cache_dir, f"{safe_k}__{safe_i}.png")
+        if not prefer_live and os.path.isfile(cpath):
+            with open(cpath, "rb") as f:
+                return f.read()
+        png = mc.extract_mode_preview_png(self.game_root, safe_k, safe_i)
+        if png and not prefer_live:
+            try:
+                ge.atomic_write_bytes(cpath, png)
+            except OSError:
+                pass
+        return png
+
+    def api_sumo_catalog(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not ge.is_valid_game_root(self.game_root):
+            return {"items": [], "stats": {}}
+        return mc.get_sumo_catalog(self.game_root)
+
+    def api_sumo_swap(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_key = str(payload.get("target_key", "")).strip()
+        source_key = str(payload.get("source_key", "")).strip()
+        sync_portrait = bool(payload.get("sync_portrait", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.swap_sumo(
+                    self.game_root,
+                    target_key,
+                    source_key,
+                    sync_portrait=sync_portrait,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_sumo_custom_portrait(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_pid = str(payload.get("target_portrait_id", "")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        img_path = str(payload.get("image_path", "")).strip()
+        if not img_path or not os.path.isfile(img_path):
+            raise me.ModesEngineError(f"请选择有效的图片文件：{img_path}")
+        with open(img_path, "rb") as f:
+            png_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.inject_sumo_portrait(
+                    self.game_root,
+                    target_pid,
+                    png_b,
+                    display_name=display_name,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_sumo_export_spine(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        sumo_key = str(payload.get("sumo_key", "")).strip()
+        return self._run_exclusive(
+            lambda: self.modes.export_sumo_spine_texture(self.game_root, sumo_key, log=self.log)
+        )
+
+    def api_sumo_custom_spine(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        sumo_key = str(payload.get("sumo_key", "")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        img_path = str(payload.get("image_path", "")).strip()
+        pma = bool(payload.get("premultiply_alpha", True))
+        if not img_path or not os.path.isfile(img_path):
+            raise me.ModesEngineError(f"请选择有效的贴图文件：{img_path}")
+        with open(img_path, "rb") as f:
+            png_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.inject_sumo_spine_texture(
+                    self.game_root,
+                    sumo_key,
+                    png_b,
+                    display_name=display_name,
+                    premultiply_alpha=pma,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_autocard_catalog(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not ge.is_valid_game_root(self.game_root):
+            return {"scenes": [], "players": [], "skins": [], "cards": [], "roles": []}
+        return mc.get_autocard_catalog(self.game_root)
+
+    def api_autocard_scene_swap(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_res = str(payload.get("target_res", "")).strip()
+        source_res = str(payload.get("source_res", "")).strip()
+        sync_preview = bool(payload.get("sync_preview", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.swap_autocard_scene(
+                    self.game_root,
+                    target_res,
+                    source_res,
+                    sync_preview=sync_preview,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_autocard_player_swap(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_id = str(payload.get("target_id", "")).strip()
+        source_id = str(payload.get("source_id", "")).strip()
+        sync_ui = bool(payload.get("sync_ui", True))
+        sync_actions = bool(payload.get("sync_actions", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.swap_autocard_player(
+                    self.game_root,
+                    target_id,
+                    source_id,
+                    sync_ui=sync_ui,
+                    sync_actions=sync_actions,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_autocard_card_swap(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_res = str(payload.get("target_card_res", "")).strip()
+        source_res = str(payload.get("source_card_res", "")).strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.swap_autocard_card(
+                    self.game_root,
+                    target_res,
+                    source_res,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_autocard_card_custom(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_res = str(payload.get("target_card_res", "")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        img_path = str(payload.get("image_path", "")).strip()
+        if not img_path or not os.path.isfile(img_path):
+            raise me.ModesEngineError(f"请选择有效的卡面图片：{img_path}")
+        with open(img_path, "rb") as f:
+            png_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.inject_autocard_card(
+                    self.game_root,
+                    target_res,
+                    png_b,
+                    display_name=display_name,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_autocard_role_swap(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_id = str(payload.get("target_role_id", "")).strip()
+        source_id = str(payload.get("source_role_id", "")).strip()
+        sync_ui = bool(payload.get("sync_ui", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.swap_autocard_role(
+                    self.game_root,
+                    target_id,
+                    source_id,
+                    sync_ui=sync_ui,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_autocard_role_custom(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_id = str(payload.get("target_role_id", "")).strip()
+        slot = str(payload.get("slot", "card")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        img_path = str(payload.get("image_path", "")).strip()
+        if not img_path or not os.path.isfile(img_path):
+            raise me.ModesEngineError(f"请选择有效的图片文件：{img_path}")
+        with open(img_path, "rb") as f:
+            png_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.inject_autocard_role_image(
+                    self.game_root,
+                    target_id,
+                    png_b,
+                    slot=slot,
+                    display_name=display_name,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_extra_restore_one(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        entry_id = str(payload.get("entry_id", "")).strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.restore_entry(self.game_root, entry_id, log=self.log),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_extra_restore_all(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        domain = str(payload.get("domain", "")).strip() or None
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.restore_all(self.game_root, domain=domain, log=self.log),
+                "state": self.get_state(),
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # Somua Studio: Spine 4.0 Master/Tuanzi preview, GIF export, DIY & Dialogues
+    # ------------------------------------------------------------------
+    def api_sumo_master_meta(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not ge.is_valid_game_root(self.game_root):
+            return {"somuas": [], "parts": [], "actions": [], "expressions": []}
+        return ss.get_master_somua_meta(self.game_root)
+
+    def api_sumo_tuanzi_asset(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        sumo_key = str(payload.get("sumo_key", "")).strip()
+        return ss.get_tuanzi_spine_assets(self.game_root, sumo_key)
+
+    def api_sumo_export_gif(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        frames = payload.get("frames") or []
+        fps = int(payload.get("fps", 20) or 20)
+        prefix = str(payload.get("filename_prefix", "sumo")).strip() or "sumo"
+        target_size = int(payload.get("target_size", payload.get("max_size", 480)) or 480)
+        auto_crop = bool(payload.get("auto_crop", True))
+        bubble_text = str(payload.get("bubble_text", "") or "").strip()
+        bubble_style = str(payload.get("bubble_style", "cute") or "cute").strip()
+        res = ss.export_sumo_gif(
+            self.engine.data_root,
+            frames,
+            fps=fps,
+            filename_prefix=prefix,
+            target_size=target_size,
+            auto_crop=auto_crop,
+            bubble_text=bubble_text,
+            bubble_style=bubble_style,
+        )
+        self.log(f"[苏摩GIF] 已导出透明表情包：{res['filename']}（{res['width']}×{res['height']} / {res['frames']} 帧 / {res['fps']} FPS / {res['size_bytes']//1024} KB）")
+        return res
+
+    def api_sumo_export_png(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        frame = str(payload.get("frame", "")).strip()
+        prefix = str(payload.get("filename_prefix", "sumo")).strip() or "sumo"
+        target_size = int(payload.get("target_size", 600) or 600)
+        auto_crop = bool(payload.get("auto_crop", True))
+        bubble_text = str(payload.get("bubble_text", "") or "").strip()
+        bubble_style = str(payload.get("bubble_style", "cute") or "cute").strip()
+        res = ss.export_sumo_png(
+            self.engine.data_root,
+            frame,
+            filename_prefix=prefix,
+            target_size=target_size,
+            auto_crop=auto_crop,
+            bubble_text=bubble_text,
+            bubble_style=bubble_style,
+        )
+        self.log(f"[苏摩快照] 已导出透明 PNG：{res['filename']}（{res['width']}×{res['height']}）")
+        return res
+
+    def api_sumo_diy_presets_list(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return {"presets": ss.list_diy_presets(self.engine.data_root)}
+
+    def api_sumo_diy_preset_save(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        res = ss.save_diy_preset(
+            self.engine.data_root,
+            name=str(payload.get("name", "")),
+            parts=payload.get("parts") or {},
+            preset_id=str(payload.get("id", "")),
+            thumb_b64=str(payload.get("thumb", "")),
+            note=str(payload.get("note", "")),
+        )
+        self.log(f"[苏摩DIY] 已保存方案：{res['preset']['name']}")
+        return res
+
+    def api_sumo_diy_preset_delete(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("id", "")).strip()
+        res = ss.delete_diy_preset(self.engine.data_root, pid)
+        self.log(f"[苏摩DIY] 已删除预设方案：{pid}")
+        return res
+
+    def api_sumo_diy_preset_import(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw_json = str(payload.get("json_text", "")).strip()
+        res = ss.import_diy_presets_json(self.engine.data_root, raw_json)
+        self.log(f"[苏摩DIY] 已导入 {res['imported']} 个方案")
+        return res
+
+    def api_sumo_diy_apply(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_id = str(payload.get("target_somua_id", "")).strip()
+        parts = payload.get("parts") or {}
+        display_name = str(payload.get("display_name", "")).strip()
+        sync_portrait = bool(payload.get("sync_portrait", True))
+        portrait_b64 = str(payload.get("portrait_b64", "")).strip()
+        portrait_bytes = ss._decode_data_url_png(portrait_b64) if portrait_b64 else None
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.apply_sumo_diy(
+                    self.game_root,
+                    target_id,
+                    parts,
+                    display_name=display_name,
+                    portrait_png_bytes=portrait_bytes,
+                    sync_portrait=sync_portrait,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_sumo_dialogues_get(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not ge.is_valid_game_root(self.game_root):
+            return {"actions": [], "stories": [], "dango_choices": [], "cond_types": [], "anim_options": []}
+        return ss.get_sumo_dialogues(self.game_root)
+
+    def api_sumo_dialogues_save(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        actions = payload.get("actions")
+        stories = payload.get("stories")
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.save_sumo_dialogues(
+                    self.game_root,
+                    actions=actions if isinstance(actions, list) else None,
+                    stories=stories if isinstance(stories, list) else None,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # LittleHero Full-Spec Studio (牌手全能工坊) APIs
+    # ------------------------------------------------------------------
+    def api_lh_dossier(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not ge.is_valid_game_root(self.game_root):
+            return {"players": [], "videos": [], "roles": [], "cv_sources": [], "shell_presets": [], "sfx_diduo": []}
+        return lhs.get_littlehero_dossier(self.game_root, self.engine.data_root)
+
+    def api_lh_spine_asset(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        kind = str(payload.get("kind", "player")).strip()
+        key = str(payload.get("key", "")).strip()
+        use_override = bool(payload.get("use_parts_override", False))
+        return lhs.get_character_spine_assets(
+            self.game_root,
+            kind,
+            key,
+            data_root=self.engine.data_root,
+            use_parts_override=use_override,
+        )
+
+    def api_lh_split_parts(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        res_key = str(payload.get("res_key", "")).strip()
+        meta = lhs.split_littlehero_spine_parts(
+            self.game_root,
+            self.engine.data_root,
+            res_key,
+            log=self.log,
+        )
+        return {"meta": meta}
+
+    def api_lh_refresh_parts(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        res_key = str(payload.get("res_key", "")).strip()
+        return {"meta": lhs.load_littlehero_parts_status(self.engine.data_root, res_key)}
+
+    def api_lh_replace_part(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        res_key = str(payload.get("res_key", "")).strip()
+        filename = os.path.basename(str(payload.get("filename", "")).strip())
+        src_path = str(payload.get("image_path", "")).strip()
+        meta = lhs.load_littlehero_parts_status(self.engine.data_root, res_key)
+        if not meta:
+            raise lhs.LittleHeroStudioError(f"尚未拆解牌手 {res_key} 的部件，请先点击「一键拆解部件」")
+        if not src_path:
+            chosen = self._tk_dialog(
+                "file",
+                filetypes=[("图片文件", "*.png;*.webp;*.jpg;*.jpeg"), ("所有文件", "*.*")],
+                title=f"选择替换图片 -> {filename}",
+                initial_dir=meta.get("parts_dir") or meta.get("out_dir") or "",
+            )
+            if not chosen:
+                return {"cancelled": True}
+            src_path = chosen
+        updated = lhs.replace_littlehero_part(self.engine.data_root, res_key, filename, src_path)
+        self.log(f"[牌手部件] {res_key}/{filename} <- {os.path.basename(src_path)}")
+        return {"cancelled": False, "meta": updated}
+
+    def api_lh_apply_parts(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        res_key = str(payload.get("res_key", "")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        pma = bool(payload.get("premultiply_alpha", True))
+
+        def _do():
+            rebuilt_map, changed_names = lhs.rebuild_littlehero_atlas_from_parts(
+                self.engine.data_root, res_key, log=self.log
+            )
+            res = self.modes.inject_littlehero_spine_texture(
+                self.game_root,
+                res_key,
+                rebuilt_map,
+                display_name=display_name,
+                premultiply_alpha=pma,
+                log=self.log,
+            )
+            res["changed_parts"] = changed_names
+            return {"result": res, "state": self.get_state()}
+
+        return self._run_exclusive(_do)
+
+    def api_lh_export_spine(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        res_key = str(payload.get("res_key", "")).strip()
+        return lhs.export_littlehero_spine_texture(
+            self.game_root, self.engine.data_root, res_key, log=self.log
+        )
+
+    def api_lh_custom_spine(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        res_key = str(payload.get("res_key", "")).strip()
+        image_path = str(payload.get("image_path", "")).strip()
+        tex_name = str(payload.get("tex_name", "")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        pma = bool(payload.get("premultiply_alpha", True))
+        if not image_path or not os.path.isfile(image_path):
+            raise lhs.LittleHeroStudioError(f"请选择有效的 Spine 贴图文件：{image_path}")
+        if not tex_name:
+            asset = lhs.get_character_spine_assets(self.game_root, "player", res_key, data_root=self.engine.data_root)
+            pages = asset.get("pages") or []
+            if not pages:
+                raise lhs.LittleHeroStudioError(f"未找到牌手 {res_key} 的图集页信息")
+            tex_name = os.path.splitext(pages[0])[0]
+        with open(image_path, "rb") as f:
+            raw_bytes = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.inject_littlehero_spine_texture(
+                    self.game_root,
+                    res_key,
+                    {tex_name: raw_bytes},
+                    display_name=display_name,
+                    premultiply_alpha=pma,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_lh_ui_custom(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        player_id = str(payload.get("player_id", "")).strip()
+        slot = str(payload.get("slot", "")).strip()
+        image_path = str(payload.get("image_path", "")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        if not image_path or not os.path.isfile(image_path):
+            raise lhs.LittleHeroStudioError(f"请选择有效的图片文件：{image_path}")
+        with open(image_path, "rb") as f:
+            img_bytes = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.inject_littlehero_ui_texture(
+                    self.game_root,
+                    player_id,
+                    slot,
+                    img_bytes,
+                    display_name=display_name,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_lh_ui_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        player_id = str(payload.get("player_id", "")).strip()
+        return lhs.export_littlehero_ui_textures(
+            self.game_root, self.engine.data_root, player_id, log=self.log
+        )
+
+    def api_lh_audio_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bundle_name = str(payload.get("bundle_name", "")).strip()
+        clip_name = str(payload.get("clip_name", "")).strip()
+        return lhs.export_audio_clip_wav(
+            self.game_root, self.engine.data_root, bundle_name, clip_name, log=self.log
+        )
+
+    def api_lh_audio_custom(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bundle_name = str(payload.get("bundle_name", "")).strip()
+        clip_name = str(payload.get("clip_name", "")).strip()
+        wav_path = str(payload.get("wav_path", "")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        if not wav_path or not os.path.isfile(wav_path):
+            raise lhs.LittleHeroStudioError(f"请选择有效的 WAV 音频文件：{wav_path}")
+        with open(wav_path, "rb") as f:
+            wav_bytes = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.inject_autocard_cv_audio(
+                    self.game_root,
+                    bundle_name,
+                    clip_name,
+                    wav_bytes,
+                    display_name=display_name,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_lh_cv_subtitles_save(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        rows = payload.get("rows")
+        if not isinstance(rows, list):
+            raise lhs.LittleHeroStudioError("无效的字幕列表数据")
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.save_autocard_cv_subtitles(
+                    self.game_root, rows, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_lh_video_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        clip_name = str(payload.get("clip_name", "")).strip()
+        return lhs.export_autocard_video_mp4(
+            self.game_root, self.engine.data_root, clip_name, log=self.log
+        )
+
+    def api_lh_video_custom(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        clip_name = str(payload.get("clip_name", "")).strip()
+        mp4_path = str(payload.get("mp4_path", "")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        if not mp4_path or not os.path.isfile(mp4_path):
+            raise lhs.LittleHeroStudioError(f"请选择有效的 MP4 视频文件：{mp4_path}")
+        with open(mp4_path, "rb") as f:
+            mp4_bytes = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.inject_autocard_video(
+                    self.game_root,
+                    clip_name,
+                    mp4_bytes,
+                    display_name=display_name,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_lh_diy_presets_list(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return {"items": lhs.list_lh_presets(self.engine.data_root)}
+
+    def api_lh_diy_preset_save(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        name = str(payload.get("name", "")).strip()
+        recipe = payload.get("recipe") or {}
+        note = str(payload.get("note", "")).strip()
+        thumb_b64 = str(payload.get("thumb", "")).strip()
+        preset_id = str(payload.get("id", "")).strip()
+        res = lhs.save_lh_preset(
+            self.engine.data_root,
+            name=name,
+            recipe=recipe,
+            preset_id=preset_id,
+            note=note,
+            thumb_b64=thumb_b64,
+        )
+        self.log(f"[牌手DIY] 已保存预设：{res['preset']['name']}")
+        return {"preset": res["preset"], "items": res["presets"]}
+
+    def api_lh_diy_preset_delete(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        preset_id = str(payload.get("id", "")).strip()
+        res = lhs.delete_lh_preset(self.engine.data_root, preset_id)
+        self.log(f"[牌手DIY] 已删除预设：{preset_id}")
+        return {"deleted": preset_id, "items": res["presets"]}
+
+    def api_lh_diy_preset_import(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw_text = str(payload.get("json_text", "")).strip()
+        res = lhs.import_lh_presets_json(self.engine.data_root, raw_text)
+        self.log(f"[牌手DIY] 已导入 {res['imported']} 个预设方案")
+        return {"imported": res["imported"], "items": res["presets"]}
+
+    def api_lh_diy_apply(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_id = str(payload.get("target_id", "")).strip()
+        recipe = dict(payload.get("recipe") or {})
+        display_name = str(payload.get("display_name", "")).strip()
+        custom_video_path = str(payload.get("custom_video_path", "")).strip()
+        custom_video_bytes = None
+        if str(recipe.get("video_mode") or "") == "custom" and custom_video_path:
+            if not os.path.isfile(custom_video_path):
+                raise lhs.LittleHeroStudioError(f"自定义视频文件不存在：{custom_video_path}")
+            with open(custom_video_path, "rb") as f:
+                custom_video_bytes = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.apply_littlehero_diy(
+                    self.game_root,
+                    target_id,
+                    recipe,
+                    custom_video_bytes=custom_video_bytes,
+                    display_name=display_name,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_lh_export_gif(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        frames_b64 = payload.get("frames") or []
+        fps = int(payload.get("fps", 20) or 20)
+        prefix = str(payload.get("prefix", "littlehero") or "littlehero")
+        target_size = int(payload.get("target_size", 480) or 480)
+        auto_crop = bool(payload.get("auto_crop", True))
+        bubble_text = str(payload.get("bubble_text", "") or "")
+        bubble_style = str(payload.get("bubble_style", "cute") or "cute")
+        res = ss.export_sumo_gif(
+            self.engine.data_root,
+            frames_b64,
+            fps=fps,
+            filename_prefix=prefix,
+            target_size=target_size,
+            auto_crop=auto_crop,
+            bubble_text=bubble_text,
+            bubble_style=bubble_style,
+            out_subdir="lh_gifs",
+        )
+        self.log(
+            f"[牌手GIF] 已导出 {res['filename']} ({res['width']}×{res['height']}, {res['frames']} 帧, {res['size_bytes']//1024} KB)"
+        )
+        return res
+
+    def api_lh_export_png(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        frame_b64 = str(payload.get("frame", "") or "")
+        prefix = str(payload.get("prefix", "littlehero") or "littlehero")
+        target_size = int(payload.get("target_size", 600) or 600)
+        auto_crop = bool(payload.get("auto_crop", True))
+        bubble_text = str(payload.get("bubble_text", "") or "")
+        bubble_style = str(payload.get("bubble_style", "cute") or "cute")
+        res = ss.export_sumo_png(
+            self.engine.data_root,
+            frame_b64,
+            filename_prefix=prefix,
+            target_size=target_size,
+            auto_crop=auto_crop,
+            bubble_text=bubble_text,
+            bubble_style=bubble_style,
+            out_subdir="lh_gifs",
+        )
+        self.log(f"[牌手PNG] 已导出 {res['filename']} ({res['width']}×{res['height']})")
+        return res
 
     def dispatch(self, method: str, payload: Dict[str, Any]) -> Any:
         fn = getattr(self, f"api_{method}", None)
@@ -654,13 +1538,32 @@ def start_local_server(
                 self.wfile.write(body)
                 return
 
-            if path in ("/static/icon.png", "/favicon.ico", "/static/notice_banner.jpg"):
-                if path == "/favicon.ico":
-                    fname, ct_type = "icon.ico", "image/x-icon"
-                elif path == "/static/notice_banner.jpg":
-                    fname, ct_type = "notice_banner.jpg", "image/jpeg"
-                else:
-                    fname, ct_type = "icon.png", "image/png"
+            if path in (
+                "/static/icon.png",
+                "/favicon.ico",
+                "/static/notice_banner.jpg",
+                "/static/vendor/spine-webgl-4.0.js",
+                "/static/sumo_studio.js",
+                "/static/littlehero_studio.js",
+            ):
+                static_map = {
+                    "/favicon.ico": ("icon.ico", "image/x-icon"),
+                    "/static/icon.png": ("icon.png", "image/png"),
+                    "/static/notice_banner.jpg": ("notice_banner.jpg", "image/jpeg"),
+                    "/static/vendor/spine-webgl-4.0.js": (
+                        os.path.join("vendor", "spine-webgl-4.0.js"),
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/sumo_studio.js": (
+                        "sumo_studio.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/littlehero_studio.js": (
+                        "littlehero_studio.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                }
+                fname, ct_type = static_map[path]
                 fp = os.path.join(ge.resource_root(), "web", "static", fname)
                 if os.path.isfile(fp):
                     with open(fp, "rb") as f:
@@ -668,10 +1571,224 @@ def start_local_server(
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", ct_type)
                     self.send_header("Content-Length", str(len(data)))
-                    self.send_header("Cache-Control", "public, max-age=3600")
+                    self.send_header(
+                        "Cache-Control",
+                        "no-store" if fname.endswith("_studio.js") else "public, max-age=3600",
+                    )
                     self.end_headers()
                     self.wfile.write(data)
                     return
+
+            if path.startswith("/api/lh/spine_tex/"):
+                rest = unquote(path[len("/api/lh/spine_tex/") :]).strip("/")
+                segs = rest.split("/", 2)
+                if len(segs) != 3:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid lh spine_tex path")
+                    return
+                qs = parse_qs(urlparse(self.path).query)
+                use_ov = (qs.get("override") or ["0"])[0] == "1"
+                try:
+                    png = lhs.get_character_spine_tex_png(
+                        ctrl.game_root,
+                        segs[0],
+                        segs[1],
+                        segs[2],
+                        data_root=ctrl.engine.data_root,
+                        use_parts_override=use_ov,
+                    )
+                except Exception:
+                    png = None
+                if not png:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(png)
+                return
+
+            if path.startswith("/api/lh/part_img/"):
+                rest = unquote(path[len("/api/lh/part_img/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid lh part path")
+                    return
+                safe_res = "".join(ch for ch in segs[0] if ch.isalnum() or ch in ("_", "-"))
+                fn = os.path.basename(segs[1])
+                fp = os.path.join(
+                    ctrl.engine.data_root, "exports", f"lh_{safe_res}_parts", "parts", fn
+                )
+                if not safe_res or not os.path.isfile(fp):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                with open(fp, "rb") as f:
+                    data = f.read()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            if path.startswith("/api/lh/audio/"):
+                rest = unquote(path[len("/api/lh/audio/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid lh audio path")
+                    return
+                try:
+                    wav = lhs.get_audio_clip_wav(ctrl.game_root, segs[0], segs[1])
+                except Exception:
+                    wav = None
+                if not wav:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(wav)
+                return
+
+            if path.startswith("/api/lh/video/"):
+                clip_name = unquote(path[len("/api/lh/video/") :]).strip("/")
+                if not clip_name:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid lh video name")
+                    return
+                try:
+                    mp4 = lhs.get_autocard_video_mp4(ctrl.game_root, clip_name)
+                except Exception:
+                    mp4 = None
+                if not mp4:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                total = len(mp4)
+                rng = self.headers.get("Range", "").strip()
+                if rng.startswith("bytes="):
+                    try:
+                        spec = rng[len("bytes=") :].split(",", 1)[0].strip()
+                        s_str, e_str = spec.split("-", 1)
+                        if s_str == "" and e_str != "":
+                            suffix = int(e_str)
+                            start = max(0, total - suffix)
+                            end = total - 1
+                        else:
+                            start = int(s_str) if s_str else 0
+                            end = int(e_str) if e_str else (total - 1)
+                        end = min(end, total - 1)
+                        if start < 0 or start > end or start >= total:
+                            self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                            self.send_header("Content-Range", f"bytes */{total}")
+                            self.end_headers()
+                            return
+                        chunk = mp4[start : end + 1]
+                        self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                        self.send_header("Content-Type", "video/mp4")
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                        self.send_header("Content-Length", str(len(chunk)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        try:
+                            self.wfile.write(chunk)
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                            pass
+                        return
+                    except Exception:
+                        pass
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(total))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(mp4)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+                return
+
+            if path == "/api/sumo_master/skel":
+                try:
+                    data = ss.get_master_skel_bytes(ctrl.game_root)
+                except Exception as e:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(str(e).encode("utf-8"))
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            if path == "/api/sumo_master/atlas":
+                try:
+                    txt = ss.get_master_atlas_text(ctrl.game_root).encode("utf-8")
+                except Exception as e:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(str(e).encode("utf-8"))
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(txt)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(txt)
+                return
+
+            if path.startswith("/api/sumo_master/tex/"):
+                page = unquote(path[len("/api/sumo_master/tex/") :]).strip("/")
+                png = ss.get_master_tex_png(ctrl.game_root, page, cache_dir=ctrl._sumo_tex_cache_dir)
+                if not png:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(png)
+                return
+
+            if path.startswith("/api/sumo_tuanzi/tex/"):
+                rest = unquote(path[len("/api/sumo_tuanzi/tex/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid tuanzi tex path")
+                    return
+                png = ss.get_tuanzi_tex_png(ctrl.game_root, segs[0], segs[1])
+                if not png:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(png)
+                return
 
             if path.startswith("/api/builtin_img/"):
                 rest = unquote(path[len("/api/builtin_img/") :]).strip("/")
@@ -751,6 +1868,27 @@ def start_local_server(
                 self.wfile.write(data)
                 return
 
+            if path.startswith("/api/mode_img/"):
+                rest = unquote(path[len("/api/mode_img/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid mode image path")
+                    return
+                prefer_live = "live=1" in self.path
+                png = ctrl.get_mode_preview_png(segs[0], segs[1], prefer_live=prefer_live)
+                if not png:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.send_header("Cache-Control", "no-store" if prefer_live else "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(png)
+                return
+
             if path.startswith("/api/head/"):
                 pid = unquote(path[len("/api/head/") :]).strip("/")
                 if not pid.isdigit():
@@ -803,7 +1941,7 @@ def start_local_server(
                 self._send_json(HTTPStatus.OK, {"ok": True, "result": res})
             except KeyError as e:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(e)})
-            except se.SkinEngineError as e:
+            except (se.SkinEngineError, me.ModesEngineError, ss.SumoStudioError, lhs.LittleHeroStudioError) as e:
                 ctrl.log(f"[错误] {e}")
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": str(e)})
             except Exception as e:

@@ -3,6 +3,7 @@
 ![SeerSkin Studio Banner](web/static/notice_banner.jpg)
 
 > 联合制作：**Minakami佑栖** × **哈基米（Gemini）** ｜ 开源协议：MIT  
+> 当前版本：**PC `v1.3.2`** ｜ **Android `v1.0.0`**  
 > 成品下载：**[前往 Releases 下载 PC 单文件 EXE 与 Android 原生 APK](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)**
 
 独立开发的 **PC（Windows）+ 手机（Android）** 双端本地换肤与自制皮肤工作台。全程本地离线运行，仅读写本地 YooAsset 资源文件，不读写游戏内存、不触碰网络协议。
@@ -24,7 +25,19 @@
      - **奶龙·宿命的对决·盖亚（`#1400727`）** — 23 个精修部件（含星云大笑捂肚皮奶龙法相）
      - **奶龙·始皇帝·嬴政（`#4468`）** — 7 个精修部件（含帝冕奶龙与大笑小金奶龙传国玉玺）
 - **多形态改调用**：支持修改 `ConfigPackage` 的 `monsters.bytes`（`RealId` / `Transform`）与 `pet_skin_poly`（含帝皇之戎 `#4950` 快捷模板与通用改调用）。
-- **安全保障**：写前检测游戏进程、首次修改按内容哈希自动备份官方原包、支持单只/一键逐字节还原、周更方案一键重施、5 包官方一致性并发只读体检。
+- **🍡 苏摩（团子）全能工坊**：
+  - 实时解析 `dango.bytes` / `SomuaModelConfig.bytes`，支持 **73 套独立团子 Spine 与 68 张大作战 `512×407` 立绘**自由互换、自定义立绘与 Spine 贴图注入。
+  - 内置离线 **Spine 4.0 WebGL** 播放器，支持 60FPS 全动作预览（总骨架 6 动作 × 5 表情叠加）与一键导出 **透明高清循环 GIF 表情包 / 透明 PNG**（含 3 种浮空聊天气泡）。
+  - **9 部件「贴贴混血」DIY 捏团子**：模拟亲代遗传、全图鉴盲盒、自由拼装、本地预设分享码库，支持一键覆写总骨架 `somua.skel`（自动内联 `LinkedMesh` 零错位）。
+  - 可视化编辑 300 条随机台词（`dangoAction.bytes`）与 15 条事件文案（`dangoStory.bytes`）。
+- **🃏 群星牌全系换肤**：支持 **3D 棋盘（4 套）**、**小小牌手（24 位）**、**卡牌卡面与 26 款官方异画**（完整同步史诗箔金材质与传说动态 Spine 皮肤）、**55 位英雄（52 套动态 Spine + 卡面/头像）** 自由互换与自制图片注入。
+- **🎭 牌手全能工坊（v1.3.x 新增）**：
+  1. **全景档案 & UI 4 图**：完整展开 24 位小小牌手的 6 大组件，4 槽位 UI 贴图支持单图直替、导出与原地还原。
+  2. **动作预览 & 透明 GIF 表情包**：支持 24 位小小牌手（含 `lingshenSPcelebrate` 胜利演出）与群星牌英雄动态 Spine 双池 60FPS 预览（高亮小火猴 `walk` 原地跑步循环），一键导出 QQ 透明高清 GIF / PNG。
+  3. **部件拆图 & 贴图魔改**：按 `.atlas` 自动拆出正立部件，支持单件替换与「不写游戏实时试看」，满意后一键拼回写入。
+  4. **试音室 & 大招影院**：4 支原生 H.264 `.mp4` 流式预览（`HTTP Range 206`）/ 导出 / 替换 / 原地还原；60+ 条 CV 语音与蒂朵 SFX 试听 / 导出 `.wav` / 纯 Python PCM16 FSB5 无损替换 / 原地还原，及 `autoCardVideo.bytes` 配音备注编辑。
+  5. **顶配 DIY 组装台 & 预设库**：支持任意牌手混搭外观骨骼 + 12 款传说/史诗特效母板壳（**Timeline Meta 外链重连，待机/走动/攻击/特殊动作/特效全同步**）+ 无损 `.skel` 动作别名克隆（下拉仅列官方原版 `native_animations`）+ 预设/自定义 `.mp4` 视频 + **虚拟 CV 包配音克隆** + 预设分享码库。
+- **全系生效状态检测与周更护航**：写前检测游戏进程、首次修改按内容哈希自动备份官方原包、实时校验清单哈希并展示 `🟢 已生效 / ⚠️ 未生效`、支持单条/一键强制重载、启动自动无感恢复未生效换肤、一键逐字节还原，以及 5 包官方一致性并发只读体检。
 
 ---
 
@@ -42,7 +55,7 @@
 ## 快速使用
 
 ### 方式一：直接下载成品（推荐）
-- **Windows PC**：前往 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`，放任意目录双击即用（单文件无黑窗，首次启动自动检测 `NewSeer` 目录）。
+- **Windows PC**：前往 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`（**v1.3.2**），放任意目录双击即用（单文件无黑窗，首次启动自动检测 `NewSeer` 目录）。
 - **Android 手机 / 模拟器**：在 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio-Android-v1.0.0.apk` 安装。
   - **真机免装 Shizuku（推荐）**：打开软件进入「权限设置」→ 若从未开过开发者模式，先按内置引导点击「前往关于本机」连点 7 下版本号开启；随后点击蓝色按钮 **「免分屏：通知栏配对 + 打开开发者选项」** → 开启「无线调试」并点击「使用配对码配对设备」→ **不用分屏、不用关弹窗，直接下拉手机通知栏输入 6 位配对码发送**即可自动连接（若已装 Shizuku 或已 Root 会自动直连，模拟器默认自动直连 `5555` 端口）。
   - 提示：仅对本地已缓存的精灵模型生效；未缓存精灵先在游戏内图鉴查看一次即可自动缓存。

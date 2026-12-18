@@ -20,6 +20,15 @@ YOO_PACKAGES = (
 
 
 @dataclass
+class AssetRecord:
+    address: str
+    asset_path: str
+    asset_guid: str
+    bundle_id: int
+    depend_ids: List[int]
+
+
+@dataclass
 class BundleRecord:
     index: int
     name: str
@@ -48,14 +57,20 @@ class ParsedManifest:
     package_version: str
     assets: List[Tuple[str, int]]
     bundles: List[BundleRecord]
+    asset_records: List[AssetRecord] = field(default_factory=list)
     asset_by_path: Dict[str, int] = field(default_factory=dict)
     asset_by_lower: Dict[str, Tuple[str, int]] = field(default_factory=dict)
+    asset_record_by_lower: Dict[str, AssetRecord] = field(default_factory=dict)
     bundle_by_name: Dict[str, BundleRecord] = field(default_factory=dict)
 
     def build_indexes(self) -> None:
         self.asset_by_path = {p: bid for p, bid in self.assets}
         self.asset_by_lower = {p.lower(): (p, bid) for p, bid in self.assets}
+        self.asset_record_by_lower = {ar.asset_path.lower(): ar for ar in self.asset_records}
         self.bundle_by_name = {b.name: b for b in self.bundles}
+
+    def find_asset_record(self, asset_path: str) -> Optional[AssetRecord]:
+        return self.asset_record_by_lower.get(asset_path.lower())
 
     def find_asset(self, asset_path: str) -> Optional[Tuple[str, BundleRecord]]:
         bid = self.asset_by_path.get(asset_path)
@@ -139,15 +154,23 @@ def parse_manifest_bytes(raw: bytes) -> ParsedManifest:
 
     asset_count = r.i32()
     assets: List[Tuple[str, int]] = []
+    asset_records: List[AssetRecord] = []
     for _ in range(asset_count):
-        if enable_addressable:
-            _addr = r.read_str()
+        addr = r.read_str() if enable_addressable else ""
         asset_path = r.read_str()
-        if include_asset_guid:
-            _guid = r.read_str()
+        guid = r.read_str() if include_asset_guid else ""
         bundle_id = r.i32()
-        _depend_ids = r.read_i32_list()
+        depend_ids = r.read_i32_list()
         assets.append((asset_path, bundle_id))
+        asset_records.append(
+            AssetRecord(
+                address=addr,
+                asset_path=asset_path,
+                asset_guid=guid,
+                bundle_id=bundle_id,
+                depend_ids=depend_ids,
+            )
+        )
 
     bundle_count = r.i32()
     bundles: List[BundleRecord] = []
@@ -208,6 +231,7 @@ def parse_manifest_bytes(raw: bytes) -> ParsedManifest:
         package_version=package_version,
         assets=assets,
         bundles=bundles,
+        asset_records=asset_records,
     )
     manifest.build_indexes()
     return manifest
@@ -303,3 +327,130 @@ def patch_manifest_bytes(
         buf[bundle.fcrc_off : bundle.fcrc_off + len(fc_b)] = fc_b
         struct.pack_into("<q", buf, bundle.fsize_off, int(new_fsize))
     return bytes(buf)
+
+
+def rebuild_manifest_bytes(
+    manifest: ParsedManifest,
+    bundle_updates: Optional[Dict[str, Tuple[str, str, int]]] = None,
+    asset_depend_updates: Optional[Dict[str, List[int]]] = None,
+    extra_bundles: Optional[List[BundleRecord]] = None,
+    extra_assets: Optional[List[AssetRecord]] = None,
+    remove_bundle_names: Optional[set[str]] = None,
+    remove_asset_paths_lower: Optional[set[str]] = None,
+) -> bytes:
+    """Serialize a ParsedManifest back to exact YooAsset 1.5.x binary format.
+
+    Supports bundle metadata updates, variable-length asset depend_ids updates,
+    and optional appending/removal of virtual bundles & assets (e.g. LittleHero CV cloning).
+    """
+    b_upd = bundle_updates or {}
+    a_dep_upd = {k.lower(): list(v) for k, v in (asset_depend_updates or {}).items()}
+    rm_bundles = set(remove_bundle_names or ())
+    rm_assets = {p.lower() for p in (remove_asset_paths_lower or ())}
+
+    out = bytearray()
+
+    def w_u8(v: int) -> None:
+        out.append(v & 0xFF)
+
+    def w_u16(v: int) -> None:
+        out.extend(struct.pack("<H", v))
+
+    def w_i32(v: int) -> None:
+        out.extend(struct.pack("<i", v))
+
+    def w_u32(v: int) -> None:
+        out.extend(struct.pack("<I", v))
+
+    def w_i64(v: int) -> None:
+        out.extend(struct.pack("<q", v))
+
+    def w_str(s: str) -> None:
+        b = s.encode("utf-8")
+        w_u16(len(b))
+        out.extend(b)
+
+    def w_i32_list(vals: List[int]) -> None:
+        w_u16(len(vals))
+        if vals:
+            out.extend(struct.pack(f"<{len(vals)}i", *vals))
+
+    # Build final asset list (preserve exact order of official records; deduplicate extra_assets)
+    extra_asset_map: Dict[str, AssetRecord] = {}
+    for ea in (extra_assets or []):
+        extra_asset_map[ea.asset_path.lower()] = ea
+    final_assets: List[AssetRecord] = []
+    seen_asset_keys: set[str] = set()
+    for ar in manifest.asset_records:
+        al = ar.asset_path.lower()
+        if al in rm_assets:
+            continue
+        if al in extra_asset_map:
+            final_assets.append(extra_asset_map[al])
+            seen_asset_keys.add(al)
+        else:
+            final_assets.append(ar)
+            seen_asset_keys.add(al)
+    for ea in (extra_assets or []):
+        al = ea.asset_path.lower()
+        if al not in seen_asset_keys:
+            final_assets.append(ea)
+            seen_asset_keys.add(al)
+
+    # Build final bundle list (preserve exact official bundle indices; append new virtual bundles at end)
+    extra_bundle_map: Dict[str, BundleRecord] = {}
+    for eb in (extra_bundles or []):
+        extra_bundle_map[eb.name] = eb
+    final_bundles: List[BundleRecord] = []
+    seen_bundle_names: set[str] = set()
+    for b in manifest.bundles:
+        if b.name in rm_bundles:
+            continue
+        if b.name in extra_bundle_map:
+            final_bundles.append(extra_bundle_map[b.name])
+        else:
+            final_bundles.append(b)
+        seen_bundle_names.add(b.name)
+    for eb in (extra_bundles or []):
+        if eb.name not in seen_bundle_names:
+            final_bundles.append(eb)
+            seen_bundle_names.add(eb.name)
+
+    w_u32(YOO_MANIFEST_MAGIC)
+    w_str(manifest.file_version)
+    w_u8(1 if manifest.enable_addressable else 0)
+    w_u8(1 if manifest.location_to_lower else 0)
+    w_u8(1 if manifest.include_asset_guid else 0)
+    w_i32(manifest.output_name_style)
+    w_str(manifest.package_name)
+    w_str(manifest.package_version)
+
+    w_i32(len(final_assets))
+    for ar in final_assets:
+        if manifest.enable_addressable:
+            w_str(ar.address)
+        w_str(ar.asset_path)
+        if manifest.include_asset_guid:
+            w_str(ar.asset_guid)
+        w_i32(ar.bundle_id)
+        deps = a_dep_upd.get(ar.asset_path.lower(), ar.depend_ids)
+        w_i32_list(deps)
+
+    w_i32(len(final_bundles))
+    for b in final_bundles:
+        w_str(b.name)
+        w_u32(b.unity_crc)
+        if b.name in b_upd:
+            nfh, nfc, nfs = b_upd[b.name]
+            w_str(nfh.lower())
+            w_str(nfc.lower())
+            w_i64(int(nfs))
+        else:
+            w_str(b.fhash)
+            w_str(b.fcrc)
+            w_i64(int(b.fsize))
+        w_u8(1 if b.is_raw else 0)
+        w_u8(b.load_method)
+        w_i32_list(b.ref_ids)
+
+    return bytes(out)

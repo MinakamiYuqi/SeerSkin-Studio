@@ -169,6 +169,7 @@ class SkinEngine:
         bundle: ym.BundleRecord,
         orig_backup_path: str,
         kind: str = "swap",
+        new_fhash: str = "",
         extra: Optional[Dict[str, Any]] = None,
     ) -> None:
         # If this bundle was already modified earlier (shared bundle like head_20 or ConfigPackage),
@@ -201,11 +202,24 @@ class SkinEngine:
             "orig_fcrc": orig_fcrc,
             "orig_fsize": int(orig_fsize),
             "orig_bundle": orig_rel,
+            "new_fhash": str(new_fhash or ""),
             "kind": kind,
             "time": now,
         }
         if extra:
             new_rec["extra"] = extra
+
+        # Remove stale older-version records for same (package, bundle_name, target_pid)
+        records[:] = [
+            r
+            for r in records
+            if not (
+                r.get("package") == package
+                and r.get("bundle_name") == bundle.name
+                and r.get("target_pid") == str(target_pid)
+                and r.get("version") != version
+            )
+        ]
 
         for idx, r in enumerate(records):
             if (
@@ -498,6 +512,7 @@ class SkinEngine:
                     bundle=t_bundle,
                     orig_backup_path=orig_pet_bak,
                     kind="swap",
+                    new_fhash=new_fhash,
                 )
                 log(f"[模型] 已生成新包: {new_fhash[:12]} ({new_fsize:,} B)")
 
@@ -539,6 +554,7 @@ class SkinEngine:
                                 bundle=th_bundle,
                                 orig_backup_path=orig_head_bak,
                                 kind="swap",
+                                new_fhash=hh,
                             )
                             head_synced = True
                             log(f"[头像] #{head_target} 已同步 <- #{skin_pid} ({hsz:,} B)")
@@ -742,6 +758,8 @@ class SkinEngine:
         texture_files: Dict[str, str],
         *,
         custom_head_png: Optional[bytes] = None,
+        source_label: str = "",
+        extra_meta: Optional[Dict[str, Any]] = None,
         log: LogFn = print,
     ) -> Dict[str, Any]:
         """Re-import edited PNG texture atlas(es) back into target_pid's PetAnimPackage bundle.
@@ -803,15 +821,19 @@ class SkinEngine:
             ge.atomic_write_bytes(pet_hp, ym.compute_md5(new_pet_raw).encode("ascii"))
 
             records = self.load_active_swaps()
+            meta = dict(extra_meta or {})
+            meta.setdefault("tex_files", {k: os.path.abspath(v) for k, v in texture_files.items()})
             self._upsert_swap_record(
                 records,
                 version=pet_ver,
                 package=PET_PKG,
                 target_pid=pid_s,
-                skin_pid="custom_recolor",
+                skin_pid=source_label or "custom_recolor",
                 bundle=t_bundle,
                 orig_backup_path=orig_bak,
-                kind="recolor",
+                kind="builtin_skin" if meta.get("builtin_skin_id") else "recolor",
+                new_fhash=fhash,
+                extra=meta,
             )
             self.save_active_swaps(records)
 
@@ -893,6 +915,7 @@ class SkinEngine:
                 bundle=t_bundle,
                 orig_backup_path=orig_bak,
                 kind="custom_bundle",
+                new_fhash=fhash,
                 extra={"source_path": os.path.abspath(bundle_path)},
             )
             self.save_active_swaps(records)
@@ -966,6 +989,7 @@ class SkinEngine:
                 bundle=h_bundle,
                 orig_backup_path=orig_bak,
                 kind="custom_head",
+                new_fhash=fhash,
             )
             self.save_active_swaps(records)
             log(f"[头像注入] 精灵 #{pid_s} 自定义 200x200 头像已写入 ({fsize:,} B)")
@@ -1053,6 +1077,8 @@ class SkinEngine:
                 bundle=cfg_bundle,
                 orig_backup_path=orig_cfg_bak,
                 kind="special_call",
+                new_fhash=ch,
+                extra={"transform_id": int(tr_id) if tr_id is not None else 0},
             )
 
             # Optional head sync pairs
@@ -1094,6 +1120,7 @@ class SkinEngine:
                         bundle=th_b,
                         orig_backup_path=orig_hb,
                         kind="special_call",
+                        new_fhash=hh,
                     )
                 if head_updates:
                     self._snapshot_manifest(f"special_head_{t_pid}", head_mp, head_hp)
@@ -1230,26 +1257,178 @@ class SkinEngine:
             return {"restored_pets": len(restored_pids), "remaining_records": len(still_kept)}
 
     # ------------------------------------------------------------------
-    # 7. Reapply weekly swap plan
+    # 7. Live status inspection, single-pet reload & weekly plan reapply
     # ------------------------------------------------------------------
+    def inspect_active_live_status(self, game_root: str) -> Dict[str, Dict[str, Any]]:
+        """Inspect whether each active pet swap in active_swaps.json is genuinely active in current game manifests."""
+        norm = ge.normalize_game_root(game_root)
+        records = self.load_active_swaps()
+        if not norm or not records:
+            return {}
+
+        pkg_state: Dict[str, Tuple[str, ym.ParsedManifest, str]] = {}
+        for pkg in (PET_PKG, HEAD_PKG, CONFIG_PKG):
+            try:
+                ver, _, _, _, m = ym.load_package_manifest(norm, pkg)
+                _, cdir = ym.package_dirs(norm, pkg)
+                pkg_state[pkg] = (ver, m, cdir)
+            except Exception:
+                pass
+
+        by_pid: Dict[str, List[Dict[str, Any]]] = {}
+        for r in records:
+            by_pid.setdefault(str(r.get("target_pid", "")), []).append(r)
+
+        out: Dict[str, Dict[str, Any]] = {}
+        for pid, recs in by_pid.items():
+            all_live = True
+            reason = "已生效"
+            for r in recs:
+                pkg = r.get("package", "")
+                st = pkg_state.get(pkg)
+                if not st:
+                    all_live = False
+                    reason = f"未找到 {pkg} 清单"
+                    break
+                live_ver, live_m, cdir = st
+                b = live_m.bundle_by_name.get(r.get("bundle_name", ""))
+                if not b:
+                    all_live = False
+                    reason = "清单中缺少对应资源包"
+                    break
+                # Check version & hash match
+                rec_new = str(r.get("new_fhash") or "")
+                rec_orig = str(r.get("orig_fhash") or "")
+                if live_ver != r.get("version"):
+                    all_live = False
+                    reason = f"游戏已周更至新版本 ({live_ver})"
+                    break
+                # For PetAnimPackage (1-pet-1-bundle), exact new_fhash check; for shared bundles (heads/config),
+                # ensure hash is not reverted back to official orig_fhash
+                if pkg == PET_PKG:
+                    if rec_new and b.fhash != rec_new:
+                        all_live = False
+                        reason = "清单哈希已被覆盖"
+                        break
+                    if not rec_new and b.fhash == rec_orig:
+                        all_live = False
+                        reason = "已恢复官方原包"
+                        break
+                else:
+                    if b.fhash == rec_orig:
+                        all_live = False
+                        reason = f"{pkg} 已恢复官方原包"
+                        break
+                _, dp, _ = ym.bundle_cache_paths(cdir, b.fhash)
+                if not os.path.isfile(dp):
+                    all_live = False
+                    reason = "本地缓存文件缺失"
+                    break
+            out[pid] = {"live": all_live, "reason": reason}
+        return out
+
+    def reload_active_pet(self, game_root: str, target_pid: str, log: LogFn = print) -> Dict[str, Any]:
+        """Force-reload one active pet swap (handles normal swap, builtin Nailong, custom bundle, recolor & special call)."""
+        from . import builtin_skins as bskins
+
+        norm = self._ensure_game_writable(game_root)
+        pid_s = _clean_pid(target_pid, "目标精灵序号")
+        records = [r for r in self.load_active_swaps() if str(r.get("target_pid")) == pid_s]
+        if not records:
+            raise SkinEngineError(f"未在已生效列表中找到精灵 #{pid_s}")
+
+        # Prefer model/config record over head-only record
+        primary = next((r for r in records if r.get("package") in (PET_PKG, CONFIG_PKG)), records[0])
+        kind = primary.get("kind", "swap")
+        extra = primary.get("extra") or {}
+        has_head = any(r.get("package") == HEAD_PKG for r in records)
+
+        # 1) Author built-in skin (explicit or auto-matched for legacy Nailong records)
+        builtin_id = extra.get("builtin_skin_id")
+        if not builtin_id and kind == "recolor":
+            for cat_item in bskins.list_builtin_skins(None):
+                if str(cat_item.get("pid")) == pid_s:
+                    builtin_id = cat_item["id"]
+                    break
+        if builtin_id:
+            res = bskins.apply_builtin_skin(self, norm, str(builtin_id), sync_head=bool(extra.get("sync_head", True)), log=log)
+            return {"target_pid": pid_s, "mode": "builtin_skin", "detail": res}
+
+        # 2) Normal swap
+        if kind == "swap":
+            skin_pid = str(primary.get("skin_pid", ""))
+            if not skin_pid.isdigit():
+                raise SkinEngineError(f"精灵 #{pid_s} 缺少有效的来源皮肤序号")
+            res = self.swap_batch(
+                norm,
+                [(pid_s, skin_pid, pid_s if has_head else None)],
+                record_plan=False,
+                log=log,
+            )
+            return {"target_pid": pid_s, "mode": "swap", "detail": res}
+
+        # 3) Custom .bundle
+        if kind == "custom_bundle":
+            spath = str(extra.get("source_path") or "")
+            if not spath or not os.path.isfile(spath):
+                raise SkinEngineError(f"找不到原始自制模型文件：{spath}")
+            res = self.install_custom_bundle(norm, pid_s, spath, log=log)
+            return {"target_pid": pid_s, "mode": "custom_bundle", "detail": res}
+
+        # 4) Recolor (from saved texture files or exported parts folder)
+        if kind == "recolor":
+            tex_files = extra.get("tex_files") or {}
+            valid_files = {k: v for k, v in tex_files.items() if os.path.isfile(str(v))}
+            if valid_files:
+                res = self.apply_recolored_textures(norm, pid_s, valid_files, log=log)
+                return {"target_pid": pid_s, "mode": "recolor", "detail": res}
+            raise SkinEngineError(f"精灵 #{pid_s} 的改色源贴图已不在原路径，请在自制工坊中重新回填")
+
+        # 5) Special call (multi-form ConfigPackage)
+        if kind == "special_call":
+            r_id = int(str(primary.get("skin_pid", "0")) or 0)
+            tf_id = int(extra.get("transform_id", 0) or 0)
+            if r_id > 0 and tf_id > 0:
+                res = self.special_call_swap(norm, int(pid_s), r_id, tf_id, sync_heads=has_head, log=log)
+                return {"target_pid": pid_s, "mode": "special_call", "detail": res}
+            raise SkinEngineError(f"精灵 #{pid_s} 缺少多形态变形参数，请在「多形态改调用」页重新应用")
+
+        raise SkinEngineError(f"暂不支持重载类型为 {kind} 的记录")
+
     def reapply_swap_plan(self, game_root: str, log: LogFn = print) -> Dict[str, Any]:
+        from . import builtin_skins as bskins
+
         plan = self.load_swap_plan()
-        if not plan:
-            raise SkinEngineError("周更方案为空，请先执行过至少一次换肤")
         normal_batch: List[Tuple[str, str, Optional[str]]] = []
+        builtin_items: List[Dict[str, Any]] = []
         custom_bundles: List[Dict[str, Any]] = []
         for entry in plan:
-            if entry.get("kind") == "swap":
+            ek = entry.get("kind")
+            if ek == "swap":
                 normal_batch.append(
                     (entry["target_pid"], entry["skin_pid"], entry.get("head_target"))
                 )
-            elif entry.get("kind") == "custom_bundle":
+            elif ek == "builtin_skin":
+                builtin_items.append(entry)
+            elif ek == "custom_bundle":
                 custom_bundles.append(entry)
 
         total = 0
         if normal_batch:
             res = self.swap_batch(game_root, normal_batch, record_plan=False, log=log)
             total += res["count"]
+        for bi in builtin_items:
+            try:
+                bskins.apply_builtin_skin(
+                    self,
+                    game_root,
+                    str(bi["skin_id"]),
+                    sync_head=bool(bi.get("sync_head", True)),
+                    log=log,
+                )
+                total += 1
+            except Exception as e:
+                log(f"[跳过] 内置皮肤 {bi.get('title', bi.get('skin_id'))} 重施失败: {e}")
         for cb in custom_bundles:
             if os.path.isfile(cb.get("bundle_path", "")):
                 self.install_custom_bundle(

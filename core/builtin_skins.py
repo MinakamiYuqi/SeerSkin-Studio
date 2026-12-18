@@ -209,7 +209,18 @@ def apply_builtin_skin(
         pid,
         {tex_name: tmp_png},
         custom_head_png=(head_bytes if sync_head else None),
+        source_label=title,
+        extra_meta={"builtin_skin_id": skin_id, "builtin_title": title, "sync_head": bool(sync_head)},
         log=log,
+    )
+    engine.record_plan_entry(
+        {
+            "kind": "builtin_skin",
+            "target_pid": pid,
+            "skin_id": skin_id,
+            "title": title,
+            "sync_head": bool(sync_head),
+        }
     )
     res["skin_id"] = skin_id
     res["title"] = title

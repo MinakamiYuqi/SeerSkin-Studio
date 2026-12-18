@@ -60,23 +60,84 @@ def _write_ress_bytes(env, ress_key: str, new_data: bytes) -> None:
 
 
 def _sync_sprite_rect(env, tex_name: str, tex_path_id: int, width: int, height: int) -> None:
-    """Update Sprite m_Rect to match updated Texture2D dimensions."""
+    """Update Sprite m_Rect, zero textureRectOffset, and reset Tight-Mesh to a clean 4-vertex FullRect quad."""
+    import struct as _struct
+
+    w = float(width)
+    h = float(height)
     for obj in env.objects:
         if obj.type.name != "Sprite":
             continue
         sp = obj.read()
-        rd_tex = getattr(getattr(sp, "m_RD", None), "texture", None)
+        rd = getattr(sp, "m_RD", None)
+        rd_tex = getattr(rd, "texture", None)
         pid_match = rd_tex is not None and getattr(rd_tex, "path_id", None) == tex_path_id
         if sp.m_Name == tex_name or pid_match:
             sp.m_Rect.x = 0.0
             sp.m_Rect.y = 0.0
-            sp.m_Rect.width = float(width)
-            sp.m_Rect.height = float(height)
-            if hasattr(sp, "m_RD") and hasattr(sp.m_RD, "textureRect"):
-                sp.m_RD.textureRect.x = 0.0
-                sp.m_RD.textureRect.y = 0.0
-                sp.m_RD.textureRect.width = float(width)
-                sp.m_RD.textureRect.height = float(height)
+            sp.m_Rect.width = w
+            sp.m_Rect.height = h
+            if hasattr(sp, "m_Offset"):
+                sp.m_Offset.x = 0.0
+                sp.m_Offset.y = 0.0
+            if rd is not None:
+                if hasattr(rd, "textureRect"):
+                    rd.textureRect.x = 0.0
+                    rd.textureRect.y = 0.0
+                    rd.textureRect.width = w
+                    rd.textureRect.height = h
+                if hasattr(rd, "textureRectOffset"):
+                    rd.textureRectOffset.x = 0.0
+                    rd.textureRectOffset.y = 0.0
+                ppu = float(getattr(sp, "m_PixelsToUnits", 100.0) or 100.0)
+                if hasattr(rd, "uvTransform"):
+                    rd.uvTransform.x = ppu
+                    rd.uvTransform.y = w * 0.5
+                    rd.uvTransform.z = ppu
+                    rd.uvTransform.w = h * 0.5
+                # Rebuild standard 4-vertex FullRect quad when sprite has Stream0(pos3)+Stream1(uv2) Tight-Mesh
+                vd = getattr(rd, "m_VertexData", None)
+                submeshes = getattr(rd, "m_SubMeshes", None)
+                if vd is not None and submeshes and len(submeshes) == 1:
+                    ch = getattr(vd, "m_Channels", None) or []
+                    if (
+                        len(ch) >= 5
+                        and ch[0].stream == 0
+                        and ch[0].dimension == 3
+                        and ch[4].stream == 1
+                        and ch[4].dimension == 2
+                    ):
+                        px = float(getattr(getattr(sp, "m_Pivot", None), "x", 0.5))
+                        py = float(getattr(getattr(sp, "m_Pivot", None), "y", 0.5))
+                        x0 = (-w * px) / ppu
+                        x1 = (w * (1.0 - px)) / ppu
+                        y0 = (-h * py) / ppu
+                        y1 = (h * (1.0 - py)) / ppu
+                        # Stream 0: 4 x float3 (48 bytes, already 16-byte aligned)
+                        pos_bytes = _struct.pack(
+                            "<12f",
+                            x0, y1, 0.0,
+                            x1, y1, 0.0,
+                            x0, y0, 0.0,
+                            x1, y0, 0.0,
+                        )
+                        # Stream 1: 4 x float2 UV (32 bytes)
+                        uv_bytes = _struct.pack(
+                            "<8f",
+                            0.0, 1.0,
+                            1.0, 1.0,
+                            0.0, 0.0,
+                            1.0, 0.0,
+                        )
+                        vd.m_VertexCount = 4
+                        vd.m_DataSize = pos_bytes + uv_bytes
+                        rd.m_IndexBuffer = list(_struct.pack("<6H", 0, 1, 2, 2, 1, 3))
+                        sm0 = submeshes[0]
+                        sm0.firstByte = 0
+                        sm0.indexCount = 6
+                        sm0.baseVertex = 0
+                        sm0.firstVertex = 0
+                        sm0.vertexCount = 4
             sp.save()
 
 
