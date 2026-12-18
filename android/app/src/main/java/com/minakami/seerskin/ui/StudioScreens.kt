@@ -9,6 +9,9 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -978,12 +981,33 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
         }
 
         // Built-in Wireless Debugging (No Shizuku required!)
-        val startNotifPairingAndOpenDev: () -> Unit = {
-            try {
-                WirelessPairingService.start(ctx)
-            } catch (_: Throwable) {
+        var devEnabled by remember { mutableStateOf(isDeveloperOptionsEnabled(ctx)) }
+        var showDevGuide by remember { mutableStateOf(!devEnabled) }
+        DisposableEffect(ctx) {
+            val owner = ctx as? LifecycleOwner
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val nowEnabled = isDeveloperOptionsEnabled(ctx)
+                    if (nowEnabled && !devEnabled) {
+                        showDevGuide = false
+                    }
+                    devEnabled = nowEnabled
+                }
             }
-            openDeveloperOptionsInNewWindow(ctx)
+            owner?.lifecycle?.addObserver(observer)
+            onDispose { owner?.lifecycle?.removeObserver(observer) }
+        }
+
+        val startNotifPairingAndOpenDev: () -> Unit = {
+            if (!isDeveloperOptionsEnabled(ctx)) {
+                openDeviceInfoInNewWindow(ctx)
+            } else {
+                try {
+                    WirelessPairingService.start(ctx)
+                } catch (_: Throwable) {
+                }
+                openDeveloperOptionsInNewWindow(ctx)
+            }
         }
         val notifPermLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission(),
@@ -1002,15 +1026,111 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("免装 Shizuku：内置本机无线调试（推荐）", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = AccentTeal)
+
+                if (!devEnabled) {
+                    Surface(
+                        color = Color(0xFF2B2112),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color(0x66F59E0B)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "⚠️ 检测到当前设备尚未开启「开发者模式」",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = Color(0xFFFDE68A),
+                            )
+                            Text(
+                                "系统未开启开发者模式时无法直接跳进「开发者选项」。请先点下方按钮打开「关于本机」，连续快速点击版本号 7 次，看到“已处于开发者模式”后返回本页即可（开启一次永久生效）。",
+                                fontSize = 12.sp,
+                                color = Color(0xFFE5E7EB),
+                                lineHeight = 17.sp,
+                            )
+                            Button(
+                                onClick = { openDeviceInfoInNewWindow(ctx) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.PhoneAndroid, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("先前往「关于本机」连点 7 下版本号开启")
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        "✅ 已检测到「开发者模式」已开启",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF4ADE80),
+                    )
+                }
+
+                // Collapsible brand-by-brand developer mode & wireless debugging guide
+                Surface(
+                    color = BgElev,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BorderBlue),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showDevGuide = !showDevGuide },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "📖 常见手机开启开发者模式与无线调试教程",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp,
+                                color = TextPrimary,
+                            )
+                            Icon(
+                                if (showDevGuide) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = TextSec,
+                            )
+                        }
+                        if (showDevGuide) {
+                            Spacer(Modifier.height(8.dp))
+                            val guides = listOf(
+                                "小米 / 红米（HyperOS / MIUI）" to "设置 → 我的设备 → 全部参数与信息 → 连点「OS / MIUI 版本」7 次；返回 更多设置 → 开发者选项 → 无线调试（建议同开「USB调试(安全设置)」）。",
+                                "OPPO / 一加 / 真我（ColorOS）" to "设置 → 关于本机 → 版本信息 → 连点「版本号」7 次；返回 系统与更新 / 其他设置 → 开发者选项 → 无线调试。",
+                                "vivo / iQOO（OriginOS）" to "设置 → 系统管理 → 关于手机 → 版本信息 → 连点「软件版本号」7 次；返回 系统管理 → 开发者选项 → 无线调试。",
+                                "华为 / 荣耀（HarmonyOS / MagicOS）" to "设置 → 关于手机 → 连点「版本号」7 次；返回 系统和更新 → 开发人员选项 → 无线调试。",
+                                "三星（OneUI）" to "设置 → 关于手机 → 软件信息 → 连点「编译编号」7 次；返回设置最底部 开发者选项 → 无线调试。",
+                                "原生安卓 / Pixel / 模拟器" to "设置 → 关于手机 / 平板电脑 → 连点「版本号」7 次；返回 系统 → 开发者选项 → 无线调试（MuMu 等模拟器免配对，直接点下方自动连接）。",
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                guides.forEach { (brand, steps) ->
+                                    Text(brand, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF93C5FD))
+                                    Text(steps, fontSize = 11.5.sp, color = TextSec, lineHeight = 16.sp)
+                                }
+                                Text(
+                                    "💡 提示：开启「无线调试」需要手机连着 Wi-Fi（纯流量时系统会灰显该开关）。",
+                                    fontSize = 11.5.sp,
+                                    color = Color(0xFFFDE68A),
+                                    lineHeight = 16.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Text(
-                    "无需分屏：① 点下方蓝色按钮（开启通知栏配对并独立窗口打开「开发者选项」） → ② 开启「无线调试」并点「使用配对码配对设备」 → ③ 保持弹窗不关，直接下拉手机通知栏输入 6 位配对码发送即可自动连接！\n如偏好分屏，系统设置现已改为独立窗口打开，可在最近任务中直接与本软件分屏后手动填入下方。",
+                    "无需分屏：① 点下方蓝色按钮（开启通知栏配对并独立窗口打开「开发者选项」） → ② 开启「无线调试」并点「使用配对码配对设备」 → ③ 保持弹窗不关，直接下拉手机通知栏输入 6 位配对码发送即可自动连接！\n如偏好分屏，系统设置已独立窗口打开，可在最近任务中直接与本软件分屏后手动填入下方。",
                     fontSize = 12.sp,
                     color = TextSec,
                     lineHeight = 18.sp,
                 )
                 Button(
                     onClick = {
-                        if (Build.VERSION.SDK_INT >= 33 &&
+                        if (!isDeveloperOptionsEnabled(ctx)) {
+                            openDeviceInfoInNewWindow(ctx)
+                        } else if (Build.VERSION.SDK_INT >= 33 &&
                             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                         ) {
                             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -1022,7 +1142,7 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
                 ) {
                     Icon(Icons.Default.NotificationsActive, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("免分屏：通知栏配对 + 打开开发者选项")
+                    Text(if (devEnabled) "免分屏：通知栏配对 + 打开开发者选项" else "先去「关于本机」开启开发者模式")
                 }
                 OutlinedButton(
                     onClick = { openDeveloperOptionsInNewWindow(ctx) },
@@ -1030,7 +1150,7 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
                 ) {
                     Icon(Icons.Default.Settings, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("仅在独立窗口打开「开发者选项」（支持分屏）")
+                    Text(if (devEnabled) "仅在独立窗口打开「开发者选项」（支持分屏）" else "尝试直接打开「开发者选项」")
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1098,9 +1218,38 @@ private fun SmallBadge(text: String, fg: Color, bg: Color) {
     }
 }
 
+private fun isDeveloperOptionsEnabled(ctx: Context): Boolean {
+    return try {
+        Settings.Global.getInt(
+            ctx.contentResolver,
+            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+            0,
+        ) == 1
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+private fun openDeviceInfoInNewWindow(ctx: Context) {
+    val flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+    val infoIntent = Intent(Settings.ACTION_DEVICE_INFO_SETTINGS).addFlags(flags)
+    try {
+        ctx.applicationContext.startActivity(infoIntent)
+    } catch (_: Throwable) {
+        val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(flags)
+        ctx.applicationContext.startActivity(fallback)
+    }
+}
+
 private fun openDeveloperOptionsInNewWindow(ctx: Context) {
     // Launch System Settings in a completely separate Recents task window so users can split-screen
     // Settings alongside SeerSkin Studio (never merged into SeerSkin Studio's own task stack).
+    if (!isDeveloperOptionsEnabled(ctx)) {
+        openDeviceInfoInNewWindow(ctx)
+        return
+    }
     val flags = Intent.FLAG_ACTIVITY_NEW_TASK or
         Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
         Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
