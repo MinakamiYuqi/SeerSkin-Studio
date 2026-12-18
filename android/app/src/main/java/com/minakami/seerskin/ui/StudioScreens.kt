@@ -1231,9 +1231,9 @@ private fun isDeveloperOptionsEnabled(ctx: Context): Boolean {
 }
 
 private fun openDeviceInfoInNewWindow(ctx: Context) {
-    val flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+    // Use NEW_TASK | MULTIPLE_TASK ONLY — never FLAG_ACTIVITY_LAUNCH_ADJACENT, which makes
+    // OriginOS/ColorOS try to force split-screen and toast "该应用不支持分屏".
+    val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
     val infoIntent = Intent(Settings.ACTION_DEVICE_INFO_SETTINGS).addFlags(flags)
     try {
         ctx.applicationContext.startActivity(infoIntent)
@@ -1244,15 +1244,12 @@ private fun openDeviceInfoInNewWindow(ctx: Context) {
 }
 
 private fun openDeveloperOptionsInNewWindow(ctx: Context) {
-    // Launch System Settings in a completely separate Recents task window so users can split-screen
-    // Settings alongside SeerSkin Studio (never merged into SeerSkin Studio's own task stack).
+    // Launch System Settings in a separate Recents task window without forcing adjacent split-screen.
     if (!isDeveloperOptionsEnabled(ctx)) {
         openDeviceInfoInNewWindow(ctx)
         return
     }
-    val flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+    val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
     val devIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(flags)
     try {
         ctx.applicationContext.startActivity(devIntent)
