@@ -10,6 +10,16 @@ __pycache__/
 build/
 dist/
 *.exe
+*.apk
+
+# Android Gradle / NDK / local SDK paths
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+*.jks
+*.keystore
 
 # Local runtime backups, configs, and workshop exports
 userdata/

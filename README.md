@@ -1,15 +1,15 @@
-# SeerSkin Studio — 免费开源赛尔号换肤与自制皮肤工作台
+# SeerSkin Studio — 免费开源赛尔号换肤与自制皮肤工作台（PC + Android）
 
 ![SeerSkin Studio Banner](web/static/notice_banner.jpg)
 
 > 联合制作：**Minakami佑栖** × **哈基米（Gemini）** ｜ 开源协议：MIT  
-> 成品下载：**[前往 Releases 下载单文件无黑窗 `SeerSkinStudio.exe`](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)**（免安装 Python，双击即用）
+> 成品下载：**[前往 Releases 下载 PC 单文件 EXE 与 Android 原生 APK](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)**
 
-纯 Python + `UnityPy` + `Pillow` + `pywebview` 独立开发的 PC 本地换肤与自制皮肤工作台。全程本地离线运行，仅读写本地 YooAsset 资源文件，不读写游戏内存、不触碰网络协议。
+独立开发的 **PC（Windows）+ 手机（Android）** 双端本地换肤与自制皮肤工作台。全程本地离线运行，仅读写本地 YooAsset 资源文件，不读写游戏内存、不触碰网络协议。
 
 ---
 
-## 核心特性
+## PC 桌面版核心特性（Windows）
 
 - **自由换肤与双形态联动**：支持原皮、皮肤、特殊形态自由互换；自动识别变形精灵（含新出变形精灵与皮肤）并支持一键联动替换变形前后两套模型，同步替换精灵头像。
 - **本地实时精灵图鉴**：直接解析本地 `ConfigPackage/monsters.bytes`（6,700+ 精灵中文名与形态信息）及 `DefaultPackage` 头像，游戏每周更新后自动同步。
@@ -28,14 +28,26 @@
 
 ---
 
+## Android 手机版核心特性（原生 Kotlin + C++ JNI）
+
+- **免强制安装 Shizuku（4 通道智能授权）**：内置本机无线调试 ADB 配对客户端（基于 `libadb-android`），Android 11–15 手机仅需在系统「开发者选项 → 无线调试」中输入 6 位配对码即可直接读写游戏资源；同时自动兼容 **Shizuku**、**Root (`su`)** 及 **Android 10 及以下直读模式**。
+- **原生 C++ 多核 ASTC / LZ4 引擎**：内置 ARM 官方 `astc-encoder`（NEON / SSE4.1 硬件加速）与 `LZ4` 原生库（`arm64-v8a` 真机 + `x86_64` 模拟器双架构），手机端 **~4 秒**即可完成 4K `ASTC_5x5` 图集解码、无损合成与回编，以及 200×200 `ASTC_6x6` 头像写入。
+- **完整移植核心玩法**：
+  - 实时解析手机本地 `ConfigPackage/monsters.bytes`（6,784 只精灵）与缓存状态，支持自由换肤、双形态自动联动与同步换头像。
+  - 自制工坊支持相册选图一键注入自定义头像 / 整张图集，内置与 PC 端同步的 3 款 **✨ 作者自制** 奶龙魔改皮肤。
+  - 首次修改自动保存官方原包备份，写入前自动停止游戏进程，随时「一键全部还原官方」（逐字节 SHA-256 一致）。
+
+---
+
 ## 快速使用
 
 ### 方式一：直接下载成品（推荐）
-1. 前往本仓库 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`。
-2. 放在任意英文或中文文件夹中双击运行（单文件无黑窗，首次启动会自动检测 `NewSeer` 游戏目录）。
-3. 写入皮肤前请先关闭赛尔号客户端，替换完成后重启游戏生效；备份与导出品均保存在 EXE 同级 `userdata/` 目录，随时可点左下角「一键全部还原官方」。
+- **Windows PC**：前往 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`，放任意目录双击即用（单文件无黑窗，首次启动自动检测 `NewSeer` 目录）。
+- **Android 手机 / 模拟器**：在 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio-Android-v1.0.0.apk` 安装。
+  - 首次打开如在 Android 11+ 真机上，前往「权限设置 → 本机无线调试配对」，按引导开启开发者选项「无线调试」并输入 6 位配对码即可（如已装 Shizuku 或已 Root 会自动直连）。
+  - 提示：仅对本地已缓存的精灵模型生效；未缓存精灵先在游戏内图鉴查看一次即可自动缓存。
 
-### 方式二：源码运行
+### 方式二：PC 源码运行与打包
 ```powershell
 git clone https://github.com/MinakamiYuqi/SeerSkin-Studio.git
 cd SeerSkin-Studio
@@ -46,12 +58,20 @@ python -m venv .venv
 .\.venv\Scripts\python.exe app.py --game <目录>   # 指定游戏目录（支持测试副本）
 ```
 
-### 自行打包单文件无黑窗 EXE
+自行打包 PC 单文件无黑窗 EXE：
 ```powershell
 .\.venv\Scripts\pip.exe install pyinstaller
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean SeerSkinStudio.spec
 ```
 成品位于 `dist\SeerSkinStudio.exe`。
+
+### 方式三：Android 端自行编译
+项目源码位于 `android/`（需要 JDK 17、Gradle 8.10+、Android SDK API 35、NDK 27 与 CMake 3.22+；Windows 下若项目路径含非 ASCII 中文字符，建议通过纯 ASCII 路径或 `mklink /J` 软链目录编译）：
+```powershell
+cd android
+gradle assembleRelease
+```
+成品位于 `android\app\build\outputs\apk\release\app-release-unsigned.apk`（配合 `apksigner` 签名后即可安装）。
 
 ---
 

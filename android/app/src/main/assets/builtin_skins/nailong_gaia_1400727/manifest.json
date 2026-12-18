@@ -1,0 +1,317 @@
+{
+  "id": "nailong_gaia_1400727",
+  "pid": "1400727",
+  "title": "奶龙·宿命的对决·盖亚",
+  "pet_name": "宿命的对决·盖亚",
+  "author": "作者自制",
+  "tags": [
+    "皮肤改模",
+    "星云大笑法相",
+    "圆肚战甲"
+  ],
+  "desc": "前景替换为银紫晶冠 3D 奶龙、玫红晶核胸甲、奶白圆肚皮与金黄双臂大腿；背景法相重制为暗紫星空捂肚大笑奶龙法相。",
+  "tex_name": "1400727._Atlas_",
+  "patch_count": 23,
+  "has_head": true,
+  "patches": [
+    {
+      "id": "body_08",
+      "file": "body_08_271x315.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        0,
+        2036,
+        271,
+        2351
+      ],
+      "width": 271,
+      "height": 315
+    },
+    {
+      "id": "body_09",
+      "file": "body_09_289x294.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        0,
+        1741,
+        289,
+        2035
+      ],
+      "width": 289,
+      "height": 294
+    },
+    {
+      "id": "body_13",
+      "file": "body_13_244x267.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        266,
+        1473,
+        510,
+        1740
+      ],
+      "width": 244,
+      "height": 267
+    },
+    {
+      "id": "body_16",
+      "file": "body_16_335x165.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        2185,
+        3060,
+        2520,
+        3225
+      ],
+      "width": 335,
+      "height": 165
+    },
+    {
+      "id": "body_28",
+      "file": "body_28_166x174.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        1278,
+        765,
+        1444,
+        939
+      ],
+      "width": 166,
+      "height": 174
+    },
+    {
+      "id": "body_33",
+      "file": "body_33_150x109.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        1866,
+        578,
+        2016,
+        687
+      ],
+      "width": 150,
+      "height": 109
+    },
+    {
+      "id": "body_34",
+      "file": "body_34_133x118.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        1866,
+        351,
+        1999,
+        469
+      ],
+      "width": 133,
+      "height": 118
+    },
+    {
+      "id": "body_35",
+      "file": "body_35_121x116.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        2036,
+        1546,
+        2157,
+        1662
+      ],
+      "width": 121,
+      "height": 116
+    },
+    {
+      "id": "body_36",
+      "file": "body_36_91x151.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        1560,
+        285,
+        1651,
+        436
+      ],
+      "width": 91,
+      "height": 151
+    },
+    {
+      "id": "body_39",
+      "file": "body_39_90x120.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        2169,
+        1574,
+        2259,
+        1694
+      ],
+      "width": 90,
+      "height": 120
+    },
+    {
+      "id": "body_44",
+      "file": "body_44_97x80.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        3192,
+        1951,
+        3289,
+        2031
+      ],
+      "width": 97,
+      "height": 80
+    },
+    {
+      "id": "body_45",
+      "file": "body_45_80x85.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        3591,
+        1946,
+        3671,
+        2031
+      ],
+      "width": 80,
+      "height": 85
+    },
+    {
+      "id": "body_46",
+      "file": "body_46_59x105.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        1203,
+        1725,
+        1262,
+        1830
+      ],
+      "width": 59,
+      "height": 105
+    },
+    {
+      "id": "body_47",
+      "file": "body_47_97x63.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        2813,
+        3021,
+        2910,
+        3084
+      ],
+      "width": 97,
+      "height": 63
+    },
+    {
+      "id": "body_52",
+      "file": "body_52_44x103.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        1214,
+        1223,
+        1258,
+        1326
+      ],
+      "width": 44,
+      "height": 103
+    },
+    {
+      "id": "body_53",
+      "file": "body_53_88x51.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        3524,
+        2320,
+        3612,
+        2371
+      ],
+      "width": 88,
+      "height": 51
+    },
+    {
+      "id": "body_55",
+      "file": "body_55_39x97.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        1205,
+        393,
+        1244,
+        490
+      ],
+      "width": 39,
+      "height": 97
+    },
+    {
+      "id": "body_56",
+      "file": "body_56_74x50.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        3020,
+        2318,
+        3094,
+        2368
+      ],
+      "width": 74,
+      "height": 50
+    },
+    {
+      "id": "body_59",
+      "file": "body_59_56x45.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        713,
+        756,
+        769,
+        801
+      ],
+      "width": 56,
+      "height": 45
+    },
+    {
+      "id": "body_60",
+      "file": "body_60_46x54.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        1205,
+        338,
+        1251,
+        392
+      ],
+      "width": 46,
+      "height": 54
+    },
+    {
+      "id": "body_62",
+      "file": "body_62_37x60.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        1402,
+        547,
+        1439,
+        607
+      ],
+      "width": 37,
+      "height": 60
+    },
+    {
+      "id": "body_68",
+      "file": "body_68_26x47.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        2724,
+        3600,
+        2750,
+        3647
+      ],
+      "width": 26,
+      "height": 47
+    },
+    {
+      "id": "body_69",
+      "file": "body_69_36x30.png",
+      "tex_name": "1400727._Atlas_",
+      "rect": [
+        338,
+        2886,
+        374,
+        2916
+      ],
+      "width": 36,
+      "height": 30
+    }
+  ]
+}
