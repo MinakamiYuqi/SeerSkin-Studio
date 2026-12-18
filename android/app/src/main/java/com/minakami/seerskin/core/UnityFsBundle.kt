@@ -194,10 +194,10 @@ object UnityFsBundle {
             val comp = NativeCodec.lz4Compress(slice)
             if (comp.size < slice.size) {
                 compBlocks.add(comp)
-                blockMeta.add(Triple(len, comp.size, 0x0043)) // LZ4HC/LZ4 stream flag
+                blockMeta.add(Triple(len, comp.size, 0x0003)) // LZ4HC/LZ4 seekable block (NO 0x40 streamed bit!)
             } else {
                 compBlocks.add(slice)
-                blockMeta.add(Triple(len, slice.size, 0x0040)) // uncompressed fallback
+                blockMeta.add(Triple(len, slice.size, 0x0000)) // uncompressed seekable block
             }
             off += len
         }
