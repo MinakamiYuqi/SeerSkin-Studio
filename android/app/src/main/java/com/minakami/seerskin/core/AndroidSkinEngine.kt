@@ -15,6 +15,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipFile
 
 /**
  * Full-featured Android skin engine:
@@ -117,10 +118,46 @@ class AndroidSkinEngine(
     private fun remoteBundleInfoPath(pkg: String, fhash: String): String =
         "${StorageBridge.YOO_ROOT}/$pkg/CacheBundleFiles/${fhash.take(2)}/$fhash/__info"
 
+    private fun findGameApkPath(): String? = try {
+        context.packageManager.getApplicationInfo(StorageBridge.GAME_PKG, 0).sourceDir
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
+     * Read official bundle bytes from sdcard YooAsset CacheBundleFiles first, falling back to
+     * built-in `assets/yoo/<pkg>/<fhash>` inside the game's base.apk when not yet cached externally.
+     */
+    private fun readBundleBytesOrApk(pkg: String, fhash: String): ByteArray? {
+        val remote = remoteBundleDataPath(pkg, fhash)
+        if (bridge.exists(remote)) {
+            return bridge.readBytes(remote)
+        }
+        val apkPath = findGameApkPath() ?: return null
+        return try {
+            ZipFile(apkPath).use { zf ->
+                val entry = zf.getEntry("assets/yoo/$pkg/$fhash")
+                    ?: zf.getEntry("assets/yoo/$pkg/$fhash.bundle")
+                    ?: return@use null
+                zf.getInputStream(entry).use { it.readBytes() }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun preserveOriginalBundle(pkg: String, origFhash: String, remoteDataPath: String): File {
         val dst = File(backupDir, "$pkg/${origFhash.take(2)}/$origFhash/__data")
         if (!dst.isFile) {
-            bridge.copyToLocalFile(remoteDataPath, dst)
+            if (bridge.exists(remoteDataPath)) {
+                bridge.copyToLocalFile(remoteDataPath, dst)
+            } else {
+                val apkBytes = readBundleBytesOrApk(pkg, origFhash)
+                if (apkBytes != null) {
+                    dst.parentFile?.mkdirs()
+                    dst.writeBytes(apkBytes)
+                }
+            }
         }
         return dst
     }
@@ -341,10 +378,11 @@ class AndroidSkinEngine(
         syncHead: Boolean = true,
         log: (String) -> Unit = {},
     ): String = synchronized(lock) {
-        if (bridge.isGameRunning()) {
-            log("[进程] 检测到赛尔号正在运行，正在自动安全停止游戏...")
+        // Always ensure NewSeer is stopped before updating manifests so it reloads fresh bundles & heads
+        try {
             bridge.forceStopGame()
-            Thread.sleep(500)
+            Thread.sleep(300)
+        } catch (_: Throwable) {
         }
 
         val petLm = loadManifest(PET_PKG)
@@ -352,6 +390,7 @@ class AndroidSkinEngine(
         val petUpdates = LinkedHashMap<Int, YooManifest.PatchUpdate>()
         val headBundleCache = LinkedHashMap<String, Pair<YooManifest.BundleRecord, UnityFsBundle.Bundle>>()
         val headModifiedTargets = ArrayList<Triple<String, String, YooManifest.BundleRecord>>()
+        val headSkippedReasons = ArrayList<String>()
         val records = loadActiveSwaps()
 
         for ((rawTarget, rawSkin) in pairs) {
@@ -369,11 +408,8 @@ class AndroidSkinEngine(
 
             val tRemote = remoteBundleDataPath(PET_PKG, tBundle.fhash)
             val sRemote = remoteBundleDataPath(PET_PKG, sBundle.fhash)
-            if (!bridge.exists(tRemote)) {
+            if (!bridge.exists(tRemote) && readBundleBytesOrApk(PET_PKG, tBundle.fhash) == null) {
                 throw IllegalStateException("本地未缓存目标精灵 #$tPid，请先在游戏图鉴查看一次该精灵")
-            }
-            if (!bridge.exists(sRemote)) {
-                throw IllegalStateException("本地未缓存皮肤精灵 #$sPid，请先在游戏图鉴查看一次该精灵")
             }
 
             // Preserve pristine original target bundle before modifying
@@ -382,7 +418,9 @@ class AndroidSkinEngine(
             // Read source skin bundle (prefer clean backup if source itself was previously modded)
             val cleanSkinSrc = records.firstOrNull { it.pkg == PET_PKG && it.bundleName == sBundle.name }
                 ?.backupPath?.let { File(it) }?.takeIf { it.isFile }
-            val skinBytes = cleanSkinSrc?.readBytes() ?: bridge.readBytes(sRemote)
+            val skinBytes = cleanSkinSrc?.readBytes()
+                ?: readBundleBytesOrApk(PET_PKG, sBundle.fhash)
+                ?: throw IllegalStateException("本地未缓存皮肤精灵 #$sPid，请先在游戏图鉴查看一次该精灵")
 
             val bundle = UnityFsBundle.unpack(skinBytes)
             UnityFsBundle.rewriteAssetBundleContainerPath(
@@ -394,38 +432,75 @@ class AndroidSkinEngine(
             val (newHash, newCrc, newSize) = writePatchedCacheBundle(PET_PKG, newBytes)
             petUpdates[tBundle.index] = YooManifest.PatchUpdate(tBundle, newHash, newCrc, newSize)
             upsertRecord(records, PET_PKG, tPid, getPetName(sPid), "swap", tBundle, newHash, origBak)
-            log("[模型] #$tPid (${getPetName(tPid)}) ← #$sPid (${getPetName(sPid)}) (${newSize / 1024} KB)")
+            log("[模型] #$tPid (${getPetName(tPid)}) ← #$sPid (${getPetName(sPid)}) (${newSize / 1024} KB，已重写独立 CAB 标识)")
 
-            // Optional head sync
+            // Optional head sync (with base.apk fallback + transformed skin ID fallback + explicit logging)
             if (syncHead && headLm != null) {
                 try {
                     val thHit = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(tPid))
-                    val shHit = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(sPid))
-                    if (thHit != null && shHit != null) {
-                        val thB = thHit.second
-                        val shB = shHit.second
-                        val thRemote = remoteBundleDataPath(HEAD_PKG, thB.fhash)
-                        val shRemote = remoteBundleDataPath(HEAD_PKG, shB.fhash)
-                        if (bridge.exists(thRemote) && bridge.exists(shRemote)) {
-                            preserveOriginalBundle(HEAD_PKG, thB.fhash, thRemote)
-                            val srcHeadBundle = UnityFsBundle.unpack(bridge.readBytes(shRemote))
-                            val srcSf = UnityFsBundle.parseSerializedFile(srcHeadBundle.mainSerializedNode().data)
-                            val srcTex = UnityFsBundle.listTexture2Ds(srcSf).firstOrNull { it.name == sPid }
-                            if (srcTex != null) {
-                                val srcBmp = UnityFsBundle.decodeTexture2D(srcHeadBundle, srcTex)
-                                val entry = headBundleCache.getOrPut(thB.name) {
-                                    thB to UnityFsBundle.unpack(bridge.readBytes(thRemote))
+                    // For transformed skin IDs like 11400xxx, also fall back to base skin head 1400xxx
+                    val shPidResolved = when {
+                        headLm.parsed.findAsset(HEAD_ASSET_FMT.format(sPid)) != null -> sPid
+                        sPid.length == 8 && sPid.startsWith("1140") &&
+                            headLm.parsed.findAsset(HEAD_ASSET_FMT.format(sPid.drop(1))) != null -> sPid.drop(1)
+                        else -> null
+                    }
+                    val shHit = shPidResolved?.let { headLm.parsed.findAsset(HEAD_ASSET_FMT.format(it)) }
+
+                    when {
+                        thHit == null -> {
+                            val r = "清单中无目标 #$tPid 头像"
+                            headSkippedReasons.add(r)
+                            log("[头像] 跳过 #$tPid：$r")
+                        }
+                        shHit == null || shPidResolved == null -> {
+                            val r = "清单中无皮肤 #$sPid 独立头像"
+                            headSkippedReasons.add(r)
+                            log("[头像] 跳过 #$tPid：$r")
+                        }
+                        else -> {
+                            val thB = thHit.second
+                            val shB = shHit.second
+                            val thRemote = remoteBundleDataPath(HEAD_PKG, thB.fhash)
+
+                            val srcHeadBytes = readBundleBytesOrApk(HEAD_PKG, shB.fhash)
+                            val tgtHeadBytes = if (thB.name in headBundleCache) null else readBundleBytesOrApk(HEAD_PKG, thB.fhash)
+
+                            if (srcHeadBytes == null) {
+                                val r = "缺少皮肤头像包 ${shB.name}（请先在游戏皮肤/图鉴页查看一次 #$sPid）"
+                                headSkippedReasons.add(r)
+                                log("[头像] 跳过 #$tPid：$r")
+                            } else if (thB.name !in headBundleCache && tgtHeadBytes == null) {
+                                val r = "缺少目标头像包 ${thB.name}（请先在游戏背包查看一次 #$tPid）"
+                                headSkippedReasons.add(r)
+                                log("[头像] 跳过 #$tPid：$r")
+                            } else {
+                                preserveOriginalBundle(HEAD_PKG, thB.fhash, thRemote)
+                                val srcHeadBundle = UnityFsBundle.unpack(srcHeadBytes)
+                                val srcSf = UnityFsBundle.parseSerializedFile(srcHeadBundle.mainSerializedNode().data)
+                                val srcTex = UnityFsBundle.listTexture2Ds(srcSf).firstOrNull { it.name == shPidResolved }
+                                if (srcTex == null) {
+                                    val r = "皮肤头像包中未找到纹理 $shPidResolved"
+                                    headSkippedReasons.add(r)
+                                    log("[头像] 跳过 #$tPid：$r")
+                                } else {
+                                    val srcBmp = UnityFsBundle.decodeTexture2D(srcHeadBundle, srcTex)
+                                    val entry = headBundleCache.getOrPut(thB.name) {
+                                        thB to UnityFsBundle.unpack(tgtHeadBytes!!)
+                                    }
+                                    UnityFsBundle.patchTexture2D(entry.second, tPid, srcBmp, astcQuality = 20.0f)
+                                    srcBmp.recycle()
+                                    headModifiedTargets.add(Triple(tPid, getPetName(sPid), thB))
+                                    File(headCacheDir, "$tPid.png").delete()
+                                    log("[头像] #$tPid 头像已同步 ← #$shPidResolved (${shB.name} -> ${thB.name})")
                                 }
-                                UnityFsBundle.patchTexture2D(entry.second, tPid, srcBmp, astcQuality = 20.0f)
-                                srcBmp.recycle()
-                                headModifiedTargets.add(Triple(tPid, getPetName(sPid), thB))
-                                File(headCacheDir, "$tPid.png").delete()
-                                log("[头像] #$tPid 头像已同步 ← #$sPid")
                             }
                         }
                     }
                 } catch (e: Throwable) {
-                    log("[头像] 跳过 #$tPid 头像同步：${e.message}")
+                    val r = e.message ?: e.javaClass.simpleName
+                    headSkippedReasons.add(r)
+                    log("[头像] 跳过 #$tPid 头像同步：$r")
                 }
             }
         }
@@ -448,11 +523,20 @@ class AndroidSkinEngine(
                 upsertRecord(records, HEAD_PKG, tPid, skinLbl, "swap", hb, newHashByBundle[hb.name]!!, bakFile)
             }
             commitManifestUpdates(headLm, headUpdates)
-            log("[清单] DefaultPackage 头像清单已更新")
+            log("[清单] DefaultPackage 头像清单已更新（共 ${headModifiedTargets.size} 个头像）")
         }
 
         saveActiveSwaps(records)
-        "换肤完成（共 ${pairs.size} 项），重新打开赛尔号即可生效！"
+        if (!syncHead) {
+            "换肤完成（共 ${pairs.size} 项，仅替换模型），重新打开赛尔号即可生效！"
+        } else if (headModifiedTargets.isNotEmpty() && headSkippedReasons.isEmpty()) {
+            "换肤完成（模型 + 头像均已同步），重新打开赛尔号即可生效！"
+        } else if (headModifiedTargets.isNotEmpty()) {
+            "换肤完成（已同步 ${headModifiedTargets.size} 个头像，部分跳过见日志），重开游戏生效！"
+        } else {
+            val reason = headSkippedReasons.firstOrNull() ?: "头像包未就绪"
+            "模型已生效！但头像未同步：$reason"
+        }
     }
 
     // ------------------------------------------------------------------
@@ -632,11 +716,10 @@ class AndroidSkinEngine(
             ?: throw IllegalArgumentException("未在 DefaultPackage 中找到精灵 #$pid 的头像资源")
         val hb = hit.second
         val hRemote = remoteBundleDataPath(HEAD_PKG, hb.fhash)
-        if (!bridge.exists(hRemote)) {
-            throw IllegalStateException("本地未缓存精灵 #$pid 所在头像包，请先在游戏图鉴中浏览一次")
-        }
+        val rawHeadBytes = readBundleBytesOrApk(HEAD_PKG, hb.fhash)
+            ?: throw IllegalStateException("本地未缓存精灵 #$pid 所在头像包，请先在游戏图鉴中浏览一次")
         val bak = preserveOriginalBundle(HEAD_PKG, hb.fhash, hRemote)
-        val bundle = UnityFsBundle.unpack(bridge.readBytes(hRemote))
+        val bundle = UnityFsBundle.unpack(rawHeadBytes)
         UnityFsBundle.patchTexture2D(bundle, pid, bitmap, astcQuality = 20.0f)
         val packed = UnityFsBundle.pack(bundle)
         val (nh, nc, ns) = writePatchedCacheBundle(HEAD_PKG, packed)

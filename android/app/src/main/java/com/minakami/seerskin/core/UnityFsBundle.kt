@@ -19,7 +19,7 @@ object UnityFsBundle {
     private const val CLASS_ASSET_BUNDLE = 142
 
     data class DirNode(
-        val name: String,
+        var name: String,
         val flags: Int,
         var data: ByteArray,
     )
@@ -537,12 +537,72 @@ object UnityFsBundle {
             pos = afterKey + 20
         }
         require(replaced) { "未在 AssetBundle.m_Container 中找到可重定向的精灵路径" }
-        // Copy remaining tail of AssetBundle object (m_MainAsset, m_RuntimeCompatibility, etc.)
-        if (pos < ob.size) {
+        // Rewrite m_AssetBundleName right after m_MainAsset(20B) + m_RuntimeCompatibility(4B) if present
+        if (newBundleName != null && pos + 28 <= ob.size) {
+            out.write(ob, pos, 24) // m_MainAsset (20B) + m_RuntimeCompatibility (4B)
+            val (_, afterAbName) = readAlignedString(ob, pos + 24)
+            writeAlignedString(out, newBundleName)
+            if (afterAbName < ob.size) {
+                out.write(ob, afterAbName, ob.size - afterAbName)
+            }
+        } else if (pos < ob.size) {
             out.write(ob, pos, ob.size - pos)
         }
 
         mainNode.data = rebuildSerializedFile(sf, mapOf(abObj.pathId to out.toByteArray()))
+
+        // Rename internal CAB-<32-hex> archive name so original pet & source skin NEVER collide
+        // in Unity's global ArchiveFile table when both are loaded in the same game session!
+        renameCabArchive(bundle, salt = "${newBundleName ?: origName}:$newAssetPathLower")
+    }
+
+    /**
+     * Deterministically rename the 36-byte `CAB-<32-hex>` archive identifier across all bundle nodes
+     * and in-place inside the SerializedFile (e.g. `archive:/CAB-xxx/CAB-xxx.resS`).
+     * Exact same byte length (36 bytes), zero offset shift.
+     */
+    private fun renameCabArchive(bundle: Bundle, salt: String) {
+        val mainNode = bundle.mainSerializedNode()
+        val oldCab = mainNode.name
+        if (!oldCab.startsWith("CAB-") || oldCab.length != 36) return
+        val newCab = "CAB-" + YooManifest.computeMd5("seerskin_cab:$salt:$oldCab".toByteArray(Charsets.UTF_8))
+        if (newCab.length != 36 || newCab == oldCab) return
+
+        for (node in bundle.nodes) {
+            if (node.name.contains(oldCab)) {
+                node.name = node.name.replace(oldCab, newCab)
+            }
+        }
+
+        val oldBytes = oldCab.toByteArray(Charsets.US_ASCII)
+        val newBytes = newCab.toByteArray(Charsets.US_ASCII)
+        val data = mainNode.data
+        replaceFixedBytesInPlace(data, oldBytes, newBytes)
+    }
+
+    private fun replaceFixedBytesInPlace(buf: ByteArray, target: ByteArray, replacement: ByteArray) {
+        val tLen = target.size
+        if (tLen == 0 || tLen != replacement.size || buf.size < tLen) return
+        val first = target[0]
+        var i = 0
+        val limit = buf.size - tLen
+        while (i <= limit) {
+            if (buf[i] == first) {
+                var match = true
+                for (j in 1 until tLen) {
+                    if (buf[i + j] != target[j]) {
+                        match = false
+                        break
+                    }
+                }
+                if (match) {
+                    System.arraycopy(replacement, 0, buf, i, tLen)
+                    i += tLen
+                    continue
+                }
+            }
+            i++
+        }
     }
 
     // ------------------------------------------------------------------

@@ -388,10 +388,34 @@ class SkinEngine:
                 raise SkinEngineError("来源 bundle 的 AssetBundle.m_Container 为空，无法重定位")
 
             ab.m_Container = new_container
+            if hasattr(ab, "m_AssetBundleName"):
+                ab.m_AssetBundleName = target_bundle_name
             ab.save()
 
         if not ab_found:
             raise SkinEngineError("来源文件不是包含 AssetBundle 对象的有效 UnityFS 模型包")
+
+        # Rename internal CAB-<32-hex> archive ID so original pet & source skin never collide
+        # when both are loaded in the same Unity game session!
+        import hashlib as _hashlib
+        old_cab = next((k for k in env.file.files.keys() if k.startswith("CAB-") and len(k) == 36), None)
+        if old_cab:
+            new_cab = "CAB-" + _hashlib.md5(f"seerskin_cab:{target_bundle_name}:{old_cab}".encode("utf-8")).hexdigest()
+            if new_cab != old_cab:
+                new_files = {}
+                for k, v in list(env.file.files.items()):
+                    nk = k.replace(old_cab, new_cab)
+                    if hasattr(v, "name") and isinstance(v.name, str):
+                        v.name = v.name.replace(old_cab, new_cab)
+                    if hasattr(v, "objects"):
+                        for o in v.objects.values():
+                            if o.type.name == "Texture2D":
+                                td = o.read()
+                                if getattr(td, "m_StreamData", None) and old_cab in (td.m_StreamData.path or ""):
+                                    td.m_StreamData.path = td.m_StreamData.path.replace(old_cab, new_cab)
+                                    td.save()
+                    new_files[nk] = v
+                env.file.files = new_files
 
         return bytes(env.file.save(packer="lz4"))
 
