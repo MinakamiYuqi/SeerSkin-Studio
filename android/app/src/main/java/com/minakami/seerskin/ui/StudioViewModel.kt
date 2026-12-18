@@ -13,6 +13,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.minakami.seerskin.core.AndroidSkinEngine
 import com.minakami.seerskin.storage.StorageBridge
+import com.minakami.seerskin.storage.WirelessPairingService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,7 +54,21 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         appendLog("SeerSkin Studio 安卓版 v1.0.0 已启动（Minakami佑栖 & 哈基米）")
+        WirelessPairingService.onPairingEvent = { ok, msg ->
+            viewModelScope.launch(Dispatchers.Main) {
+                appendLog("[通知栏配对] $msg")
+                snackMessage = msg
+                if (ok) {
+                    refreshEnvironment(forceReloadCatalog = true)
+                }
+            }
+        }
         refreshEnvironment()
+    }
+
+    override fun onCleared() {
+        WirelessPairingService.onPairingEvent = null
+        super.onCleared()
     }
 
     fun appendLog(msg: String) {

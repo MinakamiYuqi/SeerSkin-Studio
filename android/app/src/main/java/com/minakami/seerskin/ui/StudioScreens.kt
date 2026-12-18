@@ -1,9 +1,14 @@
 package com.minakami.seerskin.ui
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,6 +47,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.minakami.seerskin.core.AndroidSkinEngine
 import com.minakami.seerskin.storage.StorageBridge
+import com.minakami.seerskin.storage.WirelessPairingService
 
 @Composable
 fun rememberAssetBitmap(assetPath: String): Bitmap? {
@@ -972,6 +978,23 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
         }
 
         // Built-in Wireless Debugging (No Shizuku required!)
+        val startNotifPairingAndOpenDev: () -> Unit = {
+            try {
+                WirelessPairingService.start(ctx)
+            } catch (_: Throwable) {
+            }
+            openDeveloperOptionsInNewWindow(ctx)
+        }
+        val notifPermLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            if (granted) {
+                startNotifPairingAndOpenDev()
+            } else {
+                openDeveloperOptionsInNewWindow(ctx)
+            }
+        }
+
         Card(
             colors = CardDefaults.cardColors(containerColor = BgCard),
             border = BorderStroke(1.dp, BorderBlue),
@@ -980,24 +1003,34 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("免装 Shizuku：内置本机无线调试（推荐）", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = AccentTeal)
                 Text(
-                    "步骤：① 点下方按钮打开「开发者选项 → 无线调试」 → ② 开启无线调试并点「使用配对码配对设备」（建议分屏查看） → ③ 填入配对端口和 6 位配对码点「配对并连接」即可！",
+                    "无需分屏：① 点下方蓝色按钮（开启通知栏配对并独立窗口打开「开发者选项」） → ② 开启「无线调试」并点「使用配对码配对设备」 → ③ 保持弹窗不关，直接下拉手机通知栏输入 6 位配对码发送即可自动连接！\n如偏好分屏，系统设置现已改为独立窗口打开，可在最近任务中直接与本软件分屏后手动填入下方。",
                     fontSize = 12.sp,
                     color = TextSec,
                     lineHeight = 18.sp,
                 )
-                OutlinedButton(
+                Button(
                     onClick = {
-                        try {
-                            ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                        } catch (_: Throwable) {
-                            ctx.startActivity(Intent(Settings.ACTION_SETTINGS))
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            startNotifPairingAndOpenDev()
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    Icon(Icons.Default.NotificationsActive, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("免分屏：通知栏配对 + 打开开发者选项")
+                }
+                OutlinedButton(
+                    onClick = { openDeveloperOptionsInNewWindow(ctx) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Icon(Icons.Default.Settings, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("前往系统「开发者选项」")
+                    Text("仅在独立窗口打开「开发者选项」（支持分屏）")
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1062,5 +1095,20 @@ private fun SmallBadge(text: String, fg: Color, bg: Color) {
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
+    }
+}
+
+private fun openDeveloperOptionsInNewWindow(ctx: Context) {
+    // Launch System Settings in a completely separate Recents task window so users can split-screen
+    // Settings alongside SeerSkin Studio (never merged into SeerSkin Studio's own task stack).
+    val flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+    val devIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(flags)
+    try {
+        ctx.applicationContext.startActivity(devIntent)
+    } catch (_: Throwable) {
+        val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(flags)
+        ctx.applicationContext.startActivity(fallback)
     }
 }
