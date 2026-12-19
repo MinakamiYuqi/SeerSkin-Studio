@@ -1,5 +1,5 @@
 // =========================================================================
-// SeerSkin Studio — LittleHero Full-Spec Studio (牌手全能工坊)
+// SeerSkin Studio — LittleHero Full-Spec Studio (小小精灵工坊)
 // 1. Dossier & UI 4-Slot Editor
 // 2. 60FPS Spine 4.0 Action Preview & Transparent HD GIF/PNG Sticker Exporter
 // 3. Atlas Part Splitter & Live Texture Override Preview
@@ -229,6 +229,12 @@
       for (let i = 0; i < rawStr.length; i++) bytes[i] = rawStr.charCodeAt(i);
 
       const atlas = new spine.TextureAtlas(asset.atlas_text);
+      for (const reg of atlas.regions) {
+        if (reg.degrees === 270 && reg.page && reg.page.width > 0 && reg.page.height > 0) {
+          reg.u2 = (reg.x + reg.height) / reg.page.width;
+          reg.v2 = (reg.y + reg.width) / reg.page.height;
+        }
+      }
       for (const page of atlas.pages) {
         page.setTexture(this._makeSizedPlaceholder(page));
       }
@@ -273,6 +279,10 @@
                     const page = this.atlas.pages.find((p) => p.name === pn);
                     if (page) {
                       const tex = new spine.GLTexture(this.gl, img, false);
+                      if (page.width > 0 && page.height > 0) {
+                        const pw = page.width, ph = page.height;
+                        tex.getImage = () => ({ width: pw, height: ph });
+                      }
                       page.setTexture(tex);
                       this._refreshMeshUVsForPage(pn);
                       this.loadedPages.add(pn);
@@ -458,12 +468,12 @@
     if (DOSSIER && !force) return;
     try {
       const tip = document.getElementById("lh-top-stats");
-      if (tip) tip.textContent = "正在扫描牌手档案...";
+      if (tip) tip.textContent = "正在扫描小小精灵档案...";
       DOSSIER = await api("lh_dossier");
       const pCount = (DOSSIER.players || []).length;
       const vCount = (DOSSIER.videos || []).length;
       const rCount = (DOSSIER.roles || []).length;
-      if (tip) tip.textContent = `${pCount} 位牌手 · ${vCount} 支大招视频 · ${rCount} 款群星牌英雄动态 Spine`;
+      if (tip) tip.textContent = `${pCount} 位小小精灵 · ${vCount} 支大招视频 · ${rCount} 款群星牌赛尔动态 Spine`;
       const pill = document.getElementById("pill-lh");
       if (pill) pill.textContent = String(pCount);
 
@@ -479,7 +489,7 @@
       if (CUR_SUB === "anim") await initAnimTab();
       else if (CUR_SUB === "diy") await refreshDiyPreview();
     } catch (e) {
-      toast("加载牌手全能工坊失败：" + e.message, true);
+      toast("加载小小精灵工坊失败：" + e.message, true);
     }
   }
 
@@ -548,7 +558,7 @@
     if (!el || !DOSSIER) return;
     const p = (DOSSIER.players || []).find((x) => String(x.id) === String(DOSSIER_SEL_ID));
     if (!p) {
-      el.innerHTML = `<div style="color:var(--text-muted)">请在左侧选择一位小小牌手</div>`;
+      el.innerHTML = `<div style="color:var(--text-muted)">请在左侧选择一位小小精灵</div>`;
       return;
     }
     const uiMapKind = {
@@ -810,7 +820,7 @@
         if (r.text && r.text.trim()) pool.push(r.text.trim());
       }
     }
-    if (!pool.length) return toast("当前未读取到牌手语音台词", true);
+    if (!pool.length) return toast("当前未读取到小小精灵语音台词", true);
     const pick = pool[Math.floor(Math.random() * pool.length)];
     const inp = document.getElementById("lh-gif-bubble");
     if (inp) inp.value = pick;
@@ -906,7 +916,7 @@
   }
 
   async function splitParts() {
-    if (!PARTS_RES_KEY) return toast("请先选择一位牌手", true);
+    if (!PARTS_RES_KEY) return toast("请先选择一位小小精灵", true);
     try {
       toast(`正在按 .atlas 拆解 ${PARTS_RES_KEY} 的部件...`);
       const res = await api("lh_split_parts", { res_key: PARTS_RES_KEY });
@@ -941,7 +951,7 @@
     const tip = document.getElementById("lh-parts-tip");
     if (!box) return;
     if (!PARTS_META || !(PARTS_META.parts || []).length) {
-      if (tip) tip.textContent = "尚未拆解该牌手的 Spine 部件，请点击「✂️ 一键按 .atlas 拆解部件」。";
+      if (tip) tip.textContent = "尚未拆解该小小精灵的 Spine 部件，请点击「✂️ 一键按 .atlas 拆解部件」。";
       box.innerHTML = "";
       return;
     }
@@ -1145,37 +1155,78 @@
 
     const p = (DOSSIER.players || []).find((x) => String(x.id) === String(MEDIA_CV_FILTER));
     if (!p || !p.cv_bundle) {
-      box.innerHTML = `<div style="color:var(--text-muted)">未找到该牌手配音包</div>`;
+      box.innerHTML = `<div style="color:var(--text-muted)">未找到该小小精灵配音包</div>`;
       return;
     }
     const rows = (p.cv_rows || []).filter(
-      (r) => !q || (r.text || "").toLowerCase().includes(q) || (r.voice_key || "").toLowerCase().includes(q) || (r.trigger_desc || "").toLowerCase().includes(q)
+      (r) =>
+        !q ||
+        (r.text || "").toLowerCase().includes(q) ||
+        (r.voice_key || "").toLowerCase().includes(q) ||
+        (r.audio_clip || "").toLowerCase().includes(q) ||
+        (r.trigger_desc || "").toLowerCase().includes(q)
     );
-    box.innerHTML = rows
+    const extras = (p.cv_extra_clips || []).filter(
+      (ex) =>
+        !q ||
+        (ex.audio_clip || "").toLowerCase().includes(q) ||
+        (ex.trigger_desc || "").toLowerCase().includes(q)
+    );
+    const rowsHtml = rows
       .map((r) => {
         const ek = `${r.player_id}::${r.id}`;
         const curText = MEDIA_CV_EDITED.has(ek) ? MEDIA_CV_EDITED.get(ek) : r.text || "";
-        const eid = `ac_cv_audio:${p.cv_bundle}:${r.voice_key}`;
+        const clipName = r.audio_clip || r.voice_key;
+        const eid = `ac_cv_audio:${p.cv_bundle}:${clipName}`;
         const isMod = _hasActiveExtra(eid);
+        const mappedBadge =
+          clipName && clipName !== r.voice_key
+            ? `<span class="tag tag-teal" style="margin-left:6px" title="官方配置表键名与音频文件名不同，已自动纠正匹配">音频: ${esc(clipName)}</span>`
+            : "";
         return `
       <div class="list-item" style="flex-direction:column;align-items:stretch;gap:7px;border-color:${isMod ? "var(--accent)" : "var(--border)"}">
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
           <div>
             <span style="font-weight:700;font-size:13px">${esc(p.name)} · <code>${esc(r.voice_key)}</code></span>
             ${r.trigger_desc ? `<span class="tag tag-skin" style="margin-left:6px">${esc(r.trigger_desc)}</span>` : ""}
+            ${mappedBadge}
             ${isMod ? `<span class="tag tag-skin" style="margin-left:6px">已替换</span>` : ""}
           </div>
           <div class="row" style="gap:6px">
-            <button class="btn btn-sm" onclick="lhStudio.exportAudio('${esc(p.cv_bundle)}','${esc(r.voice_key)}')">导出 .wav</button>
-            <button class="btn btn-sm btn-teal" onclick="lhStudio.replaceAudio('${esc(p.cv_bundle)}','${esc(r.voice_key)}','${esc(p.name + " " + r.voice_key)}')">替换 .wav</button>
+            <button class="btn btn-sm" onclick="lhStudio.exportAudio('${esc(p.cv_bundle)}','${esc(clipName)}')">导出 .wav</button>
+            <button class="btn btn-sm btn-teal" onclick="lhStudio.replaceAudio('${esc(p.cv_bundle)}','${esc(clipName)}','${esc(p.name + " " + clipName)}')">替换 .wav</button>
             ${isMod ? `<button class="btn btn-sm btn-danger" onclick="lhStudio.restoreEntry('${esc(eid)}','语音')">↩️ 还原原版</button>` : ""}
           </div>
         </div>
-        <audio controls preload="none" style="width:100%;height:32px" src="/api/lh/audio/${encodeURIComponent(p.cv_bundle)}/${encodeURIComponent(r.voice_key)}?v=${MEDIA_BUST}"></audio>
+        <audio controls preload="none" style="width:100%;height:32px" src="/api/lh/audio/${encodeURIComponent(p.cv_bundle)}/${encodeURIComponent(clipName)}?v=${MEDIA_BUST}"></audio>
         <input class="input" style="font-size:12.5px" value="${esc(curText)}" oninput="lhStudio.editSubtitle('${esc(r.player_id)}','${esc(r.id)}',this.value)" placeholder="官方配音台词备注（局内不显示字幕，可供表情包抽取）..." />
       </div>`;
       })
       .join("");
+    const extrasHtml = extras
+      .map((ex) => {
+        const clipName = ex.audio_clip;
+        const eid = `ac_cv_audio:${p.cv_bundle}:${clipName}`;
+        const isMod = _hasActiveExtra(eid);
+        return `
+      <div class="list-item" style="flex-direction:column;align-items:stretch;gap:7px;border-color:${isMod ? "var(--accent)" : "rgba(20,184,166,0.45)"}">
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+          <div>
+            <span style="font-weight:700;font-size:13px">✨ ${esc(p.name)} · <code>${esc(clipName)}</code></span>
+            <span class="tag tag-teal" style="margin-left:6px">${esc(ex.trigger_desc || "隐藏彩蛋")}</span>
+            ${isMod ? `<span class="tag tag-skin" style="margin-left:6px">已替换</span>` : ""}
+          </div>
+          <div class="row" style="gap:6px">
+            <button class="btn btn-sm" onclick="lhStudio.exportAudio('${esc(p.cv_bundle)}','${esc(clipName)}')">导出 .wav</button>
+            <button class="btn btn-sm btn-teal" onclick="lhStudio.replaceAudio('${esc(p.cv_bundle)}','${esc(clipName)}','${esc(p.name + " " + clipName)}')">替换 .wav</button>
+            ${isMod ? `<button class="btn btn-sm btn-danger" onclick="lhStudio.restoreEntry('${esc(eid)}','语音')">↩️ 还原原版</button>` : ""}
+          </div>
+        </div>
+        <audio controls preload="none" style="width:100%;height:32px" src="/api/lh/audio/${encodeURIComponent(p.cv_bundle)}/${encodeURIComponent(clipName)}?v=${MEDIA_BUST}"></audio>
+      </div>`;
+      })
+      .join("");
+    box.innerHTML = rowsHtml + extrasHtml;
   }
 
   function editSubtitle(pid, rowId, text) {

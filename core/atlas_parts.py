@@ -18,6 +18,72 @@ from . import yoo_manifest as ym
 LogFn = Callable[[str], None]
 PET_PKG = "PetAnimPackage"
 PET_PREFAB_FMT = "Assets/Pets/%s.prefab"
+SKILLTIMELINE_SPINE_PREFIX = "pskilltimeline_spines_"
+
+
+def _locate_model_bundle(pet_m: ym.ParsedManifest, pid_s: str) -> Optional[ym.BundleRecord]:
+    hit = pet_m.find_asset(PET_PREFAB_FMT % pid_s)
+    if hit:
+        return hit[1]
+    return pet_m.bundle_by_name.get(f"{SKILLTIMELINE_SPINE_PREFIX}{pid_s}")
+
+
+def unpremultiply_rgba(im: Image.Image) -> Image.Image:
+    """Convert premultiplied-alpha RGBA image back to straight RGBA for clean editing."""
+    im = im.convert("RGBA")
+    px = bytearray(im.tobytes("raw", "RGBA"))
+    for i in range(0, len(px), 4):
+        a = px[i + 3]
+        if a == 0:
+            px[i] = px[i + 1] = px[i + 2] = 0
+        elif a < 255:
+            r = (px[i] * 255 + a // 2) // a
+            g = (px[i + 1] * 255 + a // 2) // a
+            b = (px[i + 2] * 255 + a // 2) // a
+            px[i] = 255 if r > 255 else r
+            px[i + 1] = 255 if g > 255 else g
+            px[i + 2] = 255 if b > 255 else b
+    return Image.frombytes("RGBA", im.size, bytes(px))
+
+
+def premultiply_rgba(im: Image.Image) -> Image.Image:
+    """Convert straight RGBA image to premultiplied-alpha RGBA for Spine pma:true atlases."""
+    im = im.convert("RGBA")
+    px = bytearray(im.tobytes("raw", "RGBA"))
+    for i in range(0, len(px), 4):
+        a = px[i + 3]
+        if a == 0:
+            px[i] = px[i + 1] = px[i + 2] = 0
+        elif a < 255:
+            px[i] = (px[i] * a + 127) // 255
+            px[i + 1] = (px[i + 1] * a + 127) // 255
+            px[i + 2] = (px[i + 2] * a + 127) // 255
+    return Image.frombytes("RGBA", im.size, bytes(px))
+
+
+def _unrotate_spine_crop(crop: Image.Image, rotate: int) -> Image.Image:
+    rot = int(rotate) % 360
+    if rot == 90:
+        return crop.transpose(Image.Transpose.ROTATE_270)
+    if rot == 270:
+        return crop.transpose(Image.Transpose.ROTATE_90)
+    if rot == 180:
+        return crop.transpose(Image.Transpose.ROTATE_180)
+    return crop
+
+
+def _rotate_spine_for_atlas(part_im: Image.Image, rotate: int, orig_w: int, orig_h: int) -> Image.Image:
+    rot = int(rotate) % 360
+    im = part_im.convert("RGBA")
+    if im.size != (orig_w, orig_h):
+        im = im.resize((orig_w, orig_h), Image.Resampling.LANCZOS)
+    if rot == 90:
+        return im.transpose(Image.Transpose.ROTATE_90)
+    if rot == 270:
+        return im.transpose(Image.Transpose.ROTATE_270)
+    if rot == 180:
+        return im.transpose(Image.Transpose.ROTATE_180)
+    return im
 
 
 def _sha256_file(path: str) -> str:
@@ -211,10 +277,9 @@ def split_pet_atlas_parts(
     pid_s = str(int(str(pid).strip()))
     _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
     _, pet_cdir = ym.package_dirs(norm, PET_PKG)
-    hit = pet_m.find_asset(PET_PREFAB_FMT % pid_s)
-    if not hit:
+    bundle = _locate_model_bundle(pet_m, pid_s)
+    if not bundle:
         raise RuntimeError(f"PetAnimPackage 中未找到精灵 #{pid_s}")
-    _, bundle = hit
     _, dpath, _ = ym.bundle_cache_paths(pet_cdir, bundle.fhash)
     if not os.path.isfile(dpath):
         raise RuntimeError(f"本地缺少精灵 #{pid_s} 缓存包，请先在游戏图鉴查看一次")
@@ -223,18 +288,31 @@ def split_pet_atlas_parts(
         env = UnityPy.load(f.read())
 
     # Collect Texture2Ds and optional Spine .atlas TextAsset
+    from . import littlehero_studio as lhs
+    from . import sumo_studio as ss
+
     textures: List[Tuple[str, str, Image.Image]] = []
-    spine_pages: Dict[str, List[Dict[str, Any]]] = {}
+    spine_pages_by_stem: Dict[str, List[Dict[str, Any]]] = {}
+    spine_page_meta_by_stem: Dict[str, Dict[str, Any]] = {}
     for obj in env.objects:
         if obj.type.name == "Texture2D":
             d = obj.read()
             textures.append((d.m_Name, str(obj.path_id), d.image.convert("RGBA")))
         elif obj.type.name == "TextAsset":
-            d = obj.read()
-            if "atlas" in str(d.m_Name).lower():
+            try:
+                nm, raw_b = ss.extract_textasset_raw_bytes(obj)
+            except Exception:
+                continue
+            if "atlas" in str(nm).lower():
                 try:
-                    parsed = _parse_spine_atlas_text(str(d.m_Script))
-                    spine_pages.update(parsed)
+                    atlas_txt = raw_b.decode("utf-8", errors="replace")
+                    s_pages, s_regs = lhs.parse_spine_atlas_regions(atlas_txt)
+                    for pg in s_pages:
+                        stem = os.path.splitext(os.path.basename(pg["name"]))[0].lower()
+                        spine_page_meta_by_stem[stem] = pg
+                    for reg in s_regs:
+                        stem = os.path.splitext(os.path.basename(reg["page"]))[0].lower()
+                        spine_pages_by_stem.setdefault(stem, []).append(reg)
                 except Exception:
                     pass
 
@@ -267,11 +345,35 @@ def split_pet_atlas_parts(
 
         w, h = atlas_im.size
         raw_parts: List[Dict[str, Any]] = []
+        is_spine_tex = False
+        is_pma_page = False
 
-        # Strategy 1: Spine .atlas
-        sp_hit = spine_pages.get(tex_name.lower())
-        if sp_hit:
-            raw_parts = sp_hit
+        # Strategy 1: Spine .atlas (supports bounds/xy/size/rotate/pma & scaling)
+        sp_regs = spine_pages_by_stem.get(tex_name.lower())
+        if sp_regs:
+            is_spine_tex = True
+            pg_meta = spine_page_meta_by_stem.get(tex_name.lower()) or {}
+            is_pma_page = bool(pg_meta.get("pma", False))
+            sx = (w / pg_meta["width"]) if pg_meta.get("width", 0) > 0 else 1.0
+            sy = (h / pg_meta["height"]) if pg_meta.get("height", 0) > 0 else 1.0
+            for reg in sp_regs:
+                rot = int(reg.get("rotate", 0)) % 360
+                rx = int(round(reg["x"] * sx))
+                ry = int(round(reg["y"] * sy))
+                rw = max(1, int(round(reg["w"] * sx)))
+                rh = max(1, int(round(reg["h"] * sy)))
+                pw, ph = (rh, rw) if rot in (90, 270) else (rw, rh)
+                raw_parts.append(
+                    {
+                        "name": reg["name"],
+                        "group": "body",
+                        "rect": [rx, ry, rx + pw, ry + ph],
+                        "orig_size": [rw, rh],
+                        "seqs": ["spine"],
+                        "rotate": rot,
+                        "pma": is_pma_page,
+                    }
+                )
             method = "spine_atlas"
         else:
             # Strategy 2: FTRuntime SwfClipAsset exact UV table
@@ -294,8 +396,18 @@ def split_pet_atlas_parts(
             if crop.getbbox() is None:
                 continue  # skip completely transparent tile
 
+            rot = int(p.get("rotate", 0)) % 360
+            pma = bool(p.get("pma", False))
+            if is_spine_tex:
+                crop = _unrotate_spine_crop(crop, rot)
+                if pma:
+                    crop = unpremultiply_rgba(crop)
+                orig_sz = [crop.width, crop.height]
+            else:
+                orig_sz = [x1 - x0, y1 - y0]
+
             grp = p.get("group", "body")
-            pw, ph = x1 - x0, y1 - y0
+            pw, ph = orig_sz[0], orig_sz[1]
             if p.get("name"):
                 clean_nm = re.sub(r'[<>:"/\\|?*]', "_", p["name"])
                 fname = f"{clean_nm}_{pw}x{ph}.png"
@@ -326,8 +438,11 @@ def split_pet_atlas_parts(
                     "group": grp,
                     "tex_name": tex_name,
                     "rect": [x0, y0, x1, y1],
+                    "orig_size": orig_sz,
                     "width": pw,
                     "height": ph,
+                    "rotate": rot,
+                    "pma": pma,
                     "seqs": p.get("seqs", []),
                     "orig_sha256": orig_sha,
                     "modified": False,
@@ -370,6 +485,35 @@ def load_pet_parts_status(data_root: str, pid: str) -> Optional[Dict[str, Any]]:
     return meta
 
 
+def apply_part_patch_to_atlas(atlas: Image.Image, p: Dict[str, Any]) -> None:
+    """Paste a single part PNG (handling Spine rotation + PMA) into an atlas image in place."""
+    fp = p.get("file", "")
+    if not os.path.isfile(fp):
+        return
+    x0, y0, x1, y1 = p["rect"]
+    tw, th = x1 - x0, y1 - y0
+    rot = int(p.get("rotate", 0)) % 360
+    pma = bool(p.get("pma", False))
+    orig_sz = p.get("orig_size") or ([th, tw] if rot in (90, 270) else [tw, th])
+    with Image.open(fp) as pim0:
+        pim = pim0.convert("RGBA")
+        if rot or pma:
+            pim = _rotate_spine_for_atlas(pim, rot, int(orig_sz[0]), int(orig_sz[1]))
+            if pim.size != (tw, th):
+                pim = pim.resize((tw, th), Image.Resampling.LANCZOS)
+            if pma:
+                pim = premultiply_rgba(pim)
+            clear_box = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+            atlas.paste(clear_box, (x0, y0))
+            atlas.paste(pim, (x0, y0))
+        else:
+            if pim.size != (tw, th):
+                pim = pim.resize((tw, th), Image.Resampling.LANCZOS)
+            clear_box = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+            atlas.paste(clear_box, (x0, y0))
+            atlas.paste(pim, (x0, y0), pim)
+
+
 def rebuild_atlases_from_parts(
     data_root: str,
     pid: str,
@@ -406,16 +550,8 @@ def rebuild_atlases_from_parts(
             fp = p["file"]
             if not os.path.isfile(fp):
                 continue
+            apply_part_patch_to_atlas(atlas, p)
             x0, y0, x1, y1 = p["rect"]
-            tw, th = x1 - x0, y1 - y0
-            with Image.open(fp) as pim0:
-                pim = pim0.convert("RGBA")
-                if pim.size != (tw, th):
-                    pim = pim.resize((tw, th), Image.Resampling.LANCZOS)
-            # Clear original UV box first so deleted pixels stay truly transparent, then paste new part
-            clear_box = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
-            atlas.paste(clear_box, (x0, y0))
-            atlas.paste(pim, (x0, y0), pim)
             changed_names.append(p["filename"])
             log(f"[拼回部件] {p['filename']} -> ({x0},{y0},{x1},{y1})")
 

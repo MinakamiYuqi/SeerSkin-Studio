@@ -923,7 +923,7 @@ def extract_mode_preview_png(game_root: str, kind: str, item_id: str) -> Optiona
         _, dp, _ = ym.bundle_cache_paths(def_cdir, b.fhash)
         return _extract_tex_png(dp, item_s, max_side=520)
 
-    if kind == "ac_player":
+    if kind in ("ac_player", "ac_player_head"):
         b = dm.bundle_by_name.get(AUTOCARD_MINIPET_BUNDLE)
         if not b:
             return None
@@ -932,6 +932,27 @@ def extract_mode_preview_png(game_root: str, kind: str, item_id: str) -> Optiona
         if png:
             return png
         return _extract_tex_png(dp, f"miniPet_{item_s}", max_side=240)
+
+    if kind == "ac_player_art":
+        b = dm.bundle_by_name.get(AUTOCARD_MINIPET_BUNDLE)
+        if not b:
+            return None
+        _, dp, _ = ym.bundle_cache_paths(def_cdir, b.fhash)
+        return _extract_tex_png(dp, f"miniPet_{item_s}", max_side=480)
+
+    if kind == "ac_player_bg":
+        b = dm.bundle_by_name.get(AUTOCARD_MINIPET_BUNDLE)
+        if not b:
+            return None
+        _, dp, _ = ym.bundle_cache_paths(def_cdir, b.fhash)
+        return _extract_tex_png(dp, f"miniPet_Bg_{item_s}", max_side=480)
+
+    if kind == "ac_player_item":
+        b = dm.bundle_by_name.get(AUTOCARD_MINIPET_BUNDLE)
+        if not b:
+            return None
+        _, dp, _ = ym.bundle_cache_paths(def_cdir, b.fhash)
+        return _extract_tex_png(dp, f"minPet_item_{item_s}", max_side=240)
 
     if kind == "ac_card":
         hit = dm.find_asset(AUTOCARD_CARD_ASSET_FMT % item_s)

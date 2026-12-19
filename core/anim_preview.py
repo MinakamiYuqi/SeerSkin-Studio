@@ -23,12 +23,17 @@ SHARED_MAT_BUNDLE = "petanimpackage_share_assets_flashtools_resources_materials_
 SEQ_LABELS: Dict[str, str] = {
     "standby": "待机",
     "idle": "待机",
+    "await": "待机",
     "attack": "物攻",
     "sa": "特攻",
     "cp": "属性",
     "hited": "受击",
     "hit": "受击",
     "transform": "变形",
+    "transform1": "变形 1",
+    "transform2": "变形 2",
+    "hidemove": "隐藏/潜行",
+    "kong": "空帧",
     "win": "胜利",
     "dead": "阵亡",
     "appear": "登场",
@@ -168,21 +173,40 @@ def _locate_pet_bundle(game_root: str, pid: str) -> Tuple[str, ym.BundleRecord, 
     _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
     _, pet_cdir = ym.package_dirs(norm, PET_PKG)
     hit = pet_m.find_asset(PET_PREFAB_FMT % pid_s)
-    if not hit:
+    if hit:
+        _, bundle = hit
+    else:
+        bundle = pet_m.bundle_by_name.get(f"pskilltimeline_spines_{pid_s}")
+    if not bundle:
         raise RuntimeError(f"PetAnimPackage 中未找到精灵 #{pid_s}")
-    _, bundle = hit
     _, dp, _ = ym.bundle_cache_paths(pet_cdir, bundle.fhash)
     if not os.path.isfile(dp):
         raise RuntimeError(f"本地未缓存精灵 #{pid_s} 的模型包，请先在游戏图鉴查看一次")
     return dp, bundle, pet_m, pet_cdir
 
 
-def extract_pet_animation_data(game_root: str, pid: str) -> Dict[str, Any]:
-    """Extract compact per-sequence, per-frame quad transform data for Canvas playback."""
-    dp, bundle, pet_m, pet_cdir = _locate_pet_bundle(game_root, pid)
+def _probe_pet_video_meta(game_root: str, data_root: str, pid_s: str) -> Optional[Dict[str, Any]]:
+    if not data_root:
+        return None
+    try:
+        from . import skin_engine as se
+
+        eng = se.SkinEngine(data_root)
+        return eng.get_pet_video_info(game_root, pid_s)
+    except Exception:
+        return None
+
+
+def extract_pet_animation_data(
+    game_root: str, pid: str, data_root: str = ""
+) -> Dict[str, Any]:
+    """Extract compact animation data for Canvas (FTRuntime) or WebGL (Spine 4.0) playback + video meta."""
+    pid_s = str(int(str(pid).strip()))
+    dp, bundle, pet_m, pet_cdir = _locate_pet_bundle(game_root, pid_s)
     mat_map = _load_material_blend_map(game_root, pet_m, pet_cdir)
     form_lookup = _get_dual_form_lookup(game_root)
-    forms = form_lookup.get(str(int(str(pid).strip())), [])
+    forms = form_lookup.get(pid_s, [])
+    video_info = _probe_pet_video_meta(game_root, data_root, pid_s)
 
     with open(dp, "rb") as f:
         env = UnityPy.load(f.read())
@@ -191,6 +215,8 @@ def extract_pet_animation_data(game_root: str, pid: str) -> Dict[str, Any]:
     tex_name = ""
     has_spine = False
     clip_tree = None
+    skel_raw: Optional[bytes] = None
+    atlas_text = ""
 
     for obj in env.objects:
         t = obj.type.name
@@ -198,9 +224,21 @@ def extract_pet_animation_data(game_root: str, pid: str) -> Dict[str, Any]:
             d = obj.read()
             tex_w, tex_h, tex_name = int(d.m_Width), int(d.m_Height), str(d.m_Name)
         elif t == "TextAsset":
-            d = obj.read()
-            if "skel" in str(d.m_Name).lower() or "atlas" in str(d.m_Name).lower():
+            from . import sumo_studio as ss
+
+            try:
+                nm, raw_b = ss.extract_textasset_raw_bytes(obj)
+            except Exception:
+                continue
+            nml = str(nm).lower()
+            if nml.endswith(".skel") or "skel" in nml:
                 has_spine = True
+                if skel_raw is None:
+                    skel_raw = raw_b
+            elif nml.endswith(".atlas") or "atlas" in nml:
+                has_spine = True
+                if not atlas_text:
+                    atlas_text = raw_b.decode("utf-8", errors="replace")
         elif t == "MonoBehaviour" and clip_tree is None:
             try:
                 tr = obj.read_typetree()
@@ -210,20 +248,47 @@ def extract_pet_animation_data(game_root: str, pid: str) -> Dict[str, Any]:
                 pass
 
     if clip_tree is None:
+        if has_spine and skel_raw and atlas_text:
+            import base64
+            from . import littlehero_studio as lhs
+
+            pages, _ = lhs.parse_spine_atlas_regions(atlas_text)
+            try:
+                anim_names = lhs.list_spine4_animations(skel_raw)
+            except Exception:
+                anim_names = []
+            anims_out = [
+                {"name": a, "label": SEQ_LABELS.get(a.lower(), a)} for a in anim_names
+            ]
+            return {
+                "pid": pid_s,
+                "kind": "SPINE4",
+                "supported": True,
+                "forms": forms,
+                "bundle_name": bundle.name,
+                "fhash": bundle.fhash,
+                "skel_b64": base64.b64encode(skel_raw).decode("ascii"),
+                "atlas_text": atlas_text,
+                "pages": [p["name"] for p in pages],
+                "animations": anims_out,
+                "video": video_info,
+            }
         if has_spine:
             return {
-                "pid": str(pid),
+                "pid": pid_s,
                 "kind": "SPINE",
                 "supported": False,
                 "forms": forms,
-                "message": "该精灵为 Spine 骨骼动画格式，目前支持贴图导出/部件拆解与换肤，实时 Canvas 动画播放器暂仅支持 FTRuntime 精灵。",
+                "video": video_info,
+                "message": "该精灵为 Spine 骨骼动画格式，但缺少完整的 .skel / .atlas 数据。",
             }
         return {
-            "pid": str(pid),
+            "pid": pid_s,
             "kind": "EMPTY",
             "supported": False,
             "forms": forms,
-            "message": "该精灵包中未检测到 FTRuntime 动画序列（可能是空壳模型）。",
+            "video": video_info,
+            "message": "该精灵包中未检测到 FTRuntime 或 Spine 4.0 动画序列。",
         }
 
     if tex_w <= 0 or tex_h <= 0:
@@ -360,7 +425,51 @@ def extract_pet_animation_data(game_root: str, pid: str) -> Dict[str, Any]:
         "fps": fps,
         "bounds": [round(v, 3) for v in cam_bounds],
         "sequences": sequences_out,
+        "video": video_info,
     }
+
+
+def render_pet_spine_tex_png(
+    game_root: str,
+    data_root: str,
+    pid: str,
+    page_name: str,
+    mode: str = "live",
+) -> Optional[bytes]:
+    """Return PNG bytes for a specific Spine atlas page (with optional in-memory parts override)."""
+    pid_s = str(int(str(pid).strip()))
+    target_stem = os.path.splitext(os.path.basename(page_name))[0].lower()
+    atlas_im: Optional[Image.Image] = None
+    matched_tex_name = ""
+
+    if mode == "parts" and data_root:
+        meta = ap.load_pet_parts_status(data_root, pid_s)
+        if meta and meta.get("base_atlases"):
+            for tn, bp in meta["base_atlases"].items():
+                if tn.lower() == target_stem and os.path.isfile(bp):
+                    atlas_im = Image.open(bp).convert("RGBA")
+                    matched_tex_name = tn
+                    for p in meta.get("parts", []):
+                        if p.get("tex_name") == matched_tex_name and p.get("modified"):
+                            ap.apply_part_patch_to_atlas(atlas_im, p)
+                    break
+
+    if atlas_im is None:
+        dp, _, _, _ = _locate_pet_bundle(game_root, pid_s)
+        with open(dp, "rb") as f:
+            env = UnityPy.load(f.read())
+        for obj in env.objects:
+            if obj.type.name == "Texture2D":
+                d = obj.read()
+                if str(d.m_Name).lower() == target_stem:
+                    atlas_im = d.image.convert("RGBA")
+                    break
+
+    if atlas_im is None:
+        return None
+    buf = io.BytesIO()
+    atlas_im.save(buf, format="PNG", compress_level=3)
+    return buf.getvalue()
 
 
 def render_pet_atlas_png_bytes(

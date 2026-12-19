@@ -207,6 +207,10 @@
                     const page = this.atlas.pages.find((p) => p.name === pn);
                     if (page) {
                       const tex = new spine.GLTexture(this.gl, img, false);
+                      if (page.width > 0 && page.height > 0) {
+                        const pw = page.width, ph = page.height;
+                        tex.getImage = () => ({ width: pw, height: ph });
+                      }
                       page.setTexture(tex);
                       this._refreshMeshUVsForPage(pn);
                       this.loadedPages.add(pn);

@@ -524,10 +524,10 @@ def split_littlehero_spine_parts(
     bn = mc.AUTOCARD_SPINE_CHAR_SHARE_FMT % rk.lower()
     b = dm.bundle_by_name.get(bn)
     if not b:
-        raise LittleHeroStudioError(f"未找到牌手 Spine 资源包: {bn}")
+        raise LittleHeroStudioError(f"未找到小小精灵 Spine 资源包: {bn}")
     _, dp, _ = ym.bundle_cache_paths(def_cdir, b.fhash)
     if not os.path.isfile(dp):
-        raise LittleHeroStudioError(f"本地尚未缓存牌手 Spine 包: {bn}")
+        raise LittleHeroStudioError(f"本地尚未缓存小小精灵 Spine 包: {bn}")
 
     out_dir = _lh_parts_dir(data_root, rk)
     orig_dir = os.path.join(out_dir, "orig")
@@ -553,7 +553,7 @@ def split_littlehero_spine_parts(
             im.save(os.path.join(orig_dir, f"{t.m_Name}.png"), format="PNG")
 
     if not atlas_text or not tex_images:
-        raise LittleHeroStudioError(f"牌手 {rk} 的 Spine 资源包中缺少 .atlas 或 Texture2D")
+        raise LittleHeroStudioError(f"小小精灵 {rk} 的 Spine 资源包中缺少 .atlas 或 Texture2D")
 
     pages, regions = parse_spine_atlas_regions(atlas_text)
     page_pma = {p["name"]: bool(p.get("pma")) for p in pages}
@@ -610,7 +610,7 @@ def split_littlehero_spine_parts(
         "parts": manifest_parts,
     }
     ge.atomic_write_json(os.path.join(out_dir, "manifest.json"), meta)
-    log(f"[牌手拆件] {rk} 已拆解 {len(manifest_parts)} 个独立部件 -> {parts_dir}")
+    log(f"[小小精灵拆件] {rk} 已拆解 {len(manifest_parts)} 个独立部件 -> {parts_dir}")
     return load_littlehero_parts_status(data_root, rk) or meta
 
 
@@ -647,7 +647,7 @@ def load_littlehero_parts_status(data_root: str, res_key: str) -> Optional[Dict[
 def replace_littlehero_part(data_root: str, res_key: str, filename: str, src_path: str) -> Dict[str, Any]:
     meta = load_littlehero_parts_status(data_root, res_key)
     if not meta:
-        raise LittleHeroStudioError("请先拆解该牌手部件")
+        raise LittleHeroStudioError("请先拆解该小小精灵部件")
     safe_fn = os.path.basename(filename)
     dst_path = os.path.join(meta["parts_dir"], safe_fn)
     if not os.path.isfile(dst_path):
@@ -704,7 +704,7 @@ def rebuild_littlehero_atlas_from_parts(
         ge.atomic_write_bytes(os.path.join(rebuilt_dir, f"{tn}.png"), b)
         out_map[tn] = b
 
-    log(f"[牌手回填] {res_key} 已重拼 {len(out_map)} 张图集（含 {len(changed_names)} 个已改部件）")
+    log(f"[小小精灵回填] {res_key} 已重拼 {len(out_map)} 张图集（含 {len(changed_names)} 个已改部件）")
     return out_map, changed_names
 
 
@@ -848,7 +848,7 @@ def export_littlehero_spine_texture(game_root: str, data_root: str, res_key: str
     bn = mc.AUTOCARD_SPINE_CHAR_SHARE_FMT % rk.lower()
     b = dm.bundle_by_name.get(bn)
     if not b:
-        raise LittleHeroStudioError(f"未找到牌手 Spine 资源包: {bn}")
+        raise LittleHeroStudioError(f"未找到小小精灵 Spine 资源包: {bn}")
     _, dp, _ = ym.bundle_cache_paths(def_cdir, b.fhash)
     if not os.path.isfile(dp):
         raise LittleHeroStudioError(f"本地尚未缓存: {bn}")
@@ -863,7 +863,7 @@ def export_littlehero_spine_texture(game_root: str, data_root: str, res_key: str
             fp = os.path.join(out_dir, f"{t.m_Name}.png")
             t.image.convert("RGBA").save(fp, format="PNG")
             exported.append({"name": t.m_Name, "file": fp, "width": int(t.m_Width), "height": int(t.m_Height)})
-            log(f"[牌手导出] {t.m_Name}.png ({t.m_Width}×{t.m_Height}) -> {fp}")
+            log(f"[小小精灵导出] {t.m_Name}.png ({t.m_Width}×{t.m_Height}) -> {fp}")
     return {"res_key": rk, "out_dir": out_dir, "textures": exported}
 
 
@@ -894,7 +894,7 @@ def export_littlehero_ui_textures(game_root: str, data_root: str, player_id: str
             fp = os.path.join(out_dir, f"{t.m_Name}.png")
             t.image.convert("RGBA").save(fp, format="PNG")
             exported.append({"name": t.m_Name, "file": fp, "width": int(t.m_Width), "height": int(t.m_Height)})
-            log(f"[牌手UI导出] {t.m_Name}.png ({t.m_Width}×{t.m_Height})")
+            log(f"[小小精灵UI导出] {t.m_Name}.png ({t.m_Width}×{t.m_Height})")
     return {"player_id": pid, "out_dir": out_dir, "textures": exported}
 
 
@@ -952,7 +952,7 @@ def export_audio_clip_wav(game_root: str, data_root: str, bundle_name: str, clip
     safe_c = re.sub(r"[^A-Za-z0-9_\-]", "_", clip_name)
     fp = os.path.join(out_dir, f"{safe_c}.wav")
     ge.atomic_write_bytes(fp, wav_bytes)
-    log(f"[牌手音频导出] {safe_c}.wav ({len(wav_bytes)//1024} KB) -> {fp}")
+    log(f"[小小精灵音频导出] {safe_c}.wav ({len(wav_bytes)//1024} KB) -> {fp}")
     return {"file": fp, "out_dir": out_dir, "size_bytes": len(wav_bytes)}
 
 
@@ -1280,7 +1280,7 @@ def export_autocard_video_mp4(game_root: str, data_root: str, clip_name: str, lo
     safe_c = re.sub(r"[^A-Za-z0-9_\-]", "_", clip_name)
     fp = os.path.join(out_dir, f"{safe_c}.mp4")
     ge.atomic_write_bytes(fp, mp4)
-    log(f"[牌手视频导出] {safe_c}.mp4 ({len(mp4)//1024} KB) -> {fp}")
+    log(f"[小小精灵视频导出] {safe_c}.mp4 ({len(mp4)//1024} KB) -> {fp}")
     return {"file": fp, "out_dir": out_dir, "size_bytes": len(mp4)}
 
 
@@ -1341,6 +1341,35 @@ def patch_videoclips_in_bundle(orig_bundle_bytes: bytes, mp4_overrides: Dict[str
 # ------------------------------------------------------------------
 # Full 6-Module Dossier Builder (24 LittleHeroes + 4 Videos + 52 Roles)
 # ------------------------------------------------------------------
+_CV_LEGACY_KEY_MAP: Dict[str, str] = {
+    "voice_match_1": "voice_matchSuccess_1",
+    "voice_match_2": "voice_matchSuccess_2",
+    "voice_scene": "voice_gameStart",
+    "voice_gamestart_1": "voice_battleRound_1",
+    "voice_gamestart_2": "voice_battleRound_2",
+}
+
+_CV_EXTRA_LABELS: Dict[str, str] = {
+    "voice_battleround_leiyi": "隐藏彩蛋 · 对阵雷伊-战斗开始",
+    "voice_battlewin_leiyi": "隐藏彩蛋 · 对阵雷伊-胜利",
+    "voice_battledraw_leiyi": "隐藏彩蛋 · 对阵雷伊-平局",
+    "voice_battlelose_leiyi": "隐藏彩蛋 · 对阵雷伊-失败",
+}
+
+
+def _resolve_cv_audio_clip(voice_key: str, trigger_desc: str, clips_lower_map: Dict[str, str]) -> str:
+    """Resolve official autoCardVideo.bytes voice_key to the real AudioClip name inside its bundle."""
+    if "平局" in (trigger_desc or "") and "voice_battledraw" in clips_lower_map:
+        return clips_lower_map["voice_battledraw"]
+    kl = str(voice_key or "").strip().lower()
+    if kl in clips_lower_map:
+        return clips_lower_map[kl]
+    mapped = _CV_LEGACY_KEY_MAP.get(kl)
+    if mapped and mapped.lower() in clips_lower_map:
+        return clips_lower_map[mapped.lower()]
+    return voice_key
+
+
 def _load_orig_or_live_config_table(game_root: str, data_root: str, table_name: str) -> Optional[bytes]:
     bak_dir = os.path.join(os.path.abspath(data_root), "backup", "extra_custom")
     if os.path.isdir(bak_dir):
@@ -1472,7 +1501,24 @@ def get_littlehero_dossier(game_root: str, data_root: str = "") -> Dict[str, Any
         b_cv = dm.bundle_by_name.get(cv_bn)
         cv_cached = bool(b_cv and os.path.isfile(ym.bundle_cache_paths(def_cdir, b_cv.fhash)[1]))
         cv_clips = sorted(cv_assets_by_pid.get(pid, []))
-        cv_rows = cv_by_pid.get(pid, [])
+        clips_low = {c.lower(): c for c in cv_clips}
+        matched_clips_low: set[str] = set()
+        cv_rows: List[Dict[str, Any]] = []
+        for raw_row in cv_by_pid.get(pid, []):
+            row = dict(raw_row)
+            resolved_clip = _resolve_cv_audio_clip(row.get("voice_key", ""), row.get("trigger_desc", ""), clips_low)
+            row["audio_clip"] = resolved_clip
+            if resolved_clip.lower() in clips_low:
+                matched_clips_low.add(resolved_clip.lower())
+            cv_rows.append(row)
+        cv_extra_clips = [
+            {
+                "audio_clip": c,
+                "trigger_desc": _CV_EXTRA_LABELS.get(c.lower(), "隐藏语音 / 未入表音频"),
+            }
+            for c in cv_clips
+            if c.lower() not in matched_clips_low
+        ]
         vid_name = LH_VIDEO_BY_PLAYER_ID.get(pid, "")
         effs = sorted(effects_by_res.get(res_l, []))
         has_cel = bool(
@@ -1524,6 +1570,7 @@ def get_littlehero_dossier(game_root: str, data_root: str = "") -> Dict[str, Any
             "cv_clips": cv_clips,
             "cv_count": len(cv_clips),
             "cv_rows": cv_rows,
+            "cv_extra_clips": cv_extra_clips,
             "sfx_bundle": mc.AUTOCARD_SFX_DIDUO_BUNDLE if pid == "4" else "",
             "sfx_count": len(sfx_diduo) if pid == "4" else 0,
             "video_clip_name": vid_name,
@@ -1603,7 +1650,7 @@ def save_lh_preset(
     note: str = "",
     thumb_b64: str = "",
 ) -> Dict[str, Any]:
-    clean_name = str(name or "").strip() or "未命名顶配牌手"
+    clean_name = str(name or "").strip() or "未命名顶配小小精灵"
     if not isinstance(recipe, dict) or not recipe.get("model_id"):
         raise LittleHeroStudioError("预设配方缺少外观模型 model_id")
     pid = str(preset_id or "").strip() or f"lh_{uuid.uuid4().hex[:10]}"
@@ -1651,12 +1698,12 @@ def import_lh_presets_json(data_root: str, raw_json: str) -> Dict[str, Any]:
             continue
         save_lh_preset(
             data_root,
-            name=str(ent.get("name") or "导入的牌手方案"),
+            name=str(ent.get("name") or "导入的小小精灵方案"),
             recipe=recipe,
             note=str(ent.get("note") or ""),
             thumb_b64=str(ent.get("thumb") or ""),
         )
         imported += 1
     if imported == 0:
-        raise LittleHeroStudioError("未在分享码中找到有效的牌手 DIY 方案")
+        raise LittleHeroStudioError("未在分享码中找到有效的小小精灵 DIY 方案")
     return {"imported": imported, "presets": list_lh_presets(data_root)}

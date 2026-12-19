@@ -1714,7 +1714,7 @@ class ModesEngine:
                         patched_lh_skel = True
                         break
                 if not patched_lh_skel:
-                    raise ModesEngineError(f"牌手 Spine 包 {bname} 中未找到 .skel 文件")
+                    raise ModesEngineError(f"小小精灵 Spine 包 {bname} 中未找到 .skel 文件")
                 data = bytes(env_s.file.save(packer="lz4"))
 
             if bname == mc.AUTOCARD_UI_CARD_PREFAB_BUNDLE and ui_card_static_plan:
@@ -2058,7 +2058,7 @@ class ModesEngine:
                     ge.atomic_write_bytes(cfg_mp, new_cr)
                     ge.atomic_write_bytes(cfg_hp, ym.compute_md5(new_cr).encode("ascii"))
                     cfg_bl.pop(cfg_ver, None)
-                    log("[配置] 已无损还原 ConfigPackage (牌手、语音字幕与苏摩台词表)")
+                    log("[配置] 已无损还原 ConfigPackage (小小精灵、语音字幕与苏摩台词表)")
                     return
 
         # Compute target bytes for each tracked table
@@ -2550,14 +2550,14 @@ class ModesEngine:
             tid = _safe_id(target_id)
             sid = _safe_id(source_id)
             if tid == sid:
-                raise ModesEngineError("目标牌手与来源牌手不能相同")
+                raise ModesEngineError("目标小小精灵与来源小小精灵不能相同")
 
             cat = mc.get_autocard_catalog(norm)
             by_id = {x["id"]: x for x in cat["players"]}
             t_pl = by_id.get(tid)
             s_pl = by_id.get(sid)
             if not t_pl or not s_pl:
-                raise ModesEngineError(f"未找到小小牌手: #{tid} / #{sid}")
+                raise ModesEngineError(f"未找到小小精灵: #{tid} / #{sid}")
 
             st = self._load_state()
             # Mutually exclusive with full-spec DIY on the same player ID
@@ -2582,7 +2582,7 @@ class ModesEngine:
                 "kind": "ac_player_swap",
                 "target": tid,
                 "source": sid,
-                "label": f"群星牌牌手 {t_pl['name']} ← {s_pl['name']}",
+                "label": f"群星牌小小精灵 {t_pl['name']} ← {s_pl['name']}",
                 "options": {
                     "target_res": t_orig_res,
                     "source_res": s_orig_res,
@@ -2592,7 +2592,7 @@ class ModesEngine:
             }
             self._upsert_entry(st, entry)
             self._reconcile(norm, st, tag=f"ac_player_{tid}", log=log)
-            log(f"[群星牌牌手] 成功：{entry['label']}（已重定向预制体、全部特效/Spine依赖与UI立绘）")
+            log(f"[群星牌小小精灵] 成功：{entry['label']}（已重定向预制体、全部特效/Spine依赖与UI立绘）")
             return {"entry": entry, "entries": st["entries"]}
 
     # ------------------------------------------------------------------
@@ -2631,7 +2631,7 @@ class ModesEngine:
             pid = _safe_id(player_id)
             meta = next((x for x in lhs.LH_UI_SLOTS if x[0] == slot), None)
             if not meta:
-                raise ModesEngineError(f"非法的牌手 UI 槽位: {slot}")
+                raise ModesEngineError(f"非法的小小精灵 UI 槽位: {slot}")
             slot_key, slot_lbl, sz, fit_m = meta
             crel = self._save_custom_png(f"lh_ui_{slot_key}_{pid}", img_bytes)
             st = self._load_state()
@@ -2642,12 +2642,12 @@ class ModesEngine:
                 "target": pid,
                 "source": f"自定义{slot_lbl}",
                 "custom_file": crel,
-                "label": f"牌手UI {display_name or ('#' + pid)} · {slot_lbl}",
+                "label": f"小小精灵UI {display_name or ('#' + pid)} · {slot_lbl}",
                 "options": {"slot": slot_key, "size": list(sz), "fit_mode": fit_m},
             }
             self._upsert_entry(st, entry)
             self._reconcile(norm, st, tag=f"lh_ui_{pid}_{slot_key}", log=log)
-            log(f"[牌手UI] 成功替换 {entry['label']}")
+            log(f"[小小精灵UI] 成功替换 {entry['label']}")
             return {"entry": entry, "entries": st["entries"]}
 
     def inject_littlehero_spine_texture(
@@ -2676,12 +2676,12 @@ class ModesEngine:
                 "kind": "ac_player_spine_custom",
                 "target": rk,
                 "source": "自定义 Spine 贴图",
-                "label": f"牌手改绘 {display_name or rk} ({len(tex_rels)}张图集)",
+                "label": f"小小精灵改绘 {display_name or rk} ({len(tex_rels)}张图集)",
                 "options": {"tex_files": tex_rels, "premultiply_alpha": bool(premultiply_alpha)},
             }
             self._upsert_entry(st, entry)
             self._reconcile(norm, st, tag=f"lh_spine_{rk}", log=log)
-            log(f"[牌手改绘] 成功写入 {entry['label']}")
+            log(f"[小小精灵改绘] 成功写入 {entry['label']}")
             return {"entry": entry, "entries": st["entries"]}
 
     def inject_autocard_video(
@@ -2708,12 +2708,12 @@ class ModesEngine:
                 "target": cn,
                 "source": "自定义 MP4 视频",
                 "custom_file": crel,
-                "label": f"牌手大招视频 {display_name or lhs.LH_VIDEO_LABELS.get(cn, cn)}",
+                "label": f"小小精灵大招视频 {display_name or lhs.LH_VIDEO_LABELS.get(cn, cn)}",
                 "options": {},
             }
             self._upsert_entry(st, entry)
             self._reconcile(norm, st, tag=f"ac_vid_{cn}", log=log)
-            log(f"[牌手视频] 成功替换视频：{cn} ({len(mp4_bytes)//1024} KB)")
+            log(f"[小小精灵视频] 成功替换视频：{cn} ({len(mp4_bytes)//1024} KB)")
             return {"entry": entry, "entries": st["entries"]}
 
     def save_autocard_cv_subtitles(
@@ -2736,12 +2736,12 @@ class ModesEngine:
                 "target": "autoCardVideo",
                 "source": f"自定义字幕 ({len(rows)}条)",
                 "custom_file": crel,
-                "label": f"牌手配音字幕修改（共 {len(rows)} 条）",
+                "label": f"小小精灵配音字幕修改（共 {len(rows)} 条）",
                 "options": {"row_count": len(rows)},
             }
             self._upsert_entry(st, entry)
             self._reconcile(norm, st, tag="ac_cv_subs", log=log)
-            log(f"[牌手字幕] 已写入 autoCardVideo.bytes（{len(rows)} 条）")
+            log(f"[小小精灵字幕] 已写入 autoCardVideo.bytes（{len(rows)} 条）")
             return {"entry": entry, "entries": st["entries"]}
 
     def inject_autocard_cv_audio(
@@ -2770,12 +2770,12 @@ class ModesEngine:
                 "target": cn,
                 "source": "自定义 WAV 语音",
                 "custom_file": crel,
-                "label": f"牌手自定义语音 {display_name or cn}",
+                "label": f"小小精灵自定义语音 {display_name or cn}",
                 "options": {"bundle_name": bn, "clip_name": cn},
             }
             self._upsert_entry(st, entry)
             self._reconcile(norm, st, tag=f"ac_wav_{cn}", log=log)
-            log(f"[牌手配音] 成功注入语音：{bn}/{cn}")
+            log(f"[小小精灵配音] 成功注入语音：{bn}/{cn}")
             return {"entry": entry, "entries": st["entries"]}
 
     def apply_littlehero_diy(
@@ -2797,7 +2797,7 @@ class ModesEngine:
             orig_map = self._get_orig_player_res_map(norm, st)
             t_row = orig_map.get(tid)
             if not t_row:
-                raise ModesEngineError(f"未找到目标小小牌手: #{tid}")
+                raise ModesEngineError(f"未找到目标小小精灵: #{tid}")
             m_id = _safe_id(recipe.get("model_id") or tid)
             sh_id = _safe_id(recipe.get("shell_id") or m_id)
             m_row = orig_map.get(m_id)
@@ -2843,7 +2843,7 @@ class ModesEngine:
                 "target": tid,
                 "source": f"{m_row['name']} + {sh_row['name']}特效壳",
                 "custom_video_file": custom_video_rel,
-                "label": f"顶配牌手DIY {lbl_name}",
+                "label": f"顶配小小精灵DIY {lbl_name}",
                 "options": {
                     "target_id": tid,
                     "target_orig_res": t_res,
@@ -2863,7 +2863,7 @@ class ModesEngine:
             }
             self._upsert_entry(st, entry)
             self._reconcile(norm, st, tag=f"lh_diy_{tid}", log=log)
-            log(f"[顶配牌手DIY] 成功写入：{entry['label']}")
+            log(f"[顶配小小精灵DIY] 成功写入：{entry['label']}")
             return {"entry": entry, "entries": st["entries"]}
 
     def swap_autocard_card(
@@ -2951,14 +2951,14 @@ class ModesEngine:
             tid = _safe_id(target_role_id)
             sid = _safe_id(source_role_id)
             if tid == sid:
-                raise ModesEngineError("目标英雄与来源英雄不能相同")
+                raise ModesEngineError("目标赛尔与来源赛尔不能相同")
 
             cat = mc.get_autocard_catalog(norm)
             by_id = {x["id"]: x for x in cat["roles"]}
             t_r = by_id.get(tid)
             s_r = by_id.get(sid)
             if not t_r or not s_r:
-                raise ModesEngineError(f"未找到群星牌英雄: #{tid} / #{sid}")
+                raise ModesEngineError(f"未找到群星牌赛尔: #{tid} / #{sid}")
 
             st = self._load_state()
             entry = {
@@ -2967,12 +2967,12 @@ class ModesEngine:
                 "kind": "ac_role_swap",
                 "target": tid,
                 "source": sid,
-                "label": f"群星牌英雄 {t_r['name']} ← {s_r['name']}",
+                "label": f"群星牌赛尔 {t_r['name']} ← {s_r['name']}",
                 "options": {"sync_ui": bool(sync_ui)},
             }
             self._upsert_entry(st, entry)
             self._reconcile(norm, st, tag=f"ac_role_{tid}", log=log)
-            log(f"[群星牌英雄] 成功：{entry['label']}")
+            log(f"[群星牌赛尔] 成功：{entry['label']}")
             return {"entry": entry, "entries": st["entries"]}
 
     def inject_autocard_role_image(
@@ -2997,14 +2997,14 @@ class ModesEngine:
                 "domain": "autocard",
                 "kind": "ac_role_custom",
                 "target": tid,
-                "source": "自定义头像" if slot_clean == "head" else "自定义英雄立绘",
+                "source": "自定义头像" if slot_clean == "head" else "自定义赛尔立绘",
                 "custom_file": crel,
-                "label": f"群星牌英雄自制{'头像' if slot_clean == 'head' else '立绘'} {display_name or ('#' + tid)}",
+                "label": f"群星牌赛尔自制{'头像' if slot_clean == 'head' else '立绘'} {display_name or ('#' + tid)}",
                 "options": {"slot": slot_clean},
             }
             self._upsert_entry(st, entry)
             self._reconcile(norm, st, tag=f"ac_rcustom_{tid}_{slot_clean}", log=log)
-            log(f"[群星牌自制] 成功注入英雄{'头像' if slot_clean == 'head' else '立绘'}：{display_name or tid}")
+            log(f"[群星牌自制] 成功注入赛尔{'头像' if slot_clean == 'head' else '立绘'}：{display_name or tid}")
             return {"entry": entry, "entries": st["entries"]}
 
     # ------------------------------------------------------------------

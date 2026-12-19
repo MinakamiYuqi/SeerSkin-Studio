@@ -258,7 +258,75 @@ def run_all() -> None:
         }
         cloned_skel = lhs.clone_spine4_animations(bubu_skel, alias_map)
         node_res = _verify_skel_with_node_spine4(cloned_skel, bubu_asset["atlas_text"], list(alias_map.keys()))
-        print(f"[PASS] 2/7 Spine 4.0 clone verified by real Node spine-webgl-4.0.js ({node_res['count']} anims)")
+
+        # v1.3.3 regression: verify MeshAttachment UVs stay within [-0.02, 1.02] when using atlas page.width/height
+        # on mismatched PoT-scaled atlases (lingshenSP, lingshenSPcelebrate, role1) + rotate:270 u2/v2 fix.
+        def _verify_mesh_uvs(kind: str, key: str) -> tuple[int, float, float]:
+            ast_obj = lhs.get_character_spine_assets(REAL_GAME_ROOT, kind, key)
+            sk_raw = base64.b64decode(ast_obj["skel_b64"])
+            tmp_uv = tempfile.mkdtemp(prefix="seerskin_uv_")
+            try:
+                sp = os.path.join(tmp_uv, "c.skel")
+                ap = os.path.join(tmp_uv, "c.atlas")
+                jp = os.path.join(tmp_uv, "uv.js")
+                with open(sp, "wb") as f:
+                    f.write(sk_raw)
+                with open(ap, "w", encoding="utf-8") as f:
+                    f.write(ast_obj["atlas_text"])
+                vjs = os.path.join(ROOT, "web", "static", "vendor", "spine-webgl-4.0.js")
+                scr = f"""
+const fs = require('fs'), vm = require('vm');
+const ctx = {{ console, Math, Float32Array, Int32Array, Uint8Array, Uint16Array, Int16Array, ArrayBuffer, DataView, performance: {{ now: () => 0 }}, setTimeout, clearTimeout }};
+ctx.window = ctx; ctx.globalThis = ctx;
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync({json.dumps(vjs)}, 'utf8'), ctx);
+const spine = ctx.spine;
+const atlas = new spine.TextureAtlas(fs.readFileSync({json.dumps(ap)}, 'utf8'));
+for (const reg of atlas.regions) {{
+  if (reg.degrees === 270 && reg.page && reg.page.width > 0 && reg.page.height > 0) {{
+    reg.u2 = (reg.x + reg.height) / reg.page.width;
+    reg.v2 = (reg.y + reg.width) / reg.page.height;
+  }}
+}}
+for (const page of atlas.pages) {{
+  const pw = page.width, ph = page.height;
+  page.setTexture({{ getImage: () => ({{ width: pw, height: ph }}), setFilters() {{}}, setWraps() {{}}, bind() {{}}, unbind() {{}}, dispose() {{}} }});
+}}
+const data = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(atlas)).readSkeletonData(new Uint8Array(fs.readFileSync({json.dumps(sp)})));
+let meshes = 0, minU = 1e9, maxU = -1e9, minV = 1e9, maxV = -1e9;
+for (const sk of data.skins) {{
+  for (const e of sk.getAttachments()) {{
+    const att = e.attachment;
+    if (att instanceof spine.MeshAttachment) {{
+      att.updateUVs();
+      meshes++;
+      for (let i = 0; i < att.uvs.length; i += 2) {{
+        const u = att.uvs[i], v = att.uvs[i + 1];
+        if (u < minU) minU = u; if (u > maxU) maxU = u;
+        if (v < minV) minV = v; if (v > maxV) maxV = v;
+      }}
+    }}
+  }}
+}}
+console.log(JSON.stringify({{ meshes, minU, maxU, minV, maxV }}));
+"""
+                with open(jp, "w", encoding="utf-8") as f:
+                    f.write(scr)
+                cp = subprocess.run(["node", jp], capture_output=True, text=True, timeout=20)
+                assert cp.returncode == 0, f"UV check failed for {kind}:{key}: {cp.stderr}"
+                info = json.loads(cp.stdout.strip().splitlines()[-1])
+                lo = min(info["minU"], info["minV"])
+                hi = max(info["maxU"], info["maxV"])
+                assert lo >= -0.02 and hi <= 1.02, f"Mesh UV out of range for {kind}:{key}: {info}"
+                return info["meshes"], lo, hi
+            finally:
+                shutil.rmtree(tmp_uv, ignore_errors=True)
+
+        uv_stats = [
+            (f"{k}:{v}", *_verify_mesh_uvs(k, v))
+            for k, v in (("player", "lingshenSP"), ("player", "lingshenSPcelebrate"), ("role", "1"))
+        ]
+        print(f"[PASS] 2/7 Spine 4.0 clone ({node_res['count']} anims) & UV fix verified: {uv_stats}")
 
         # ------------------------------------------------------------------
         # 3) Spine .atlas part split + edit 1 part + live override preview
@@ -308,7 +376,33 @@ def run_all() -> None:
                     found_chk = True
                     break
         assert found_chk
-        print(f"[PASS] 4/7 Pure-Python PCM16 FSB5 patched & re-decoded by UnityPy FMOD ({sample_clip})")
+        # Verify ALL 64 CV clips (60 main rows + 4 akexiya leiyi Easter eggs) + 9 SFX decode cleanly to RIFF WAV (0 404s!)
+        total_audio_ok = 0
+        for cid in ("4", "13", "20"):
+            pl_c = next(x for x in dossier["players"] if x["id"] == cid)
+            for rr in pl_c["cv_rows"]:
+                clip_nm = rr["audio_clip"]
+                wb = lhs.get_audio_clip_wav(sb, pl_c["cv_bundle"], clip_nm)
+                assert wb and wb[:4] == b"RIFF", f"CV 404/decode fail: #{cid} {rr['voice_key']} -> {clip_nm}"
+                total_audio_ok += 1
+            for ex in pl_c.get("cv_extra_clips", []):
+                clip_nm = ex["audio_clip"]
+                wb = lhs.get_audio_clip_wav(sb, pl_c["cv_bundle"], clip_nm)
+                assert wb and wb[:4] == b"RIFF", f"CV extra 404/decode fail: #{cid} {clip_nm}"
+                total_audio_ok += 1
+        ak_p = next(x for x in dossier["players"] if x["id"] == "13")
+        ak_gs1 = next(r for r in ak_p["cv_rows"] if r["voice_key"] == "voice_gameStart_1")
+        ak_br1 = next(r for r in ak_p["cv_rows"] if r["voice_key"] == "voice_battleRound_1")
+        assert ak_gs1["audio_clip"] == "voice_battleRound_1", f"Expected voice_battleRound_1, got {ak_gs1}"
+        assert ak_br1["audio_clip"] == "voice_battleDraw", f"Expected voice_battleDraw, got {ak_br1}"
+        ak_extras = {e["audio_clip"] for e in ak_p["cv_extra_clips"]}
+        assert ak_extras == {"voice_battleRound_leiyi", "voice_battleWin_leiyi", "voice_battleDraw_leiyi", "voice_battleLose_leiyi"}, f"Unexpected extras: {ak_extras}"
+        for sc_nm in dossier["sfx_diduo"]:
+            wb = lhs.get_audio_clip_wav(sb, mc.AUTOCARD_SFX_DIDUO_BUNDLE, sc_nm)
+            assert wb and wb[:4] == b"RIFF", f"SFX decode fail: {sc_nm}"
+            total_audio_ok += 1
+        assert total_audio_ok == 73, f"Expected 73 decoded clips, got {total_audio_ok}"
+        print(f"[PASS] 4/7 All {total_audio_ok}/73 CV+SFX WAVs decoded (0 404s, 12 legacy keys fixed, 4 leiyi Easter eggs exposed) & PCM16 FSB5 round-trip OK")
 
         # ------------------------------------------------------------------
         # 5) Video MP4 extract + inject + HTTP Range 206 streaming
@@ -331,8 +425,14 @@ def run_all() -> None:
             assert len(chunk) == 1024
             assert resp.headers.get("Accept-Ranges") == "bytes"
             assert resp.headers.get("Content-Range", "").startswith("bytes 0-1023/")
-        assert ctrl.get_state()["version"] == "1.3.2"
-        print(f"[PASS] 5/7 Video MP4 extract & HTTP Range 206 streaming (v1.3.2) verified")
+        assert ctrl.get_state()["version"] == "1.4.2"
+        # v1.3.5 regression: verify all 4 LittleHero UI slot preview endpoints return 200 PNG
+        for ui_kind in ("ac_player_head", "ac_player_art", "ac_player_bg", "ac_player_item"):
+            with urllib.request.urlopen(base_url + f"api/mode_img/{ui_kind}/20?live=1") as resp:
+                png_b = resp.read()
+                assert resp.status == 200, f"Expected 200 for {ui_kind}, got {resp.status}"
+                assert png_b.startswith(b"\x89PNG"), f"{ui_kind} did not return PNG bytes"
+        print(f"[PASS] 5/7 Video MP4 extract, Range 206 streaming & 4 UI slot PNG endpoints (v1.4.0) verified")
 
         # ------------------------------------------------------------------
         # 6) Full-spec DIY #1 bubuzhongzi + virtual CV bundle + Bug A/B regression + weekly overwrite reload

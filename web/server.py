@@ -76,16 +76,19 @@ class StudioController:
         valid = ge.is_valid_game_root(self.game_root)
         running = ge.detect_running_game_process()
         active_swaps = self.engine.load_active_swaps()
-        # Group active swaps by target_pid for clean display
+        # Group active swaps by target_pid (keeping pet_video entries separate) for clean display
         grouped: Dict[str, Dict[str, Any]] = {}
         for r in active_swaps:
             pid = str(r.get("target_pid"))
+            is_vid = r.get("kind") == "pet_video"
+            gkey = f"{pid}::video" if is_vid else pid
             g = grouped.setdefault(
-                pid,
+                gkey,
                 {
                     "target_pid": pid,
                     "skin_pid": r.get("skin_pid"),
                     "kind": r.get("kind", "swap"),
+                    "is_video": is_vid,
                     "packages": [],
                     "time": r.get("time", ""),
                 },
@@ -119,7 +122,8 @@ class StudioController:
         builtin_by_pid = {str(x.get("pid")): x for x in bskins.list_builtin_skins(None)}
         active_list = []
         inactive_count = 0
-        for pid, info in sorted(grouped.items(), key=lambda kv: kv[1]["time"], reverse=True):
+        for gkey, info in sorted(grouped.items(), key=lambda kv: kv[1]["time"], reverse=True):
+            pid = str(info["target_pid"])
             info["target_name"] = name_map.get(pid, f"#{pid}")
             sk = str(info.get("skin_pid", ""))
             # Upgrade legacy Nailong custom_recolor display gracefully
@@ -128,7 +132,7 @@ class StudioController:
                 info["skin_name"] = builtin_by_pid[pid].get("title", sk)
             else:
                 info["skin_name"] = name_map.get(sk, sk) if sk.isdigit() else sk
-            lv = pet_live_map.get(pid, {"live": True, "reason": "已生效"})
+            lv = pet_live_map.get(gkey, {"live": True, "reason": "已生效"})
             info["live"] = bool(lv.get("live", True))
             info["live_reason"] = str(lv.get("reason") or ("已生效" if info["live"] else "未生效"))
             if not info["live"]:
@@ -148,7 +152,7 @@ class StudioController:
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.3.2",
+            "version": "1.4.2",
             "game_root": self.game_root,
             "game_root_valid": valid,
             "game_running": running or "",
@@ -398,6 +402,16 @@ class StudioController:
                 ("1400871", real_id),
                 ("2900871", transform_id),
             ]
+        elif preset == "4950_to_1400871":
+            target_pid = "4950"
+            real_id = "1400871"
+            transform_id = "2900871"
+            extra_ids = []
+            poly_updates = {1: "2900871"}
+            head_pairs = [
+                ("4950", "1400871"),
+                ("290004950", "2900871"),
+            ]
         else:
             if payload.get("sync_head", True):
                 head_pairs = [(target_pid, real_id)]
@@ -424,7 +438,74 @@ class StudioController:
 
     def api_pet_anim_data(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         pid = payload.get("pid")
-        return anim_p.extract_pet_animation_data(self.game_root, pid)
+        return anim_p.extract_pet_animation_data(
+            self.game_root, pid, data_root=self.engine.data_root
+        )
+
+    def api_pet_videos(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not ge.is_valid_game_root(self.game_root):
+            return {"items": []}
+        return {"items": self.engine.list_all_pet_videos(self.game_root)}
+
+    def api_pet_video_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pid", "")).strip()
+        return self.engine.export_pet_video_mp4(self.game_root, pid, log=self.log)
+
+    def api_pet_video_replace(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pid", "")).strip()
+        mp4_path = str(payload.get("mp4_path", "")).strip()
+        if not mp4_path:
+            chosen = self._tk_dialog(
+                "file",
+                filetypes=[("MP4 视频文件", "*.mp4"), ("所有文件", "*.*")],
+                title=f"选择替换精灵 #{pid} 技能演出视频 (.mp4)",
+            )
+            if not chosen:
+                return {"cancelled": True}
+            mp4_path = chosen
+        return self._run_exclusive(
+            lambda: {
+                "cancelled": False,
+                "result": self.engine.replace_pet_video_mp4(
+                    self.game_root, pid, mp4_path, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pet_video_restore(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pid", "")).strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": self.engine.restore_pet_video(self.game_root, pid, log=self.log),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pet_video_speed(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pid", "")).strip()
+        speed = float(payload.get("speed", 1.0) or 1.0)
+        sync_timeline = bool(payload.get("sync_timeline", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": self.engine.set_pet_video_speed(
+                    self.game_root, pid, speed, sync_timeline=sync_timeline, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pet_video_speed_all(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        speed = float(payload.get("speed", 1.0) or 1.0)
+        sync_timeline = bool(payload.get("sync_timeline", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": self.engine.set_all_pet_videos_speed(
+                    self.game_root, speed, sync_timeline=sync_timeline, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
 
     def api_export_textures(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         pid = payload.get("pid")
@@ -1175,7 +1256,7 @@ class StudioController:
         )
 
     # ------------------------------------------------------------------
-    # LittleHero Full-Spec Studio (牌手全能工坊) APIs
+    # LittleHero Full-Spec Studio (小小精灵工坊) APIs
     # ------------------------------------------------------------------
     def api_lh_dossier(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         if not ge.is_valid_game_root(self.game_root):
@@ -1214,7 +1295,7 @@ class StudioController:
         src_path = str(payload.get("image_path", "")).strip()
         meta = lhs.load_littlehero_parts_status(self.engine.data_root, res_key)
         if not meta:
-            raise lhs.LittleHeroStudioError(f"尚未拆解牌手 {res_key} 的部件，请先点击「一键拆解部件」")
+            raise lhs.LittleHeroStudioError(f"尚未拆解小小精灵 {res_key} 的部件，请先点击「一键拆解部件」")
         if not src_path:
             chosen = self._tk_dialog(
                 "file",
@@ -1226,7 +1307,7 @@ class StudioController:
                 return {"cancelled": True}
             src_path = chosen
         updated = lhs.replace_littlehero_part(self.engine.data_root, res_key, filename, src_path)
-        self.log(f"[牌手部件] {res_key}/{filename} <- {os.path.basename(src_path)}")
+        self.log(f"[小小精灵部件] {res_key}/{filename} <- {os.path.basename(src_path)}")
         return {"cancelled": False, "meta": updated}
 
     def api_lh_apply_parts(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1269,7 +1350,7 @@ class StudioController:
             asset = lhs.get_character_spine_assets(self.game_root, "player", res_key, data_root=self.engine.data_root)
             pages = asset.get("pages") or []
             if not pages:
-                raise lhs.LittleHeroStudioError(f"未找到牌手 {res_key} 的图集页信息")
+                raise lhs.LittleHeroStudioError(f"未找到小小精灵 {res_key} 的图集页信息")
             tex_name = os.path.splitext(pages[0])[0]
         with open(image_path, "rb") as f:
             raw_bytes = f.read()
@@ -1403,19 +1484,19 @@ class StudioController:
             note=note,
             thumb_b64=thumb_b64,
         )
-        self.log(f"[牌手DIY] 已保存预设：{res['preset']['name']}")
+        self.log(f"[小小精灵DIY] 已保存预设：{res['preset']['name']}")
         return {"preset": res["preset"], "items": res["presets"]}
 
     def api_lh_diy_preset_delete(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         preset_id = str(payload.get("id", "")).strip()
         res = lhs.delete_lh_preset(self.engine.data_root, preset_id)
-        self.log(f"[牌手DIY] 已删除预设：{preset_id}")
+        self.log(f"[小小精灵DIY] 已删除预设：{preset_id}")
         return {"deleted": preset_id, "items": res["presets"]}
 
     def api_lh_diy_preset_import(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         raw_text = str(payload.get("json_text", "")).strip()
         res = lhs.import_lh_presets_json(self.engine.data_root, raw_text)
-        self.log(f"[牌手DIY] 已导入 {res['imported']} 个预设方案")
+        self.log(f"[小小精灵DIY] 已导入 {res['imported']} 个预设方案")
         return {"imported": res["imported"], "items": res["presets"]}
 
     def api_lh_diy_apply(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1463,7 +1544,7 @@ class StudioController:
             out_subdir="lh_gifs",
         )
         self.log(
-            f"[牌手GIF] 已导出 {res['filename']} ({res['width']}×{res['height']}, {res['frames']} 帧, {res['size_bytes']//1024} KB)"
+            f"[小小精灵GIF] 已导出 {res['filename']} ({res['width']}×{res['height']}, {res['frames']} 帧, {res['size_bytes']//1024} KB)"
         )
         return res
 
@@ -1484,7 +1565,7 @@ class StudioController:
             bubble_style=bubble_style,
             out_subdir="lh_gifs",
         )
-        self.log(f"[牌手PNG] 已导出 {res['filename']} ({res['width']}×{res['height']})")
+        self.log(f"[小小精灵PNG] 已导出 {res['filename']} ({res['width']}×{res['height']})")
         return res
 
     def dispatch(self, method: str, payload: Dict[str, Any]) -> Any:
@@ -1809,6 +1890,93 @@ def start_local_server(
                 self.send_header("Cache-Control", "public, max-age=3600")
                 self.end_headers()
                 self.wfile.write(data)
+                return
+
+            if path.startswith("/api/pet_spine_tex/"):
+                rest = unquote(path[len("/api/pet_spine_tex/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2 or not segs[0].isdigit():
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid pet_spine_tex path")
+                    return
+                qs = parse_qs(urlparse(self.path).query)
+                mode = (qs.get("mode") or ["live"])[0]
+                try:
+                    png = anim_p.render_pet_spine_tex_png(
+                        ctrl.game_root, ctrl.engine.data_root, segs[0], segs[1], mode=mode
+                    )
+                except Exception:
+                    png = None
+                if not png:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(png)
+                return
+
+            if path.startswith("/api/pet_video/"):
+                pid_s = unquote(path[len("/api/pet_video/") :]).strip("/")
+                if not pid_s.isdigit():
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid pet_video pid")
+                    return
+                try:
+                    mp4 = ctrl.engine.get_pet_video_mp4(ctrl.game_root, pid_s)
+                except Exception:
+                    mp4 = None
+                if not mp4:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                total = len(mp4)
+                rng = self.headers.get("Range", "").strip()
+                if rng.startswith("bytes="):
+                    try:
+                        spec = rng[len("bytes=") :].split(",", 1)[0].strip()
+                        s_str, e_str = spec.split("-", 1)
+                        if s_str == "" and e_str != "":
+                            suffix = int(e_str)
+                            start = max(0, total - suffix)
+                            end = total - 1
+                        else:
+                            start = int(s_str) if s_str else 0
+                            end = int(e_str) if e_str else (total - 1)
+                        end = min(end, total - 1)
+                        if start < 0 or start > end or start >= total:
+                            self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                            self.send_header("Content-Range", f"bytes */{total}")
+                            self.end_headers()
+                            return
+                        chunk = mp4[start : end + 1]
+                        self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                        self.send_header("Content-Type", "video/mp4")
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                        self.send_header("Content-Length", str(len(chunk)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        try:
+                            self.wfile.write(chunk)
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                            pass
+                        return
+                    except Exception:
+                        pass
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(total))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(mp4)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
                 return
 
             if path.startswith("/api/pet_atlas/"):
