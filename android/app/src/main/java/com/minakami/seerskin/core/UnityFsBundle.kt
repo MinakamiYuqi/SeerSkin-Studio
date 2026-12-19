@@ -13,6 +13,16 @@ import java.nio.ByteOrder
  */
 object UnityFsBundle {
 
+    /**
+     * Pluggable LZ4 codecs (production defaults to native C++ JNI; JVM unit tests can swap in pure Kotlin).
+     */
+    var lz4DecompressFn: (ByteArray, Int) -> ByteArray = { src, uncompSize ->
+        NativeCodec.lz4Decompress(src, uncompSize)
+    }
+    var lz4CompressFn: (ByteArray) -> ByteArray = { src ->
+        NativeCodec.lz4Compress(src)
+    }
+
     private const val BLOCK_SIZE = 128 * 1024 // 128 KiB standard Unity LZ4 chunk size
     private const val CLASS_TEXTURE2D = 28
     private const val CLASS_TEXT_ASSET = 49
@@ -102,7 +112,7 @@ object UnityFsBundle {
         val blocksAtEnd = (flags and 0x80) != 0
         val padAfterHeader = (flags and 0x200) != 0
 
-        if (formatVer >= 7 && !blocksAtEnd) {
+        if (formatVer >= 7) {
             pos = (pos + 15) and 15.inv()
         }
 
@@ -191,7 +201,7 @@ object UnityFsBundle {
         while (off < combined.size) {
             val len = minOf(BLOCK_SIZE, combined.size - off)
             val slice = combined.copyOfRange(off, off + len)
-            val comp = NativeCodec.lz4Compress(slice)
+            val comp = lz4CompressFn(slice)
             if (comp.size < slice.size) {
                 compBlocks.add(comp)
                 blockMeta.add(Triple(len, comp.size, 0x0003)) // LZ4HC/LZ4 seekable block (NO 0x40 streamed bit!)
@@ -221,7 +231,7 @@ object UnityFsBundle {
             biOut.write(0)
         }
         val uncompBi = biOut.toByteArray()
-        val compBi = NativeCodec.lz4Compress(uncompBi)
+        val compBi = lz4CompressFn(uncompBi)
 
         // Assemble header + padding + blocksInfo + padding + data blocks
         // Header flags = 0x243: LZ4(3) | hasDirectory(0x40) | padAfterBlocksInfo(0x200)
@@ -255,7 +265,7 @@ object UnityFsBundle {
     private fun decompressChunk(src: ByteArray, uncompSize: Int, compType: Int): ByteArray =
         when (compType) {
             0 -> src
-            2, 3 -> NativeCodec.lz4Decompress(src, uncompSize)
+            2, 3 -> lz4DecompressFn(src, uncompSize)
             else -> throw UnsupportedOperationException("不支持的 UnityFS 压缩类型: $compType")
         }
 
@@ -554,6 +564,72 @@ object UnityFsBundle {
         // Rename internal CAB-<32-hex> archive name so original pet & source skin NEVER collide
         // in Unity's global ArchiveFile table when both are loaded in the same game session!
         renameCabArchive(bundle, salt = "${newBundleName ?: origName}:$newAssetPathLower")
+    }
+
+    /**
+     * Add AssetBundle.m_Container aliases from `assets/skilltimeline/effects/{srcPid}/...`
+     * to `assets/skilltimeline/effects/{targetPid}/...` (idempotent; preserves all original entries & trailer).
+     * Returns the number of newly added alias entries.
+     */
+    fun addSkillTimelineEffectAliases(
+        bundle: Bundle,
+        srcPid: String,
+        targetPid: String,
+    ): Int {
+        val srcPrefix = "assets/skilltimeline/effects/$srcPid/"
+        val dstPrefix = "assets/skilltimeline/effects/$targetPid/"
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val abObj = sf.objects.firstOrNull { it.classId == CLASS_ASSET_BUNDLE } ?: return 0
+        val ob = sf.objectBytes(abObj)
+        val le = ByteBuffer.wrap(ob).order(ByteOrder.LITTLE_ENDIAN)
+
+        // 1. m_Name
+        val (origName, p1) = readAlignedString(ob, 0)
+        // 2. m_PreloadTable
+        val preloadCnt = le.getInt(p1)
+        val preloadEnd = p1 + 4 + preloadCnt * 12
+        // 3. m_Container
+        val contCnt = le.getInt(preloadEnd)
+        var pos = preloadEnd + 4
+
+        val entries = ArrayList<Pair<String, ByteArray>>(contCnt + 8)
+        val existingKeys = HashSet<String>(contCnt + 8)
+        for (i in 0 until contCnt) {
+            val (key, afterKey) = readAlignedString(ob, pos)
+            val infoBytes = ob.copyOfRange(afterKey, afterKey + 20)
+            entries.add(key to infoBytes)
+            existingKeys.add(key.lowercase())
+            pos = afterKey + 20
+        }
+
+        val added = ArrayList<Pair<String, ByteArray>>()
+        for ((key, infoBytes) in entries) {
+            val kl = key.lowercase()
+            if (kl.startsWith(srcPrefix)) {
+                val aliasKey = dstPrefix + kl.substring(srcPrefix.length)
+                if (existingKeys.add(aliasKey)) {
+                    added.add(aliasKey to infoBytes.copyOf())
+                }
+            }
+        }
+        if (added.isEmpty()) return 0
+
+        entries.addAll(added)
+        val out = ByteArrayOutputStream(ob.size + added.size * 80)
+        writeAlignedString(out, origName)
+        out.write(ob, p1, preloadEnd - p1)
+        writeIntLE(out, entries.size)
+        for ((k, info) in entries) {
+            writeAlignedString(out, k)
+            out.write(info)
+        }
+        if (pos < ob.size) {
+            out.write(ob, pos, ob.size - pos)
+        }
+
+        mainNode.data = rebuildSerializedFile(sf, mapOf(abObj.pathId to out.toByteArray()))
+        return added.size
     }
 
     /**

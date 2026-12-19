@@ -16,7 +16,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import com.minakami.seerskin.MainActivity
 import com.minakami.seerskin.R
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -31,8 +34,14 @@ class WirelessPairingService : Service() {
 
     private var nsdManager: NsdManager? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var connectDiscoveryListener: NsdManager.DiscoveryListener? = null
     private val discoveredPort = AtomicInteger(0)
+    private val discoveredConnectPort = AtomicInteger(0)
+    private val lastTriedConnectPort = AtomicInteger(0)
+    private val autoConnectBusy = AtomicBoolean(false)
+    private val serviceFinished = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadExecutor()
+    private val resolveExecutor = Executors.newSingleThreadExecutor()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -56,10 +65,30 @@ class WirelessPairingService : Service() {
             }
             else -> {
                 discoveredPort.set(0)
-                val notif = buildSearchingNotification(
-                    title = "无线调试配对中：等待配对码窗口...",
-                    body = "请开启「无线调试」并点「使用配对码配对设备」，发现端口后下拉通知栏直接输入 6 位码（无需分屏）",
-                )
+                discoveredConnectPort.set(0)
+                lastTriedConnectPort.set(0)
+                autoConnectBusy.set(false)
+                serviceFinished.set(false)
+                val adb = LocalAdbManager.getInstance(applicationContext)
+                if (adb.isConnected) {
+                    val msg = "无线调试已处于连接状态，点此返回 SeerSkin Studio 即可使用。"
+                    val notif = buildResultNotification(true, "🎉 无线调试已连接！", msg)
+                    startAsForeground(notif)
+                    finishWithSuccess(msg, "🎉 无线调试已连接！")
+                    return START_NOT_STICKY
+                }
+                val hasPaired = adb.hasPairedRecord()
+                val notif = if (hasPaired) {
+                    buildSearchingNotification(
+                        title = "无线调试助手：检测到已配对记录，自动搜索端口...",
+                        body = "直接打开「无线调试」开关即可自动获取端口并连接（无需输码）；如需重新配对也可点「使用配对码配对设备」。",
+                    )
+                } else {
+                    buildSearchingNotification(
+                        title = "无线调试配对中：等待配对码窗口...",
+                        body = "请开启「无线调试」并点「使用配对码配对设备」，发现端口后下拉通知栏直接输入 6 位码（无需分屏）",
+                    )
+                }
                 startAsForeground(notif)
                 startDiscovery()
                 return START_STICKY
@@ -70,6 +99,7 @@ class WirelessPairingService : Service() {
     override fun onDestroy() {
         stopDiscovery()
         executor.shutdownNow()
+        resolveExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -189,48 +219,155 @@ class WirelessPairingService : Service() {
         return builder.build()
     }
 
+    private fun isLocalDeviceAddress(addr: InetAddress?): Boolean {
+        if (addr == null) return true
+        if (addr.isLoopbackAddress) return true
+        return try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return false
+            while (ifaces.hasMoreElements()) {
+                val addrs = ifaces.nextElement().inetAddresses
+                while (addrs.hasMoreElements()) {
+                    if (addrs.nextElement() == addr) return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun finishWithSuccess(msg: String, title: String) {
+        serviceFinished.set(true)
+        stopDiscovery()
+        val doneNotif = buildResultNotification(
+            success = true,
+            title = title,
+            body = msg,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_DETACH)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(false)
+        }
+        updateNotification(doneNotif)
+        onPairingEvent?.invoke(true, msg)
+        stopSelf()
+    }
+
+    private fun tryAutoConnectDiscoveredPort(port: Int) {
+        if (serviceFinished.get()) return
+        discoveredConnectPort.set(port)
+        if (lastTriedConnectPort.getAndSet(port) == port) return
+        if (!autoConnectBusy.compareAndSet(false, true)) return
+
+        val adb = LocalAdbManager.getInstance(applicationContext)
+        val hasPaired = adb.hasPairedRecord()
+        executor.execute {
+            try {
+                if (serviceFinished.get()) return@execute
+                if (hasPaired) {
+                    updateNotification(
+                        buildSearchingNotification(
+                            title = "正在自动连接无线调试（端口 $port）...",
+                            body = "检测到已配对记录，正在使用自动捕获的端口建立连接，请稍候...",
+                        )
+                    )
+                }
+                val connected = adb.connectDirect(port)
+                if (connected && !serviceFinished.get()) {
+                    val msg = "检测到已配对记录，已自动获取端口 $port 并连接成功！点此返回 SeerSkin Studio 即可使用。"
+                    finishWithSuccess(msg, "🎉 无线调试已自动连接（端口 $port）！")
+                } else if (hasPaired && !serviceFinished.get()) {
+                    updateNotification(
+                        buildSearchingNotification(
+                            title = "检测到端口 $port 但连接未通过",
+                            body = "可能之前取消了配对。请点击「使用配对码配对设备」，再下拉通知栏输入 6 位配对码重新配对。",
+                        )
+                    )
+                }
+            } catch (_: Throwable) {
+            } finally {
+                autoConnectBusy.set(false)
+            }
+        }
+    }
+
     private fun startDiscovery() {
         stopDiscovery()
         try {
             val mgr = getSystemService(Context.NSD_SERVICE) as NsdManager
             nsdManager = mgr
-            val listener = object : NsdManager.DiscoveryListener {
+
+            val connectListener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) {}
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                    try {
-                        @Suppress("DEPRECATION")
-                        mgr.resolveService(
-                            serviceInfo,
-                            object : NsdManager.ResolveListener {
-                                override fun onResolveFailed(si: NsdServiceInfo, errorCode: Int) {}
-                                override fun onServiceResolved(si: NsdServiceInfo) {
-                                    val port = si.port
-                                    if (port in 1..65535) {
-                                        discoveredPort.set(port)
-                                        updateNotification(
-                                            buildSearchingNotification(
-                                                title = "✅ 已发现配对端口 $port — 直接输 6 位码",
-                                                body = "无需分屏！点下方「输入配对码」直接填写屏幕上的 6 位配对码发送即可。",
-                                                replyLabel = "输入 6 位配对码（端口 $port 已自动锁定）",
-                                            )
-                                        )
+                    resolveExecutor.execute {
+                        try {
+                            @Suppress("DEPRECATION")
+                            mgr.resolveService(
+                                serviceInfo,
+                                object : NsdManager.ResolveListener {
+                                    override fun onResolveFailed(si: NsdServiceInfo, errorCode: Int) {}
+                                    override fun onServiceResolved(si: NsdServiceInfo) {
+                                        val port = si.port
+                                        @Suppress("DEPRECATION")
+                                        val host = si.host
+                                        if (port in 1..65535 && isLocalDeviceAddress(host)) {
+                                            tryAutoConnectDiscoveredPort(port)
+                                        }
                                     }
-                                }
-                            },
-                        )
-                    } catch (_: Throwable) {
+                                },
+                            )
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
 
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
                 override fun onDiscoveryStopped(serviceType: String) {}
-                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    stopDiscovery()
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            }
+            connectDiscoveryListener = connectListener
+            mgr.discoverServices(CONNECT_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, connectListener)
+
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) {}
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    resolveExecutor.execute {
+                        try {
+                            @Suppress("DEPRECATION")
+                            mgr.resolveService(
+                                serviceInfo,
+                                object : NsdManager.ResolveListener {
+                                    override fun onResolveFailed(si: NsdServiceInfo, errorCode: Int) {}
+                                    override fun onServiceResolved(si: NsdServiceInfo) {
+                                        val port = si.port
+                                        @Suppress("DEPRECATION")
+                                        val host = si.host
+                                        if (port in 1..65535 && isLocalDeviceAddress(host) && !serviceFinished.get()) {
+                                            discoveredPort.set(port)
+                                            updateNotification(
+                                                buildSearchingNotification(
+                                                    title = "✅ 已发现配对端口 $port — 直接输 6 位码",
+                                                    body = "无需分屏！点下方「输入配对码」直接填写屏幕上的 6 位配对码发送即可。",
+                                                    replyLabel = "输入 6 位配对码（端口 $port 已自动锁定）",
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        } catch (_: Throwable) {
+                        }
+                    }
                 }
 
-                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    stopDiscovery()
-                }
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+                override fun onDiscoveryStopped(serviceType: String) {}
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
             }
             discoveryListener = listener
             mgr.discoverServices(PAIRING_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
@@ -241,11 +378,15 @@ class WirelessPairingService : Service() {
     private fun stopDiscovery() {
         val mgr = nsdManager
         val listener = discoveryListener
+        val connListener = connectDiscoveryListener
         discoveryListener = null
-        if (mgr != null && listener != null) {
-            try {
-                mgr.stopServiceDiscovery(listener)
-            } catch (_: Throwable) {
+        connectDiscoveryListener = null
+        if (mgr != null) {
+            if (listener != null) {
+                try { mgr.stopServiceDiscovery(listener) } catch (_: Throwable) {}
+            }
+            if (connListener != null) {
+                try { mgr.stopServiceDiscovery(connListener) } catch (_: Throwable) {}
             }
         }
     }
@@ -316,28 +457,19 @@ class WirelessPairingService : Service() {
                     return@execute
                 }
 
-                // Auto-connect wireless ADB after successful pairing
-                val connected = adb.autoConnectLocal(applicationContext, timeoutSec = 6)
-                stopDiscovery()
+                // Auto-connect wireless ADB after successful pairing (prefer already-discovered connect port)
+                val cPort = discoveredConnectPort.get()
+                val connected = (cPort in 1..65535 && adb.connectDirect(cPort)) ||
+                    adb.autoConnectLocal(applicationContext, timeoutSec = 6)
                 val msg = if (connected) {
                     "无线调试配对并连接成功！点此返回 SeerSkin Studio 即可开始换肤。"
                 } else {
                     "无线调试已配对成功！请返回 SeerSkin Studio 点「直接/自动连接」（或填无线调试主界面的端口号）。"
                 }
-                val doneNotif = buildResultNotification(
-                    success = true,
+                finishWithSuccess(
+                    msg = msg,
                     title = if (connected) "🎉 无线调试配对并连接成功！" else "✅ 无线调试配对成功！",
-                    body = msg,
                 )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(STOP_FOREGROUND_DETACH)
-                } else {
-                    @Suppress("DEPRECATION")
-                    stopForeground(false)
-                }
-                updateNotification(doneNotif)
-                onPairingEvent?.invoke(true, msg)
-                stopSelf()
             } catch (e: Throwable) {
                 val err = e.message ?: e.javaClass.simpleName
                 updateNotification(
@@ -359,6 +491,7 @@ class WirelessPairingService : Service() {
         const val ACTION_STOP = "com.minakami.seerskin.action.STOP_PAIRING"
         const val KEY_PAIRING_INPUT = "key_pairing_input"
         private const val PAIRING_SERVICE_TYPE = "_adb-tls-pairing._tcp."
+        private const val CONNECT_SERVICE_TYPE = "_adb-tls-connect._tcp."
 
         @Volatile
         var onPairingEvent: ((success: Boolean, message: String) -> Unit)? = null

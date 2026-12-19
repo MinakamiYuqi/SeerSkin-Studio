@@ -20,6 +20,14 @@ object YooManifest {
         "StartupPackage",
     )
 
+    data class AssetRecord(
+        val address: String,
+        val assetPath: String,
+        val assetGuid: String,
+        val bundleId: Int,
+        val dependIds: IntArray,
+    )
+
     data class BundleRecord(
         val index: Int,
         val name: String,
@@ -54,10 +62,13 @@ object YooManifest {
         val packageVersion: String,
         val assets: List<Pair<String, Int>>,
         val bundles: List<BundleRecord>,
+        val assetRecords: List<AssetRecord> = emptyList(),
     ) {
         val assetByPath: Map<String, Int> = assets.toMap()
         val assetByLower: Map<String, Pair<String, Int>> =
             assets.associate { (p, id) -> p.lowercase() to (p to id) }
+        val assetRecordByLower: Map<String, AssetRecord> =
+            assetRecords.associateBy { it.assetPath.lowercase() }
         val bundleByName: Map<String, BundleRecord> = bundles.associateBy { it.name }
 
         fun findAsset(assetPath: String): Pair<String, BundleRecord>? {
@@ -65,6 +76,9 @@ object YooManifest {
             assetByLower[assetPath.lowercase()]?.let { (orig, id) -> return orig to bundles[id] }
             return null
         }
+
+        fun findAssetRecord(assetPath: String): AssetRecord? =
+            assetRecordByLower[assetPath.lowercase()]
     }
 
     private class LeReader(private val buf: ByteArray) {
@@ -126,13 +140,15 @@ object YooManifest {
 
         val assetCount = r.i32()
         val assets = ArrayList<Pair<String, Int>>(assetCount)
+        val assetRecords = ArrayList<AssetRecord>(assetCount)
         repeat(assetCount) {
-            if (enableAddressable) r.str()
+            val addr = if (enableAddressable) r.str() else ""
             val assetPath = r.str()
-            if (includeAssetGuid) r.str()
+            val guid = if (includeAssetGuid) r.str() else ""
             val bundleId = r.i32()
-            r.i32Array() // dependIds
+            val dependIds = r.i32Array()
             assets.add(assetPath to bundleId)
+            assetRecords.add(AssetRecord(addr, assetPath, guid, bundleId, dependIds))
         }
 
         val bundleCount = r.i32()
@@ -188,6 +204,7 @@ object YooManifest {
             packageVersion = pkgVer,
             assets = assets,
             bundles = bundles,
+            assetRecords = assetRecords,
         )
     }
 
@@ -207,6 +224,108 @@ object YooManifest {
             bb.putLong(u.bundle.fsizeOff, u.newFsize)
         }
         return out
+    }
+
+    /**
+     * Exact variable-length YooAsset 1.5.2 binary manifest serializer.
+     * Supports bundle metadata updates plus appending/removing virtual assets (e.g. SkillTimeline routing aliases).
+     */
+    fun rebuildManifestBytes(
+        manifest: ParsedManifest,
+        bundleUpdates: Map<String, Triple<String, String, Long>> = emptyMap(),
+        extraAssets: List<AssetRecord> = emptyList(),
+        removeAssetPathsLower: Set<String> = emptySet(),
+    ): ByteArray {
+        val rmLower = removeAssetPathsLower.map { it.lowercase() }.toSet()
+        val extraMap = LinkedHashMap<String, AssetRecord>()
+        for (ea in extraAssets) {
+            extraMap[ea.assetPath.lowercase()] = ea
+        }
+
+        val finalAssets = ArrayList<AssetRecord>(manifest.assetRecords.size + extraMap.size)
+        val seenAssets = HashSet<String>(manifest.assetRecords.size + extraMap.size)
+        for (ar in manifest.assetRecords) {
+            val al = ar.assetPath.lowercase()
+            if (al in rmLower) continue
+            val chosen = extraMap[al] ?: ar
+            finalAssets.add(chosen)
+            seenAssets.add(al)
+        }
+        for (ea in extraAssets) {
+            val al = ea.assetPath.lowercase()
+            if (al !in seenAssets && al !in rmLower) {
+                finalAssets.add(ea)
+                seenAssets.add(al)
+            }
+        }
+
+        val out = java.io.ByteArrayOutputStream(manifest.assets.size * 64 + manifest.bundles.size * 80 + 256)
+        val tmp4 = ByteArray(4)
+        val tmp8 = ByteArray(8)
+        val bb4 = ByteBuffer.wrap(tmp4).order(ByteOrder.LITTLE_ENDIAN)
+        val bb8 = ByteBuffer.wrap(tmp8).order(ByteOrder.LITTLE_ENDIAN)
+
+        fun wU8(v: Int) = out.write(v and 0xFF)
+        fun wU16(v: Int) {
+            out.write(v and 0xFF)
+            out.write((v ushr 8) and 0xFF)
+        }
+        fun wI32(v: Int) {
+            bb4.putInt(0, v)
+            out.write(tmp4)
+        }
+        fun wI64(v: Long) {
+            bb8.putLong(0, v)
+            out.write(tmp8)
+        }
+        fun wStr(s: String) {
+            val b = s.toByteArray(Charsets.UTF_8)
+            wU16(b.size)
+            if (b.isNotEmpty()) out.write(b)
+        }
+        fun wI32Array(arr: IntArray) {
+            wU16(arr.size)
+            for (v in arr) wI32(v)
+        }
+
+        wI32(MAGIC)
+        wStr(manifest.fileVersion)
+        wU8(if (manifest.enableAddressable) 1 else 0)
+        wU8(if (manifest.locationToLower) 1 else 0)
+        wU8(if (manifest.includeAssetGuid) 1 else 0)
+        wI32(manifest.outputNameStyle)
+        wStr(manifest.packageName)
+        wStr(manifest.packageVersion)
+
+        wI32(finalAssets.size)
+        for (ar in finalAssets) {
+            if (manifest.enableAddressable) wStr(ar.address)
+            wStr(ar.assetPath)
+            if (manifest.includeAssetGuid) wStr(ar.assetGuid)
+            wI32(ar.bundleId)
+            wI32Array(ar.dependIds)
+        }
+
+        wI32(manifest.bundles.size)
+        for (b in manifest.bundles) {
+            wStr(b.name)
+            wI32(b.unityCrc)
+            val upd = bundleUpdates[b.name]
+            if (upd != null) {
+                wStr(upd.first.lowercase())
+                wStr(upd.second.lowercase())
+                wI64(upd.third)
+            } else {
+                wStr(b.fhash)
+                wStr(b.fcrc)
+                wI64(b.fsize)
+            }
+            wU8(if (b.isRaw) 1 else 0)
+            wU8(b.loadMethod)
+            wI32Array(b.refIds)
+        }
+
+        return out.toByteArray()
     }
 
     fun computeMd5(data: ByteArray): String {

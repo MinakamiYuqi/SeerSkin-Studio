@@ -201,6 +201,11 @@ class StorageBridge(private val context: Context) {
     private fun execViaSu(cmd: String): Pair<Int, String> {
         val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
         val sb = StringBuilder()
+        val finished = proc.waitFor(3, TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+            return -1 to "su timeout"
+        }
         BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
             var line: String?
             while (br.readLine().also { line = it } != null) {
@@ -208,8 +213,7 @@ class StorageBridge(private val context: Context) {
                 sb.append(line)
             }
         }
-        val rc = proc.waitFor()
-        return rc to sb.toString()
+        return proc.exitValue() to sb.toString()
     }
 
     fun exec(cmd: String): Pair<Int, String> = when (mode) {

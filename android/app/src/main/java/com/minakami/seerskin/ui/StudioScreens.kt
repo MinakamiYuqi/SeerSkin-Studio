@@ -145,7 +145,9 @@ fun StudioMainScreen(vm: StudioViewModel) {
                     onClick = { selectedTab = 2 },
                     icon = {
                         val activePetCount = remember(vm.activeSwaps) {
-                            vm.activeSwaps.map { it.targetPid }.distinct().size
+                            vm.activeSwaps.map {
+                                AndroidSkinEngine.statusKey(it.targetPid, it.kind == "pet_video")
+                            }.distinct().size
                         }
                         BadgedBox(badge = {
                             if (activePetCount > 0) {
@@ -290,7 +292,7 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                                 shape = RoundedCornerShape(6.dp),
                             ) {
                                 Text(
-                                    "SeerSkin Studio Android v1.0",
+                                    "SeerSkin Studio Android v1.1.9",
                                     color = Color(0xFF5EEAD4),
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
@@ -325,6 +327,18 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                     )
                     Text(
                         "• 免强装 Shizuku：内置本机无线调试配对，同时自动兼容 Shizuku 与 Root，按引导 30 秒即可读写游戏目录。",
+                        fontSize = 12.5.sp,
+                        color = TextSec,
+                        lineHeight = 18.sp,
+                    )
+                    Text(
+                        "• 演出倍速与防卡顿（v1.1.4 升级）：「自制工坊 → 演出倍速」默认采用 720p·30fps 流畅重编码 + moov 前置（含模拟器 EGL 兼容回退），并自动识别旧版无损改头包提示一键升级，彻底解决卡顿与残影。",
+                        fontSize = 12.5.sp,
+                        color = TextSec,
+                        lineHeight = 18.sp,
+                    )
+                    Text(
+                        "• 跨架构改调用（v1.1.0 新增）：「多形态改调用」内置帝皇之戎 #4950 → #1400871 快捷模板，自动注入 5 条演出路由，变形前后双形态均可完整演出。",
                         fontSize = 12.5.sp,
                         color = TextSec,
                         lineHeight = 18.sp,
@@ -376,6 +390,7 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
             .filter {
                 when (filterMode) {
                     "cached" -> it.cached
+                    "spine" -> it.modelKind == "skilltimeline"
                     "skin" -> it.isSkinRange
                     "transform" -> it.transform > 0
                     else -> true
@@ -481,17 +496,18 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
-                        "cached" to "仅已缓存",
+                        "cached" to "已缓存",
+                        "spine" to "Spine演出",
                         "all" to "全部",
-                        "skin" to "皮肤/特殊",
+                        "skin" to "皮肤",
                         "transform" to "含变形",
                     ).forEach { (key, lbl) ->
                         FilterChip(
                             selected = filterMode == key,
                             onClick = { filterMode = key },
-                            label = { Text(lbl, fontSize = 12.sp) },
+                            label = { Text(lbl, fontSize = 11.5.sp) },
                         )
                     }
                 }
@@ -537,8 +553,10 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                             }
                             Spacer(Modifier.height(3.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (pet.cached) {
-                                    SmallBadge("已缓存", Color(0xFF4ADE80), Color(0x224ADE80))
+                                when (pet.modelKind) {
+                                    "skilltimeline" -> SmallBadge("Spine已缓存", Color(0xFF38BDF8), Color(0x2238BDF8))
+                                    "ppets" -> SmallBadge("已缓存", Color(0xFF4ADE80), Color(0x224ADE80))
+                                    "real_id" -> SmallBadge("复用 #${pet.realId}", AccentAmber, Color(0x22F59E0B))
                                 }
                                 if (pet.transform > 0) {
                                     SmallBadge("变形 #${pet.transform}", AccentTeal, Color(0x2214B8A6))
@@ -564,17 +582,386 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
 
 @Composable
 private fun WorkshopTab(vm: StudioViewModel) {
-    // Subtab 0: Custom Head & Atlas Import; Subtab 1 (placed last): Author-made Skins
+    // Keep ✨ 作者自制 as the last subtab (consistent with PC SeerSkin Studio)
     var subTab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("🎬 演出倍速", "🧬 多形态改调用", "头像 / 图集", "✨ 作者自制")
 
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = subTab, containerColor = BgElev) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("自定义头像 / 图集") })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("✨ 作者自制") })
+        ScrollableTabRow(
+            selectedTabIndex = subTab,
+            containerColor = BgElev,
+            edgePadding = 12.dp,
+        ) {
+            tabs.forEachIndexed { idx, title ->
+                Tab(
+                    selected = subTab == idx,
+                    onClick = { subTab = idx },
+                    text = { Text(title, fontSize = 13.sp, maxLines = 1) },
+                )
+            }
         }
         when (subTab) {
-            0 -> CustomImportSubTab(vm)
-            1 -> BuiltinAuthorSkinsSubTab(vm)
+            0 -> PetVideosSpeedSubTab(vm)
+            1 -> SpecialCallSubTab(vm)
+            2 -> CustomImportSubTab(vm)
+            3 -> BuiltinAuthorSkinsSubTab(vm)
+        }
+    }
+}
+
+@Composable
+private fun PetVideosSpeedSubTab(vm: StudioViewModel) {
+    var syncTimeline by remember { mutableStateOf(true) }
+    var reencodeSmooth by remember { mutableStateOf(true) }
+    var replaceTargetPid by remember { mutableStateOf<String?>(null) }
+    val legacyVideos = remember(vm.petVideos) {
+        vm.petVideos.filter { it.isModified && kotlin.math.abs(it.speed - 1.0) >= 1e-3 && !it.reencoded }
+    }
+
+    val mp4Picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val pid = replaceTargetPid
+        replaceTargetPid = null
+        if (uri != null && pid != null) {
+            vm.replacePetVideoFromUri(pid, uri)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, BorderBlue),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("技能演出视频倍速（共 ${vm.petVideos.size} 支视频）", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                    Text(
+                        "默认启用「流畅重编码（720p·30fps 真正抽帧 + moov 前置）」，彻底避免高倍速超帧导致安卓/模拟器卡顿、#4000 准备超时与残影；取消勾选则回退为零重编码无损改头。安卓端战斗演出视频为按需下载，未缓存项点击倍速或替换时会自动从官服 CDN 拉取原包并校验 MD5。",
+                        fontSize = 12.sp,
+                        color = TextSec,
+                        lineHeight = 17.sp,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x1E14B8A6))
+                            .clickable { syncTimeline = !syncTimeline }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Checkbox(checked = syncTimeline, onCheckedChange = { syncTimeline = it })
+                        Text("同步加速 SkillTimeline 时间轴（推荐，彻底防播完卡顿）", fontSize = 12.sp, color = AccentTeal)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x1E38BDF8))
+                            .clickable { reencodeSmooth = !reencodeSmooth }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Checkbox(checked = reencodeSmooth, onCheckedChange = { reencodeSmooth = it })
+                        Text("流畅重编码（720p·30fps，彻底防安卓/模拟器卡顿与残影，推荐）", fontSize = 12.sp, color = Color(0xFF7DD3FC))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(2.0 to "全员 2x", 3.0 to "全员 3x", 5.0 to "全员 5x", 1.0 to "全部 1x").forEach { (spd, lbl) ->
+                            val isRestore = spd == 1.0
+                            if (isRestore) {
+                                OutlinedButton(
+                                    onClick = { vm.setAllPetVideosSpeed(spd, syncTimeline, reencodeSmooth) },
+                                    enabled = vm.gameValid && vm.petVideos.any { it.isModified } && !vm.isBusy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(lbl, fontSize = 11.5.sp, maxLines = 1)
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = { vm.setAllPetVideosSpeed(spd, syncTimeline, reencodeSmooth) },
+                                    enabled = vm.gameValid && vm.petVideos.isNotEmpty() && !vm.isBusy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(lbl, fontSize = 11.5.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (legacyVideos.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2112)),
+                    border = BorderStroke(1.dp, AccentAmber),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "⚠️ 检测到 ${legacyVideos.size} 支旧版无损改头视频",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = Color(0xFFFDE68A),
+                        )
+                        Text(
+                            "游戏内当前仍是旧版 1080p 超帧改头包，在安卓/模拟器上容易卡顿或播不出。点击下方按钮按当前倍速一键重新转码为 720p·30fps 流畅版。",
+                            fontSize = 12.sp,
+                            color = Color(0xFFE5E7EB),
+                            lineHeight = 17.sp,
+                        )
+                        Button(
+                            onClick = { vm.upgradeLegacySpeedVideos() },
+                            enabled = vm.gameValid && !vm.isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Bolt, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("⚡ 一键升级 ${legacyVideos.size} 支旧版视频为 720p·30fps 流畅重编码", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (vm.petVideos.isEmpty()) {
+            item {
+                Text(
+                    if (!vm.gameValid) "请先前往「权限设置」完成授权以读取本地视频清单。"
+                    else "本地暂未检测到技能或过场演出视频包。",
+                    color = TextSec,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        } else {
+            items(vm.petVideos, key = { it.pid }) { v ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = BgCard),
+                    border = BorderStroke(1.dp, if (v.isModified) AccentTeal.copy(alpha = 0.6f) else BorderBlue),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "${v.name} #${v.pid}",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    buildString {
+                                        append(if (v.kind == "skilltimeline") "SkillTimeline 大招" else "专属过场视频")
+                                        if (v.width > 0 && v.height > 0) append(" · ${v.width}×${v.height}")
+                                        if (v.durationSec > 0) append(" · ${v.durationSec}s")
+                                        append(" · ${v.sizeBytes / (1024 * 1024)} MB")
+                                    },
+                                    fontSize = 11.5.sp,
+                                    color = TextSec,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (v.isModified) {
+                                    val spdStr = if (v.speed == v.speed.toInt().toDouble()) "${v.speed.toInt()}x" else "${v.speed}x"
+                                    SmallBadge(if (v.speed != 1.0) spdStr else "已替换", AccentTeal, Color(0x2214B8A6))
+                                    if (kotlin.math.abs(v.speed - 1.0) >= 1e-3) {
+                                        if (v.reencoded) {
+                                            SmallBadge("720p流畅", Color(0xFF38BDF8), Color(0x2238BDF8))
+                                        } else {
+                                            SmallBadge("旧版无损", AccentAmber, Color(0x22F59E0B))
+                                        }
+                                    }
+                                }
+                                when {
+                                    v.cached -> SmallBadge("已缓存", Color(0xFF4ADE80), Color(0x224ADE80))
+                                    v.shareCached -> SmallBadge("共享已缓存", AccentTeal, Color(0x2214B8A6))
+                                    else -> SmallBadge("云端可拉取", AccentAmber, Color(0x22F59E0B))
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(1.0, 2.0, 3.0, 5.0).forEach { spd ->
+                                val selected = v.isModified && kotlin.math.abs(v.speed - spd) < 0.05
+                                val lbl = "${spd.toInt()}x"
+                                if (selected) {
+                                    Button(
+                                        onClick = { vm.setPetVideoSpeed(v.pid, spd, syncTimeline, reencodeSmooth) },
+                                        enabled = vm.gameValid && !vm.isBusy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text(lbl, fontSize = 12.sp) }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { vm.setPetVideoSpeed(v.pid, spd, syncTimeline, reencodeSmooth) },
+                                        enabled = vm.gameValid && !vm.isBusy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text(lbl, fontSize = 12.sp) }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    replaceTargetPid = v.pid
+                                    mp4Picker.launch(arrayOf("video/mp4", "video/*"))
+                                },
+                                enabled = vm.gameValid && !vm.isBusy,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Default.VideoFile, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("替换 .mp4", fontSize = 12.sp)
+                            }
+                            if (!v.cached) {
+                                OutlinedButton(
+                                    onClick = { vm.cachePetVideo(v.pid) },
+                                    enabled = vm.gameValid && !vm.isBusy,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text("拉取缓存", fontSize = 12.sp)
+                                }
+                            }
+                            if (v.isModified) {
+                                OutlinedButton(
+                                    onClick = { vm.restorePetVideo(v.pid) },
+                                    enabled = vm.gameValid && !vm.isBusy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                ) {
+                                    Text("还原原版", color = AccentDanger, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpecialCallSubTab(vm: StudioViewModel) {
+    var targetPid by remember { mutableStateOf("") }
+    var realId by remember { mutableStateOf("") }
+    var transformId by remember { mutableStateOf("") }
+    var syncHead by remember { mutableStateOf(true) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF132238)),
+            border = BorderStroke(1.dp, AccentTeal),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SmallBadge("跨架构推荐", AccentTeal, Color(0x3314B8A6))
+                    Text("帝皇之戎 #4950 → #1400871", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = Color.White)
+                }
+                Text(
+                    "一键将原皮帝皇之戎（#4950）指向次世代皮肤「直至烈阳升起·帝皇之戎」（#1400871 / 变形后 #2900871），自动同步变身表、双形态头像与 5 条 SkillTimeline 演出路由入口，变形前（表哥）与变形后（表姐）均可完整播放动作与 1080p 演出视频。",
+                    fontSize = 12.2.sp,
+                    color = TextSec,
+                    lineHeight = 18.sp,
+                )
+                Button(
+                    onClick = { vm.applyPreset4950To1400871() },
+                    enabled = vm.gameValid && !vm.isBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Bolt, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("一键应用 #4950 → #1400871")
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = BgCard),
+            border = BorderStroke(1.dp, BorderBlue),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("通用多形态改调用", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                Text(
+                    "修改 ConfigPackage/monsters.bytes 中的 RealId 与 Transform 字段，若目标精灵缺少同名 SkillTimeline Effects 包，将自动注入演出路由别名。",
+                    fontSize = 12.sp,
+                    color = TextSec,
+                    lineHeight = 17.sp,
+                )
+                OutlinedTextField(
+                    value = targetPid,
+                    onValueChange = { targetPid = it },
+                    label = { Text("目标精灵 ID（如 4950）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = realId,
+                    onValueChange = { realId = it },
+                    label = { Text("借用本体模型 RealId（如 1400871）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = transformId,
+                    onValueChange = { transformId = it },
+                    label = { Text("借用变形模型 Transform（可选，如 2900871）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { syncHead = !syncHead },
+                ) {
+                    Checkbox(checked = syncHead, onCheckedChange = { syncHead = it })
+                    Text("同步替换本体头像", fontSize = 13.sp, color = TextPrimary)
+                }
+                Button(
+                    onClick = { vm.applyCustomSpecialCall(targetPid, realId, transformId, syncHead) },
+                    enabled = vm.gameValid && targetPid.isNotBlank() && realId.isNotBlank() && !vm.isBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Tune, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("写入多形态改调用")
+                }
+            }
         }
     }
 }
@@ -794,7 +1181,12 @@ private fun BuiltinAuthorSkinsSubTab(vm: StudioViewModel) {
 @Composable
 private fun ActiveSwapsTab(vm: StudioViewModel) {
     val grouped = remember(vm.activeSwaps) {
-        vm.activeSwaps.groupBy { it.targetPid }.entries.toList()
+        vm.activeSwaps.groupBy {
+            AndroidSkinEngine.statusKey(it.targetPid, it.kind == "pet_video")
+        }.entries.toList()
+    }
+    val inactiveCount = remember(vm.liveStatusMap, grouped) {
+        grouped.count { (k, _) -> vm.liveStatusMap[k]?.live == false }
     }
 
     LazyColumn(
@@ -803,18 +1195,29 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("当前已生效换肤（${grouped.size} 项）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Button(
-                    onClick = { vm.restoreAll() },
-                    enabled = vm.gameValid && vm.activeSwaps.isNotEmpty() && !vm.isBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentDanger),
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("当前已生效修改（${grouped.size} 项）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("↩️ 一键全部还原官方", fontSize = 12.5.sp)
+                    FilledTonalButton(
+                        onClick = { vm.reloadAllInactive() },
+                        enabled = vm.gameValid && inactiveCount > 0 && !vm.isBusy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (inactiveCount > 0) "重载失效项 ($inactiveCount)" else "全部生效中", fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { vm.restoreAll() },
+                        enabled = vm.gameValid && vm.activeSwaps.isNotEmpty() && !vm.isBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentDanger),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("↩️ 一键全部还原", fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -835,38 +1238,66 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
                 }
             }
         } else {
-            items(grouped, key = { it.key }) { (pid, recs) ->
+            items(grouped, key = { it.key }) { (gKey, recs) ->
                 val first = recs.first()
+                val isVideo = first.kind == "pet_video"
+                val pid = first.targetPid
+                val live = vm.liveStatusMap[gKey]
                 Card(
                     colors = CardDefaults.cardColors(containerColor = BgCard),
-                    border = BorderStroke(1.dp, BorderBlue),
+                    border = BorderStroke(1.dp, if (live?.live == false) AccentAmber else BorderBlue),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "#$pid ${vm.engine.getPetName(pid)} ← ${first.skinLabel}",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                                color = TextPrimary,
-                            )
-                            Text(
-                                "影响包：${recs.map { it.pkg }.distinct().joinToString(", ")} · ${first.time}",
-                                fontSize = 11.5.sp,
-                                color = TextSec,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { vm.restoreOne(pid) },
-                            enabled = vm.gameValid && !vm.isBusy,
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("还原", color = AccentDanger, fontSize = 12.sp)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    (if (isVideo) "🎬 " else "") + "#$pid ${vm.engine.getPetName(pid)} ← ${first.skinLabel}",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = TextPrimary,
+                                )
+                                Text(
+                                    "影响包：${recs.map { it.pkg }.distinct().joinToString(", ")} · ${first.time}",
+                                    fontSize = 11.5.sp,
+                                    color = TextSec,
+                                )
+                            }
+                            if (live != null) {
+                                SmallBadge(
+                                    if (live.live) "已生效" else "需重载",
+                                    if (live.live) Color(0xFF4ADE80) else AccentAmber,
+                                    if (live.live) Color(0x224ADE80) else Color(0x22F59E0B),
+                                )
+                            }
+                        }
+                        if (live != null && !live.live) {
+                            Text("原因：${live.reason}", fontSize = 11.5.sp, color = AccentAmber)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = { vm.reloadOne(pid, isVideo) },
+                                enabled = vm.gameValid && !vm.isBusy,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text("🔄 重载", fontSize = 12.sp)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = { vm.restoreOne(pid, isVideo) },
+                                enabled = vm.gameValid && !vm.isBusy,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text("还原", color = AccentDanger, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -946,7 +1377,7 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Column {
-                        Text("SeerSkin Studio Android v1.0", color = Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("SeerSkin Studio Android v1.1.9", color = Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
                         Text("Minakami佑栖 × 哈基米 (Gemini)", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
                         Spacer(Modifier.height(8.dp))
@@ -1121,7 +1552,7 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
                 }
 
                 Text(
-                    "无需分屏：① 点下方蓝色按钮（开启通知栏配对并独立窗口打开「开发者选项」） → ② 开启「无线调试」并点「使用配对码配对设备」 → ③ 保持弹窗不关，直接下拉手机通知栏输入 6 位配对码发送即可自动连接！\n如偏好分屏，系统设置已独立窗口打开，可在最近任务中直接与本软件分屏后手动填入下方。",
+                    "无需分屏：① 点下方蓝色按钮 → ② 开启「无线调试」开关（已配对过的手机通知栏会自动捕获最新端口并秒连，无需再输配对码！） → ③ 若首次使用未配对，点「使用配对码配对设备」后下拉通知栏直接输入 6 位码即可自动连接。\n如偏好分屏，也可手动填入下方。",
                     fontSize = 12.sp,
                     color = TextSec,
                     lineHeight = 18.sp,
@@ -1142,7 +1573,7 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
                 ) {
                     Icon(Icons.Default.NotificationsActive, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (devEnabled) "免分屏：通知栏配对 + 打开开发者选项" else "先去「关于本机」开启开发者模式")
+                    Text(if (devEnabled) "免分屏：通知栏配对 / 自动连接" else "先去「关于本机」开启开发者模式")
                 }
                 OutlinedButton(
                     onClick = { openDeveloperOptionsInNewWindow(ctx) },
@@ -1153,6 +1584,12 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
                     Text(if (devEnabled) "仅在独立窗口打开「开发者选项」（支持分屏）" else "尝试直接打开「开发者选项」")
                 }
 
+                Text(
+                    "① 首次配对才填（已配对过直接留空）：",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextSec,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = pairPort,
@@ -1174,10 +1611,16 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
                     )
                 }
 
+                Text(
+                    "② 已配对直接连接（填无线调试主界面「IP地址和端口」冒号后 5 位）：",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AccentTeal,
+                )
                 OutlinedTextField(
                     value = connectPort,
                     onValueChange = { connectPort = it },
-                    label = { Text("无线调试连接端口（可选，已配对/模拟器填 5555）") },
+                    label = { Text("无线调试连接端口（主界面 5 位端口 / 模拟器 5555）") },
                     placeholder = { Text("留空则配对后自动发现，或填主界面端口") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

@@ -46,14 +46,18 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var activeSwaps by mutableStateOf<List<AndroidSkinEngine.ActiveSwapRecord>>(emptyList())
         private set
+    var petVideos by mutableStateOf<List<AndroidSkinEngine.PetVideoItem>>(emptyList())
+        private set
+    var liveStatusMap by mutableStateOf<Map<String, AndroidSkinEngine.LiveStatus>>(emptyMap())
+        private set
 
-    var showNoticeDialog by mutableStateOf(!prefs.getBoolean("hide_notice_v1", false))
-    var hideNoticeNextTime by mutableStateOf(prefs.getBoolean("hide_notice_v1", false))
+    var showNoticeDialog by mutableStateOf(!prefs.getBoolean("hide_notice_v110", false))
+    var hideNoticeNextTime by mutableStateOf(prefs.getBoolean("hide_notice_v110", false))
 
     val logs = mutableStateListOf<String>()
 
     init {
-        appendLog("SeerSkin Studio 安卓版 v1.0.0 已启动（Minakami佑栖 & 哈基米）")
+        appendLog("SeerSkin Studio 安卓版 v1.1.9 已启动（Minakami佑栖 & 哈基米）")
         WirelessPairingService.onPairingEvent = { ok, msg ->
             viewModelScope.launch(Dispatchers.Main) {
                 appendLog("[通知栏配对] $msg")
@@ -85,8 +89,19 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissNotice(dontShowAgain: Boolean) {
         hideNoticeNextTime = dontShowAgain
-        prefs.edit().putBoolean("hide_notice_v1", dontShowAgain).apply()
+        prefs.edit().putBoolean("hide_notice_v110", dontShowAgain).apply()
         showNoticeDialog = false
+    }
+
+    private fun refreshLiveStateLocked() {
+        activeSwaps = engine.loadActiveSwaps()
+        if (gameValid) {
+            liveStatusMap = try { engine.inspectActiveLiveStatus() } catch (_: Throwable) { emptyMap() }
+            petVideos = try { engine.listAllPetVideos() } catch (_: Throwable) { emptyList() }
+        } else {
+            liveStatusMap = emptyMap()
+            petVideos = emptyList()
+        }
     }
 
     fun refreshEnvironment(forceReloadCatalog: Boolean = false) {
@@ -99,12 +114,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                     storageMode = bridge.autoDetect()
                     gameValid = bridge.isGameInstalledAndValid()
                     builtinSkins = engine.listBuiltinSkins()
-                    activeSwaps = engine.loadActiveSwaps()
                     if (gameValid) {
                         catalog = engine.loadCatalog(forceRefresh = forceReloadCatalog) { appendLog(it) }
                     }
+                    refreshLiveStateLocked()
                 }
-                appendLog("权限状态：${storageMode.label} | 游戏目录：${if (gameValid) "有效" else "待授权/未就绪"}")
+                appendLog("权限状态：${storageMode.label} | 游戏目录：${if (gameValid) "有效" else "待授权/未就绪"} | 演出视频：${petVideos.size} 支")
             } catch (e: Throwable) {
                 appendLog("[错误] 初始化异常：${e.message}")
                 snackMessage = "初始化异常：${e.message}"
@@ -146,6 +161,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             if (gameValid) {
                 catalog = engine.loadCatalog(forceRefresh = true) { appendLog(it) }
             }
+            refreshLiveStateLocked()
             msg
         }
     }
@@ -166,6 +182,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             if (gameValid) {
                 catalog = engine.loadCatalog(forceRefresh = true) { appendLog(it) }
             }
+            refreshLiveStateLocked()
             "本机 ADB 连接成功（${if (gameValid) "已读取 ${catalog.size} 只精灵" else "请确认已安装官服赛尔号"}）！"
         }
     }
@@ -188,7 +205,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
         runTask("正在写入换肤模型与清单...") {
             val msg = engine.swapPets(pairs, syncHead = syncHead) { appendLog(it) }
-            activeSwaps = engine.loadActiveSwaps()
+            refreshLiveStateLocked()
             msg
         }
     }
@@ -196,7 +213,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun applyBuiltinSkin(skinId: String, title: String, syncHead: Boolean) {
         runTask("正在合成「$title」高清 ASTC 贴图（首次约需数秒）...") {
             val msg = engine.applyBuiltinSkin(skinId, syncHead = syncHead) { appendLog(it) }
-            activeSwaps = engine.loadActiveSwaps()
+            refreshLiveStateLocked()
             builtinSkins = engine.listBuiltinSkins()
             msg
         }
@@ -207,7 +224,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             val bmp = decodeBitmapFromUri(uri) ?: throw IllegalArgumentException("无法读取所选图片")
             try {
                 val msg = engine.injectCustomHead(targetPid, bmp) { appendLog(it) }
-                activeSwaps = engine.loadActiveSwaps()
+                refreshLiveStateLocked()
                 msg
             } finally {
                 bmp.recycle()
@@ -220,7 +237,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             val bmp = decodeBitmapFromUri(uri) ?: throw IllegalArgumentException("无法读取所选图集图片")
             try {
                 val msg = engine.applyCustomAtlas(targetPid, bmp) { appendLog(it) }
-                activeSwaps = engine.loadActiveSwaps()
+                refreshLiveStateLocked()
                 msg
             } finally {
                 bmp.recycle()
@@ -228,10 +245,114 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun restoreOne(pid: String) {
-        runTask("正在逐字节还原 #$pid 官方原包...") {
-            val msg = engine.restore(onlyPid = pid) { appendLog(it) }
-            activeSwaps = engine.loadActiveSwaps()
+    fun setPetVideoSpeed(pid: String, speed: Double, syncTimeline: Boolean, reencodeSmooth: Boolean = true) {
+        val lbl = if (kotlin.math.abs(speed - 1.0) < 1e-3) "还原 1x 原速" else "调整为 ${if (speed == speed.toInt().toDouble()) speed.toInt() else speed}x 倍速"
+        runTask("正在将 #$pid 演出视频$lbl${if (reencodeSmooth && kotlin.math.abs(speed - 1.0) >= 1e-3) "（流畅重编码）" else ""}...") {
+            val msg = engine.setPetVideoSpeed(pid, speed, syncTimeline = syncTimeline, reencodeSmooth = reencodeSmooth) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun cachePetVideo(pid: String) {
+        runTask("正在从官服 CDN 拉取 #$pid 官方视频包并校验 MD5...") {
+            val msg = engine.cachePetVideoFromCdn(pid) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun setAllPetVideosSpeed(speed: Double, syncTimeline: Boolean, reencodeSmooth: Boolean = true) {
+        val lbl = if (kotlin.math.abs(speed - 1.0) < 1e-3) "恢复全部已修改视频原速" else "一键全员 ${if (speed == speed.toInt().toDouble()) speed.toInt() else speed}x 加速（${if (reencodeSmooth) "720p30 流畅重编码" else "无损改头"}，未缓存项自动拉取）"
+        runTask("正在$lbl...") {
+            val msg = engine.setAllPetVideosSpeed(
+                speed,
+                syncTimeline = syncTimeline,
+                reencodeSmooth = reencodeSmooth,
+                onProgress = { p -> viewModelScope.launch(Dispatchers.Main) { busyMessage = p } },
+            ) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun upgradeLegacySpeedVideos() {
+        runTask("正在将旧版无损改头视频升级为 720p·30fps 流畅重编码...") {
+            val msg = engine.upgradeLegacySpeedVideos(
+                onProgress = { p -> viewModelScope.launch(Dispatchers.Main) { busyMessage = p } },
+            ) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun replacePetVideoFromUri(pid: String, uri: Uri) {
+        runTask("正在替换 #$pid 技能演出视频...") {
+            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalArgumentException("无法读取所选 MP4 文件")
+            val msg = engine.replacePetVideoMp4(pid, bytes, sourceLabel = "自定义演出.mp4") { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun restorePetVideo(pid: String) {
+        runTask("正在还原 #$pid 演出视频与时间轴...") {
+            val msg = engine.restorePetVideo(pid) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun applyPreset4950To1400871() {
+        runTask("正在应用帝皇之戎跨架构 #4950 → #1400871（含演出路由注入）...") {
+            val msg = engine.applyPreset4950To1400871 { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun applyCustomSpecialCall(targetPid: String, realId: String, transformId: String, syncHead: Boolean) {
+        val t = targetPid.trim()
+        val r = realId.trim()
+        val tf = transformId.trim().ifEmpty { null }
+        if (t.isEmpty() || r.isEmpty()) {
+            snackMessage = "请填写目标精灵 ID 与借用本体模型 ID"
+            return
+        }
+        val hp = if (syncHead) listOf(t to r) else emptyList()
+        runTask("正在修改 #$t 多形态调用规则...") {
+            val msg = engine.installSpecialCall(
+                targetPid = t,
+                realId = r,
+                transformId = tf,
+                headPairs = hp,
+            ) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun reloadOne(pid: String, isVideo: Boolean) {
+        runTask("正在重载 #$pid${if (isVideo) " 演出视频" else ""}...") {
+            val msg = engine.reloadActiveItem(pid, isVideo) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun reloadAllInactive() {
+        runTask("正在批量重载失效修改项...") {
+            val msg = engine.reloadAllInactive { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun restoreOne(pid: String, isVideo: Boolean = false) {
+        runTask("正在逐字节还原 #$pid${if (isVideo) " 演出视频" else ""} 官方原包...") {
+            val msg = engine.restore(onlyPid = pid, onlyVideo = isVideo) { appendLog(it) }
+            refreshLiveStateLocked()
             msg
         }
     }
@@ -239,7 +360,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreAll() {
         runTask("正在一键逐字节还原全部官方原包...") {
             val msg = engine.restore(onlyPid = null) { appendLog(it) }
-            activeSwaps = engine.loadActiveSwaps()
+            refreshLiveStateLocked()
             msg
         }
     }

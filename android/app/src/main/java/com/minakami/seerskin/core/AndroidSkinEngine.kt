@@ -10,20 +10,26 @@ import android.graphics.Rect
 import com.minakami.seerskin.storage.StorageBridge
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipFile
 
 /**
- * Full-featured Android skin engine:
- *  - Local live catalog from ConfigPackage/monsters.bytes (6,500+ pets + Transform auto-detection)
+ * Full-featured Android skin engine v1.1.0:
+ *  - Local live catalog from ConfigPackage/monsters.bytes (6,500+ pets + Transform & modelKind auto-detection)
  *  - Free pet swap + dual-form linked swap + 200x200 ASTC_6x6 head sync
+ *  - SkillTimeline Spine 4.0 detection, 10 pet videos lossless speed-up (0.25x-10x) & MP4 replace
+ *  - Full SkillTimeline acceleration (m_InfiniteClip, m_StreamedClip, FixedLength) to eliminate post-video stall
+ *  - Cross-arch multi-form special call (4950 -> 1400871) with atomic Effects routing alias injection
  *  - Built-in author-made Nailong delta-patch synthesis (4K/8K ASTC_5x5 + head)
  *  - Custom gallery PNG head injection & custom atlas PNG import/export
- *  - Automatic pristine original bundle backup & byte-exact restore
+ *  - Live active-status inspection, one-tap reload & byte-exact restore
  */
 class AndroidSkinEngine(
     private val context: Context,
@@ -33,8 +39,18 @@ class AndroidSkinEngine(
         const val PET_PKG = "PetAnimPackage"
         const val HEAD_PKG = "DefaultPackage"
         const val CONFIG_PKG = "ConfigPackage"
+        const val ANDROID_CDN_ROOT = "https://newseer.61.com/Assets/Android"
         private const val PET_PREFAB_FMT = "assets/pets/%s.prefab"
         private const val HEAD_ASSET_FMT = "assets/art/ui/assets/pet/head/%s.png"
+        private const val SKILLTIMELINE_SPINE_PREFIX = "pskilltimeline_spines_"
+        private const val SKILLTIMELINE_VIDEO_PREFIX = "pskilltimeline_videos_"
+        private const val GAME_VIDEO_PREFIX = "pgame_videos_"
+        private const val SHARE_SKILLTIMELINE_VIDEO_FMT = "defaultpackage_share_assets_skilltimeline_videos_%s.bundle"
+        private const val CONFIG_MONSTERS_PATH = "assets/game/configs/bytes/monsters.bytes"
+        private const val CONFIG_POLY_PATH = "assets/game/configs/bytes/pet_skin_poly.bytes"
+
+        fun statusKey(targetPid: String, isVideo: Boolean): String =
+            if (isVideo) "$targetPid::video" else targetPid
     }
 
     data class PetCatalogItem(
@@ -43,6 +59,26 @@ class AndroidSkinEngine(
         val transform: Int,
         val isSkinRange: Boolean,
         val cached: Boolean,
+        val modelKind: String = if (cached) "ppets" else "uncached", // ppets | skilltimeline | real_id | uncached
+        val realId: Int = 0,
+    )
+
+    data class PetVideoItem(
+        val pid: String,
+        val name: String,
+        val bundleName: String,
+        val kind: String, // skilltimeline | game_video
+        val cached: Boolean,
+        val shareCached: Boolean = false,
+        val hasTimeline: Boolean,
+        val isModified: Boolean,
+        val speed: Double,
+        val width: Int,
+        val height: Int,
+        val fps: Double,
+        val durationSec: Double,
+        val sizeBytes: Long,
+        val reencoded: Boolean = false,
     )
 
     data class BuiltinSkinItem(
@@ -70,6 +106,12 @@ class AndroidSkinEngine(
         val newFhash: String,
         val backupPath: String,
         val time: String,
+        val extraJson: String = "",
+    )
+
+    data class LiveStatus(
+        val live: Boolean,
+        val reason: String,
     )
 
     private val dataRoot: File by lazy { File(context.filesDir, "userdata").apply { mkdirs() } }
@@ -80,6 +122,7 @@ class AndroidSkinEngine(
 
     private var cachedCatalog: List<PetCatalogItem> = emptyList()
     private var cachedNameMap: Map<String, String> = emptyMap()
+    private val videoMetaCache = HashMap<String, SkillTimelinePatcher.VideoClipMeta>()
 
     private fun nowStr(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())
@@ -162,6 +205,74 @@ class AndroidSkinEngine(
         return dst
     }
 
+    /**
+     * Download an official uncached bundle from the NewSeer Android CDN, verify its MD5,
+     * cache it into `<YOO_ROOT>/<pkg>/CacheBundleFiles`, and store a pristine backup copy.
+     */
+    private fun downloadOfficialBundleFromCdn(
+        pkg: String,
+        bundle: YooManifest.BundleRecord,
+        log: (String) -> Unit = {},
+    ): ByteArray {
+        val url = "$ANDROID_CDN_ROOT/$pkg/${bundle.fhash}"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = 30000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "UnityPlayer/2022.3")
+            setRequestProperty("Connection", "close")
+        }
+        val bytes = try {
+            val code = conn.responseCode
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw IllegalStateException("官服 CDN 返回 HTTP $code（${bundle.name}）")
+            }
+            val expectedLen = if (bundle.fsize > 0L && bundle.fsize < Int.MAX_VALUE) bundle.fsize.toInt() else 64 * 1024
+            val baos = ByteArrayOutputStream(expectedLen)
+            val buf = ByteArray(64 * 1024)
+            val deadlineNs = System.nanoTime() + 60_000_000_000L
+            conn.inputStream.use { ins ->
+                while (true) {
+                    if (System.nanoTime() > deadlineNs) {
+                        throw IllegalStateException("官服 CDN 下载超时（${bundle.name}，已下载 ${baos.size() / 1024} KB）")
+                    }
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    baos.write(buf, 0, n)
+                }
+            }
+            baos.toByteArray()
+        } finally {
+            conn.disconnect()
+        }
+        val actualMd5 = YooManifest.computeMd5(bytes)
+        if (!actualMd5.equals(bundle.fhash, ignoreCase = true)) {
+            throw IllegalStateException("官服 CDN 下载校验失败：${bundle.name} 期望 MD5 ${bundle.fhash}，实际 $actualMd5")
+        }
+        bridge.writeBytes(remoteBundleDataPath(pkg, bundle.fhash), bytes)
+        bridge.writeBytes(
+            remoteBundleInfoPath(pkg, bundle.fhash),
+            YooManifest.buildCacheInfoBytes(bundle.fcrc, bundle.fsize),
+        )
+        val bak = File(backupDir, "$pkg/${bundle.fhash.take(2)}/${bundle.fhash}/__data")
+        if (!bak.isFile) {
+            bak.parentFile?.mkdirs()
+            bak.writeBytes(bytes)
+        }
+        log("[云端拉取] 已从官服 CDN 下载 $pkg/${bundle.name} (${bytes.size / 1024} KB，MD5 校验通过)")
+        return bytes
+    }
+
+    private fun ensureBundleCached(
+        pkg: String,
+        bundle: YooManifest.BundleRecord,
+        log: (String) -> Unit = {},
+    ): ByteArray {
+        readBundleBytesOrApk(pkg, bundle.fhash)?.let { return it }
+        return downloadOfficialBundleFromCdn(pkg, bundle, log)
+    }
+
     private fun writePatchedCacheBundle(pkg: String, dataBytes: ByteArray): Triple<String, String, Long> {
         val newHash = YooManifest.computeMd5(dataBytes)
         val newCrc = YooManifest.computeYooCrc(dataBytes)
@@ -179,6 +290,30 @@ class AndroidSkinEngine(
         bridge.writeBytes(lm.bytesPath, newRaw)
         bridge.writeBytes(lm.hashPath, newMd5)
     }
+
+    private fun commitManifestRebuilt(
+        lm: LoadedManifest,
+        bundleUpdates: Map<String, Triple<String, String, Long>>,
+        extraAssets: List<YooManifest.AssetRecord> = emptyList(),
+        removeAssetPathsLower: Set<String> = emptySet(),
+    ) {
+        val newRaw = YooManifest.rebuildManifestBytes(
+            manifest = lm.parsed,
+            bundleUpdates = bundleUpdates,
+            extraAssets = extraAssets,
+            removeAssetPathsLower = removeAssetPathsLower,
+        )
+        val newMd5 = YooManifest.computeMd5(newRaw).toByteArray(Charsets.US_ASCII)
+        bridge.writeBytes(lm.bytesPath, newRaw)
+        bridge.writeBytes(lm.hashPath, newMd5)
+    }
+
+    private fun parseExtraJson(s: String): JSONObject =
+        if (s.isBlank()) JSONObject() else try {
+            JSONObject(s)
+        } catch (_: Throwable) {
+            JSONObject()
+        }
 
     // ------------------------------------------------------------------
     // Active Swaps Persistence
@@ -203,6 +338,7 @@ class AndroidSkinEngine(
                         newFhash = o.getString("newFhash"),
                         backupPath = o.getString("backupPath"),
                         time = o.optString("time", ""),
+                        extraJson = o.optString("extraJson", ""),
                     )
                 )
             }
@@ -228,6 +364,7 @@ class AndroidSkinEngine(
                     put("newFhash", r.newFhash)
                     put("backupPath", r.backupPath)
                     put("time", r.time)
+                    if (r.extraJson.isNotEmpty()) put("extraJson", r.extraJson)
                 }
             )
         }
@@ -245,6 +382,7 @@ class AndroidSkinEngine(
         bundle: YooManifest.BundleRecord,
         newFhash: String,
         backupFile: File,
+        extraJson: String = "",
     ) {
         // Preserve original official hash/crc/size if this bundle was already modded earlier
         val prevForBundle = records.firstOrNull { it.pkg == pkg && it.bundleName == bundle.name }
@@ -253,7 +391,8 @@ class AndroidSkinEngine(
         val origFsize = prevForBundle?.origFsize ?: bundle.fsize
         val origBak = prevForBundle?.backupPath ?: backupFile.absolutePath
 
-        records.removeAll { it.pkg == pkg && it.targetPid == targetPid }
+        val isVid = kind == "pet_video"
+        records.removeAll { it.pkg == pkg && it.targetPid == targetPid && it.bundleName == bundle.name && (it.kind == "pet_video") == isVid }
         records.add(
             ActiveSwapRecord(
                 pkg = pkg,
@@ -267,6 +406,7 @@ class AndroidSkinEngine(
                 newFhash = newFhash,
                 backupPath = origBak,
                 time = nowStr(),
+                extraJson = extraJson,
             )
         )
     }
@@ -293,13 +433,23 @@ class AndroidSkinEngine(
             ?: throw IllegalStateException("ConfigPackage 中未找到 monsters TextAsset")
         val monsters = ConfigTables.parseMonstersTextAssetRaw(monRaw)
 
-        // Build map of petId -> cached boolean
-        val cachedPids = HashSet<String>()
+        // Build maps of petId -> cached boolean (ppets + SkillTimeline Spine 4.0)
+        val cachedPpetsPids = HashSet<String>()
         for ((apath, bid) in petLm.parsed.assets) {
             val b = petLm.parsed.bundles[bid]
             if (b.fhash in cachedHashes && apath.lowercase().startsWith("assets/pets/")) {
                 val pid = apath.substringAfterLast('/').substringBefore('.')
-                cachedPids.add(pid)
+                cachedPpetsPids.add(pid)
+            }
+        }
+        val spinePids = HashSet<String>()
+        val cachedSpinePids = HashSet<String>()
+        for (b in petLm.parsed.bundles) {
+            if (!b.name.startsWith(SKILLTIMELINE_SPINE_PREFIX)) continue
+            val pid = b.name.removePrefix(SKILLTIMELINE_SPINE_PREFIX)
+            if (pid.isNotEmpty() && pid.all { it.isDigit() } && (pid.toIntOrNull() ?: 0) > 0) {
+                spinePids.add(pid)
+                if (b.fhash in cachedHashes) cachedSpinePids.add(pid)
             }
         }
 
@@ -308,13 +458,25 @@ class AndroidSkinEngine(
         for (m in monsters.values) {
             val pidStr = m.petId.toString()
             names[pidStr] = m.name
+            if (m.transform > 0) {
+                val tfStr = m.transform.toString()
+                if (tfStr !in names) names[tfStr] = "${m.name}（变形后）"
+            }
+            val modelKind = when {
+                pidStr in cachedPpetsPids -> "ppets"
+                pidStr in cachedSpinePids -> "skilltimeline"
+                m.realId > 0 -> "real_id"
+                else -> "uncached"
+            }
             items.add(
                 PetCatalogItem(
                     id = pidStr,
                     name = m.name,
                     transform = m.transform,
                     isSkinRange = m.petId > 6000,
-                    cached = pidStr in cachedPids,
+                    cached = modelKind == "ppets" || modelKind == "skilltimeline",
+                    modelKind = modelKind,
+                    realId = m.realId,
                 )
             )
         }
@@ -326,13 +488,15 @@ class AndroidSkinEngine(
                 val b = petLm.parsed.bundles[bid]
                 val nm = "精灵 #$pid"
                 names[pid] = nm
+                val isCached = b.fhash in cachedHashes
                 items.add(
                     PetCatalogItem(
                         id = pid,
                         name = nm,
                         transform = 0,
                         isSkinRange = (pid.toIntOrNull() ?: 0) > 6000,
-                        cached = b.fhash in cachedHashes,
+                        cached = isCached,
+                        modelKind = if (isCached) "ppets" else "uncached",
                     )
                 )
             }
@@ -341,7 +505,7 @@ class AndroidSkinEngine(
         items.sortBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
         cachedCatalog = items
         cachedNameMap = names
-        log("[图鉴] 已解析本地安卓图鉴 ${items.size} 只精灵（已缓存模型 ${cachedPids.size} 个）")
+        log("[图鉴] 已解析本地安卓图鉴 ${items.size} 只精灵（传统缓存 ${cachedPpetsPids.size}，Spine演出 ${cachedSpinePids.size}/${spinePids.size}）")
         return items
     }
 
@@ -431,7 +595,8 @@ class AndroidSkinEngine(
             val newBytes = UnityFsBundle.pack(bundle)
             val (newHash, newCrc, newSize) = writePatchedCacheBundle(PET_PKG, newBytes)
             petUpdates[tBundle.index] = YooManifest.PatchUpdate(tBundle, newHash, newCrc, newSize)
-            upsertRecord(records, PET_PKG, tPid, getPetName(sPid), "swap", tBundle, newHash, origBak)
+            val swapExtra = JSONObject().apply { put("skinPid", sPid) }.toString()
+            upsertRecord(records, PET_PKG, tPid, getPetName(sPid), "swap", tBundle, newHash, origBak, swapExtra)
             log("[模型] #$tPid (${getPetName(tPid)}) ← #$sPid (${getPetName(sPid)}) (${newSize / 1024} KB，已重写独立 CAB 标识)")
 
             // Optional head sync (with base.apk fallback + transformed skin ID fallback + explicit logging)
@@ -765,28 +930,716 @@ class AndroidSkinEngine(
     }
 
     // ------------------------------------------------------------------
-    // 5. Byte-Exact Restore (Single or All)
+    // 5. Skill/Entrance Videos: List, Lossless Speed-Up, Timeline Sync & Replace
     // ------------------------------------------------------------------
-    fun restore(onlyPid: String? = null, log: (String) -> Unit = {}): String = synchronized(lock) {
+    private fun findPetVideoBundle(petLm: LoadedManifest, pidS: String): Pair<YooManifest.BundleRecord, String>? {
+        petLm.parsed.bundleByName["$SKILLTIMELINE_VIDEO_PREFIX$pidS"]?.let { return it to "skilltimeline" }
+        petLm.parsed.bundleByName["$GAME_VIDEO_PREFIX$pidS"]?.let { return it to "game_video" }
+        return null
+    }
+
+    private fun readVideoSpeedFromRecords(records: List<ActiveSwapRecord>, pidS: String): Double {
+        for (r in records) {
+            if (r.kind == "pet_video" && r.targetPid == pidS) {
+                val spd = parseExtraJson(r.extraJson).optDouble("speed", 0.0)
+                if (spd > 0.0) return spd
+            }
+        }
+        return 1.0
+    }
+
+    fun listAllPetVideos(): List<PetVideoItem> {
+        val petLm = loadManifest(PET_PKG)
+        val petCached = bridge.listCachedBundleHashes(PET_PKG)
+        val defLm = try { loadManifest(HEAD_PKG) } catch (_: Throwable) { null }
+        val defCached = try { bridge.listCachedBundleHashes(HEAD_PKG) } catch (_: Throwable) { emptySet() }
+        val records = loadActiveSwaps()
+
+        val activeByPid = records.filter { it.kind == "pet_video" }.groupBy { it.targetPid }
+        val items = ArrayList<PetVideoItem>()
+        for (b in petLm.parsed.bundles) {
+            val (pidS, vKind) = when {
+                b.name.startsWith(SKILLTIMELINE_VIDEO_PREFIX) ->
+                    b.name.removePrefix(SKILLTIMELINE_VIDEO_PREFIX) to "skilltimeline"
+                b.name.startsWith(GAME_VIDEO_PREFIX) ->
+                    b.name.removePrefix(GAME_VIDEO_PREFIX) to "game_video"
+                else -> continue
+            }
+            if (pidS.isEmpty() || !pidS.all { it.isDigit() } || (pidS.toIntOrNull() ?: 0) <= 0) continue
+            val isCached = b.fhash in petCached
+            val shareBundle = defLm?.parsed?.bundleByName?.get(SHARE_SKILLTIMELINE_VIDEO_FMT.format(pidS))
+            val isShareCached = shareBundle != null && shareBundle.fhash in defCached
+            val tlBundle = defLm?.parsed?.bundleByName?.get("skilltimeline_timelines_$pidS")
+            val hasTimeline = tlBundle != null && tlBundle.fhash in defCached
+            val meta = try {
+                val cacheKey = when {
+                    isCached -> b.fhash
+                    isShareCached && shareBundle != null -> shareBundle.fhash
+                    else -> null
+                }
+                if (cacheKey != null) {
+                    videoMetaCache[cacheKey] ?: run {
+                        val raw = when {
+                            isCached -> bridge.readBytes(remoteBundleDataPath(PET_PKG, b.fhash))
+                            isShareCached && shareBundle != null -> bridge.readBytes(remoteBundleDataPath(HEAD_PKG, shareBundle.fhash))
+                            else -> null
+                        }
+                        val parsed = raw?.let { SkillTimelinePatcher.readFirstVideoClipMeta(UnityFsBundle.unpack(it)) }
+                        if (parsed != null) videoMetaCache[cacheKey] = parsed
+                        parsed
+                    }
+                } else {
+                    null
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            val recs = activeByPid[pidS].orEmpty()
+            val curSpeed = readVideoSpeedFromRecords(recs, pidS)
+            val isReencoded = recs.any { parseExtraJson(it.extraJson).optBoolean("reencoded", false) }
+            val displayName = cachedNameMap[pidS]
+                ?: if (pidS == "2900871") "直至烈阳升起·帝皇之戎（变形后）" else "精灵 #$pidS"
+            items.add(
+                PetVideoItem(
+                    pid = pidS,
+                    name = displayName,
+                    bundleName = b.name,
+                    kind = vKind,
+                    cached = isCached,
+                    shareCached = isShareCached,
+                    hasTimeline = hasTimeline,
+                    isModified = recs.isNotEmpty(),
+                    speed = curSpeed,
+                    width = meta?.width ?: 0,
+                    height = meta?.height ?: 0,
+                    fps = meta?.fps ?: 0.0,
+                    durationSec = meta?.durationSec ?: 0.0,
+                    sizeBytes = meta?.sizeBytes ?: b.fsize,
+                    reencoded = isReencoded,
+                )
+            )
+        }
+        items.sortWith(compareBy({ if (it.kind == "skilltimeline") 0 else 1 }, { it.pid.toLongOrNull() ?: 0L }))
+        return items
+    }
+
+    fun cachePetVideoFromCdn(pid: String, log: (String) -> Unit = {}): String = synchronized(lock) {
+        val pidS = cleanPid(pid)
+        val petLm = loadManifest(PET_PKG)
+        val (vb, _) = findPetVideoBundle(petLm, pidS)
+            ?: throw IllegalArgumentException("精灵 #$pidS 没有配套的技能演出视频包")
+        val vRemote = remoteBundleDataPath(PET_PKG, vb.fhash)
+        if (bridge.exists(vRemote)) {
+            return "精灵 #$pidS 视频包已存在本地缓存，无需重复下载。"
+        }
+        val bytes = downloadOfficialBundleFromCdn(PET_PKG, vb, log)
+        "已成功拉取精灵 #$pidS 官方视频包（${bytes.size / (1024 * 1024)} MB，MD5 校验通过）！"
+    }
+
+    fun setPetVideoSpeed(
+        pid: String,
+        speed: Double,
+        syncTimeline: Boolean = true,
+        reencodeSmooth: Boolean = true,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val pidS = cleanPid(pid)
+        val spd = Math.round(speed * 1000.0) / 1000.0
+        require(spd in 0.25..10.0) { "倍速范围须在 0.25x ~ 10x 之间，收到: $spd" }
+        if (kotlin.math.abs(spd - 1.0) < 1e-3) {
+            return restorePetVideo(pidS, log)
+        }
+
+        if (bridge.isGameRunning()) {
+            log("[进程] 检测到赛尔号正在运行，正在自动安全停止游戏...")
+            bridge.forceStopGame()
+            Thread.sleep(400)
+        }
+
+        val petLm = loadManifest(PET_PKG)
+        val (vb, vKind) = findPetVideoBundle(petLm, pidS)
+            ?: throw IllegalArgumentException("精灵 #$pidS 没有配套的技能演出视频包")
+        val vRemote = remoteBundleDataPath(PET_PKG, vb.fhash)
+        val defLm = try { loadManifest(HEAD_PKG) } catch (_: Throwable) { null }
+        val shareName = SHARE_SKILLTIMELINE_VIDEO_FMT.format(pidS)
+        val shareB = defLm?.parsed?.bundleByName?.get(shareName)
+        val shareAvailable = shareB != null && bridge.exists(remoteBundleDataPath(HEAD_PKG, shareB.fhash))
+
+        val records = loadActiveSwaps()
+        val spdLbl = if (spd == spd.toInt().toDouble()) "倍速 ${spd.toInt()}x" else "倍速 ${spd}x"
+        var petDone = false
+        var shareDone = false
+        var tlPatched = 0
+        var displayDur = 0.0
+        var audioMutedAny = false
+        var usedReencode = false
+        var transcodeFailReason: String? = null
+
+        // Cache single transcode result so PetAnimPackage + DefaultPackage share video reuse the exact same MP4
+        var cachedPreEncoded: SkillTimelinePatcher.PreEncodedVideo? = null
+        var transcodeAttempted = false
+        val preEncodedProvider: ((ByteArray, Double) -> SkillTimelinePatcher.PreEncodedVideo?)? =
+            if (!reencodeSmooth) {
+                null
+            } else {
+                { rawMp4, s ->
+                    if (!transcodeAttempted) {
+                        transcodeAttempted = true
+                        cachedPreEncoded = try {
+                            val tr = AndroidVideoTranscoder.transcodeSpeed(context.cacheDir, rawMp4, s)
+                            log("[流畅重编码] #$pidS 已转码为 ${tr.width}×${tr.height}@${tr.fps.toInt()}fps (${tr.frameCount}帧，${tr.durationSec}s，${tr.bytes.size / 1024} KB)")
+                            usedReencode = true
+                            SkillTimelinePatcher.PreEncodedVideo(
+                                mp4Bytes = tr.bytes,
+                                width = tr.width,
+                                height = tr.height,
+                                fps = tr.fps,
+                                frameCount = tr.frameCount,
+                                durationSec = tr.durationSec,
+                            )
+                        } catch (e: Throwable) {
+                            transcodeFailReason = e.message ?: e.javaClass.simpleName
+                            android.util.Log.w("SeerSkinEngine", "transcode #$pidS failed: $transcodeFailReason", e)
+                            log("[流畅重编码] #$pidS 转码失败，自动降级为无损改头：$transcodeFailReason")
+                            null
+                        }
+                    }
+                    cachedPreEncoded
+                }
+            }
+
+        // 1. PetAnimPackage video bundle (auto-fetch from official Android CDN if not yet cached)
+        val existingVid = records.firstOrNull {
+            it.pkg == PET_PKG && it.bundleName == vb.name && it.kind == "pet_video"
+        }
+        val origBytesFromPet = try {
+            val bakFile = existingVid?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+            if (bakFile != null) {
+                bakFile.readBytes()
+            } else {
+                val downloaded = ensureBundleCached(PET_PKG, vb, log)
+                preserveOriginalBundle(PET_PKG, vb.fhash, vRemote)
+                downloaded
+            }
+        } catch (e: Throwable) {
+            if (shareAvailable) {
+                log("[演出倍速] 拉取 PetAnimPackage/${vb.name} 失败，继续处理已缓存的 DefaultPackage 共享视频包：${e.message}")
+                null
+            } else {
+                throw IllegalStateException("未缓存且无法从官服 CDN 拉取精灵 #$pidS 视频包（${vb.name}）：${e.message}")
+            }
+        }
+
+        if (origBytesFromPet != null) {
+            val origBak = existingVid?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+                ?: preserveOriginalBundle(PET_PKG, vb.fhash, vRemote)
+            val vRes = SkillTimelinePatcher.patchVideoBundleSpeed(origBytesFromPet, spd, preEncodedProvider)
+            val (newHash, newCrc, newSize) = writePatchedCacheBundle(PET_PKG, vRes.bundleBytes)
+            commitManifestUpdates(petLm, listOf(YooManifest.PatchUpdate(vb, newHash, newCrc, newSize)))
+            val vidExtra = JSONObject().apply {
+                put("speed", spd)
+                put("syncTimeline", syncTimeline)
+                put("reencodeSmooth", reencodeSmooth)
+                put("reencoded", usedReencode)
+                put("clipName", vRes.clipName)
+                put("videoKind", vKind)
+                put("audioMuted", vRes.audioMuted)
+            }.toString()
+            upsertRecord(records, PET_PKG, pidS, spdLbl, "pet_video", vb, newHash, origBak, vidExtra)
+            petDone = true
+            displayDur = vRes.durationSec
+            audioMutedAny = audioMutedAny || vRes.audioMuted
+        }
+
+        // 2. DefaultPackage atomic update: share video bundle + SkillTimeline timeline bundle
+        if (defLm != null) {
+            val defUpdates = ArrayList<YooManifest.PatchUpdate>()
+
+            if (shareB != null) {
+                try {
+                    val shareRemote = remoteBundleDataPath(HEAD_PKG, shareB.fhash)
+                    val exShare = records.firstOrNull {
+                        it.pkg == HEAD_PKG && it.bundleName == shareName && it.kind == "pet_video"
+                    }
+                    val shareBakFile = exShare?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+                    val shareOrigBytes = shareBakFile?.readBytes() ?: readBundleBytesOrApk(HEAD_PKG, shareB.fhash)
+                    if (shareOrigBytes != null) {
+                        val shareBak = shareBakFile ?: preserveOriginalBundle(HEAD_PKG, shareB.fhash, shareRemote)
+                        val sRes = SkillTimelinePatcher.patchVideoBundleSpeed(shareOrigBytes, spd, preEncodedProvider)
+                        val (shHash, shCrc, shSize) = writePatchedCacheBundle(HEAD_PKG, sRes.bundleBytes)
+                        defUpdates.add(YooManifest.PatchUpdate(shareB, shHash, shCrc, shSize))
+                        val shExtra = JSONObject().apply {
+                            put("speed", spd)
+                            put("syncTimeline", syncTimeline)
+                            put("reencodeSmooth", reencodeSmooth)
+                            put("reencoded", usedReencode)
+                            put("clipName", sRes.clipName)
+                            put("videoKind", "share_skilltimeline")
+                            put("audioMuted", sRes.audioMuted)
+                        }.toString()
+                        upsertRecord(records, HEAD_PKG, pidS, spdLbl, "pet_video", shareB, shHash, shareBak, shExtra)
+                        shareDone = true
+                        if (displayDur <= 0.0) displayDur = sRes.durationSec
+                        audioMutedAny = audioMutedAny || sRes.audioMuted
+                    }
+                } catch (e: Throwable) {
+                    log("[共享视频加速] 跳过精灵 #$pidS 共享视频包：${e.message}")
+                }
+            }
+
+            if (syncTimeline) {
+                try {
+                    val tlName = "skilltimeline_timelines_$pidS"
+                    val tlB = defLm.parsed.bundleByName[tlName]
+                    if (tlB != null) {
+                        val tlRemote = remoteBundleDataPath(HEAD_PKG, tlB.fhash)
+                        val exTl = records.firstOrNull {
+                            it.pkg == HEAD_PKG && it.bundleName == tlName && it.kind == "pet_video"
+                        }
+                        val tlBakFile = exTl?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+                        val tlOrigBytes = tlBakFile?.readBytes() ?: readBundleBytesOrApk(HEAD_PKG, tlB.fhash)
+                        if (tlOrigBytes != null) {
+                            val tlOrigBak = tlBakFile ?: preserveOriginalBundle(HEAD_PKG, tlB.fhash, tlRemote)
+                            val (newTlBytes, cnt) = SkillTimelinePatcher.patchSkillTimelineSpeed(tlOrigBytes, spd)
+                            if (cnt > 0) {
+                                tlPatched = cnt
+                                val (th, tc, tsz) = writePatchedCacheBundle(HEAD_PKG, newTlBytes)
+                                defUpdates.add(YooManifest.PatchUpdate(tlB, th, tc, tsz))
+                                val tlExtra = JSONObject().apply {
+                                    put("speed", spd)
+                                    put("syncTimeline", true)
+                                    put("tlPatched", cnt)
+                                }.toString()
+                                upsertRecord(records, HEAD_PKG, pidS, spdLbl, "pet_video", tlB, th, tlOrigBak, tlExtra)
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    log("[时间轴加速] 跳过精灵 #$pidS 时间轴同步：${e.message}")
+                }
+            }
+
+            if (defUpdates.isNotEmpty()) {
+                commitManifestUpdates(defLm, defUpdates)
+            }
+        }
+
+        if (!petDone && !shareDone) {
+            throw IllegalStateException("精灵 #$pidS 未能成功处理任何视频包")
+        }
+
+        saveActiveSwaps(records)
+        val msg = "精灵 #$pidS 已调至 $spdLbl（约 ${displayDur}s" +
+            when {
+                usedReencode -> "，720p30 流畅重编码"
+                reencodeSmooth && transcodeFailReason != null -> "，转码失败已降级无损改头（$transcodeFailReason）"
+                else -> ""
+            } +
+            (if (shareDone) "，含共享视频包" else "") +
+            (if (audioMutedAny) "，已静音防错位" else "") +
+            (if (tlPatched > 0) "，已同步加速 $tlPatched 条时间轴与录制轨道" else "") +
+            "）"
+        log("[演出倍速] $msg")
+        return msg
+    }
+
+    fun upgradeLegacySpeedVideos(
+        onProgress: (String) -> Unit = {},
+        log: (String) -> Unit = {},
+    ): String {
+        val legacy = listAllPetVideos().filter {
+            it.isModified && kotlin.math.abs(it.speed - 1.0) >= 1e-3 && !it.reencoded
+        }
+        if (legacy.isEmpty()) return "当前没有需要升级的旧版无损改头视频！"
+        var okReenc = 0
+        var failCount = 0
+        for ((idx, item) in legacy.withIndex()) {
+            onProgress("正在升级流畅重编码 (${idx + 1}/${legacy.size}) ${item.name} #${item.pid}...")
+            try {
+                val res = setPetVideoSpeed(item.pid, item.speed, syncTimeline = true, reencodeSmooth = true, log = log)
+                if (res.contains("720p30 流畅重编码")) okReenc++ else failCount++
+            } catch (e: Throwable) {
+                failCount++
+                log("[升级失败] #${item.pid}：${e.message}")
+            }
+        }
+        return if (failCount == 0) {
+            "已将全部 $okReenc 支旧版无损视频升级为 720p·30fps 流畅重编码！"
+        } else {
+            "流畅重编码升级完成：成功 $okReenc / ${legacy.size} 支（失败/降级 $failCount 支，请查看日志）"
+        }
+    }
+
+    fun setAllPetVideosSpeed(
+        speed: Double,
+        syncTimeline: Boolean = true,
+        reencodeSmooth: Boolean = true,
+        onProgress: (String) -> Unit = {},
+        log: (String) -> Unit = {},
+    ): String {
+        val list = listAllPetVideos()
+        if (list.isEmpty()) return "清单中未找到任何技能演出视频。"
+        if (kotlin.math.abs(speed - 1.0) < 1e-3) {
+            val modded = list.filter { it.isModified }
+            if (modded.isEmpty()) return "当前没有需要恢复原速的演出视频。"
+            var okCount = 0
+            for ((idx, item) in modded.withIndex()) {
+                onProgress("正在还原 (${idx + 1}/${modded.size}) ${item.name} #${item.pid}...")
+                restorePetVideo(item.pid, log)
+                okCount++
+            }
+            return "已将全部 $okCount 支已修改演出视频恢复 1x 原速！"
+        }
+        var okCount = 0
+        var failCount = 0
+        val actionWord = if (reencodeSmooth) "正在流畅转码" else "正在处理"
+        for ((idx, item) in list.withIndex()) {
+            onProgress("$actionWord (${idx + 1}/${list.size}) ${item.name} #${item.pid}...")
+            try {
+                setPetVideoSpeed(item.pid, speed, syncTimeline = syncTimeline, reencodeSmooth = reencodeSmooth, log = log)
+                okCount++
+            } catch (e: Throwable) {
+                failCount++
+                log("[演出倍速] 跳过 #${item.pid}：${e.message}")
+            }
+        }
+        val spdText = if (speed == speed.toInt().toDouble()) speed.toInt().toString() else speed.toString()
+        return if (failCount == 0) {
+            "已将全部 $okCount 支演出视频调至 ${spdText}x 倍速！"
+        } else {
+            "已将 $okCount / ${list.size} 支演出视频调至 ${spdText}x 倍速（跳过 $failCount 支，详见日志）"
+        }
+    }
+
+    fun replacePetVideoMp4(
+        pid: String,
+        mp4Bytes: ByteArray,
+        sourceLabel: String = "自定义视频.mp4",
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val pidS = cleanPid(pid)
+        require(Mp4SpeedPatcher.isValidMp4(mp4Bytes)) { "所选文件不是有效的 MP4 视频（缺少 ftyp 头）" }
+        if (bridge.isGameRunning()) {
+            bridge.forceStopGame()
+            Thread.sleep(400)
+        }
+        val petLm = loadManifest(PET_PKG)
+        val (vb, vKind) = findPetVideoBundle(petLm, pidS)
+            ?: throw IllegalArgumentException("精灵 #$pidS 没有配套的技能演出视频包")
+        val vRemote = remoteBundleDataPath(PET_PKG, vb.fhash)
+        val records = loadActiveSwaps()
+
+        val curPetBytes = ensureBundleCached(PET_PKG, vb, log)
+        val origBak = preserveOriginalBundle(PET_PKG, vb.fhash, vRemote)
+        val rep = SkillTimelinePatcher.replaceVideoBundleMp4(curPetBytes, mp4Bytes)
+        val (nh, nc, ns) = writePatchedCacheBundle(PET_PKG, rep.bundleBytes)
+        commitManifestUpdates(petLm, listOf(YooManifest.PatchUpdate(vb, nh, nc, ns)))
+
+        val extra = JSONObject().apply {
+            put("clipName", rep.clipName)
+            put("videoKind", vKind)
+            put("sourceLabel", sourceLabel)
+        }.toString()
+        upsertRecord(records, PET_PKG, pidS, sourceLabel, "pet_video", vb, nh, origBak, extra)
+
+        var shareReplaced = false
+        try {
+            val defLm = loadManifest(HEAD_PKG)
+            val shareName = SHARE_SKILLTIMELINE_VIDEO_FMT.format(pidS)
+            val shareB = defLm.parsed.bundleByName[shareName]
+            if (shareB != null) {
+                val shareBytes = readBundleBytesOrApk(HEAD_PKG, shareB.fhash)
+                if (shareBytes != null) {
+                    val shareBak = preserveOriginalBundle(HEAD_PKG, shareB.fhash, remoteBundleDataPath(HEAD_PKG, shareB.fhash))
+                    val sRep = SkillTimelinePatcher.replaceVideoBundleMp4(shareBytes, mp4Bytes)
+                    val (shHash, shCrc, shSize) = writePatchedCacheBundle(HEAD_PKG, sRep.bundleBytes)
+                    commitManifestUpdates(defLm, listOf(YooManifest.PatchUpdate(shareB, shHash, shCrc, shSize)))
+                    val shExtra = JSONObject().apply {
+                        put("clipName", sRep.clipName)
+                        put("videoKind", "share_skilltimeline")
+                        put("sourceLabel", sourceLabel)
+                    }.toString()
+                    upsertRecord(records, HEAD_PKG, pidS, sourceLabel, "pet_video", shareB, shHash, shareBak, shExtra)
+                    shareReplaced = true
+                }
+            }
+        } catch (e: Throwable) {
+            log("[演出视频替换] 跳过精灵 #$pidS 共享视频包替换：${e.message}")
+        }
+
+        saveActiveSwaps(records)
+        log("[演出视频替换] #$pidS (${vb.name}/${rep.clipName}${if (shareReplaced) " + 共享包" else ""}) ← $sourceLabel (${mp4Bytes.size / 1024} KB)")
+        "精灵 #$pidS 演出视频已替换为「$sourceLabel」${if (shareReplaced) "（含共享视频包）" else ""}，重启游戏生效！"
+    }
+
+    fun restorePetVideo(pid: String, log: (String) -> Unit = {}): String =
+        restore(onlyPid = cleanPid(pid), onlyVideo = true, log = log)
+
+    // ------------------------------------------------------------------
+    // 6. Special Call Swap (ConfigPackage monsters.bytes + pet_skin_poly + atomic Effects aliases)
+    // ------------------------------------------------------------------
+    fun applyPreset4950To1400871(log: (String) -> Unit = {}): String = installSpecialCall(
+        targetPid = "4950",
+        realId = "1400871",
+        transformId = "2900871",
+        polyUpdates = mapOf(1 to "2900871"),
+        headPairs = listOf("4950" to "1400871", "290004950" to "2900871"),
+        presetLabel = "帝皇之戎跨架构→1400871",
+        log = log,
+    )
+
+    fun installSpecialCall(
+        targetPid: String,
+        realId: String,
+        transformId: String? = null,
+        extraMonsterIds: List<String> = emptyList(),
+        polyUpdates: Map<Int, String> = emptyMap(),
+        headPairs: List<Pair<String, String>> = emptyList(),
+        presetLabel: String = "",
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        if (bridge.isGameRunning()) {
+            log("[进程] 检测到赛尔号正在运行，正在自动安全停止游戏...")
+            bridge.forceStopGame()
+            Thread.sleep(400)
+        }
+
+        val tPid = cleanPid(targetPid).toInt()
+        val rId = cleanPid(realId).toInt()
+        val trId = transformId?.trim()?.takeIf { it.isNotEmpty() }?.let { cleanPid(it).toInt() }
+
+        val cfgLm = loadManifest(CONFIG_PKG)
+        val cfgHit = cfgLm.parsed.findAsset(CONFIG_MONSTERS_PATH)
+            ?: cfgLm.parsed.assets.firstOrNull { it.first.lowercase().endsWith("/monsters.bytes") }
+                ?.let { it.first to cfgLm.parsed.bundles[it.second] }
+            ?: throw IllegalStateException("ConfigPackage 中未找到 monsters.bytes")
+        val cfgBundle = cfgHit.second
+        val cfgRemote = remoteBundleDataPath(CONFIG_PKG, cfgBundle.fhash)
+        val cfgBytes = readBundleBytesOrApk(CONFIG_PKG, cfgBundle.fhash)
+            ?: throw IllegalStateException("本地缺少 ConfigPackage 缓存文件")
+        val origCfgBak = preserveOriginalBundle(CONFIG_PKG, cfgBundle.fhash, cfgRemote)
+
+        val uCfg = UnityFsBundle.unpack(cfgBytes)
+        val cfgMain = uCfg.mainSerializedNode()
+        val cfgSf = UnityFsBundle.parseSerializedFile(cfgMain.data)
+        val replacements = LinkedHashMap<Long, ByteArray>()
+
+        val monsterEdits = LinkedHashMap<Int, Pair<Int?, Int?>>()
+        monsterEdits[tPid] = rId to trId
+        for (eidStr in extraMonsterIds) {
+            val eid = cleanPid(eidStr).toInt()
+            monsterEdits[eid] = rId to trId
+        }
+
+        val (monObj, monRaw) = UnityFsBundle.findTextAsset(cfgSf, "monsters")
+            ?: throw IllegalStateException("未在 ConfigPackage 中定位到 monsters TextAsset")
+        replacements[monObj.pathId] = ConfigTables.patchMonstersTextAssetRaw(monRaw, monsterEdits)
+        log("[配置] monsters.bytes 已更新 ${monsterEdits.keys} -> RealId=$rId, Transform=$trId")
+
+        var polyPatched = false
+        if (polyUpdates.isNotEmpty()) {
+            val polyHit = UnityFsBundle.findTextAsset(cfgSf, "pet_skin_poly")
+            if (polyHit != null) {
+                replacements[polyHit.first.pathId] = ConfigTables.patchPolyTextAssetRaw(polyHit.second, polyUpdates)
+                polyPatched = true
+                log("[配置] pet_skin_poly 已更新索引 $polyUpdates")
+            }
+        }
+
+        cfgMain.data = UnityFsBundle.rebuildSerializedFile(cfgSf, replacements)
+        val packedCfg = UnityFsBundle.pack(uCfg)
+        val (ch, cc, csz) = writePatchedCacheBundle(CONFIG_PKG, packedCfg)
+        commitManifestUpdates(cfgLm, listOf(YooManifest.PatchUpdate(cfgBundle, ch, cc, csz)))
+
+        val records = loadActiveSwaps()
+        val cfgLabel = presetLabel.ifEmpty { "改调用 #$rId" + (if (trId != null) "/#$trId" else "") }
+        val cfgExtra = JSONObject().apply {
+            put("realId", rId.toString())
+            if (trId != null) put("transformId", trId.toString())
+            put("extraMonsterIds", JSONArray(extraMonsterIds))
+            put("polyUpdates", JSONObject().apply {
+                polyUpdates.forEach { (k, v) -> put(k.toString(), v) }
+            })
+            put("headPairs", JSONArray().apply {
+                headPairs.forEach { (a, b) -> put(JSONArray(listOf(a, b))) }
+            })
+            if (presetLabel.isNotEmpty()) put("presetLabel", presetLabel)
+        }.toString()
+        upsertRecord(records, CONFIG_PKG, tPid.toString(), cfgLabel, "special_call", cfgBundle, ch, origCfgBak, cfgExtra)
+
+        // Single atomic DefaultPackage transaction: headPairs + SkillTimeline Effects routing aliases
+        val headLm = loadManifest(HEAD_PKG)
+        val headBundleCache = LinkedHashMap<String, Pair<YooManifest.BundleRecord, UnityFsBundle.Bundle>>()
+        val headModTargets = ArrayList<Triple<String, String, YooManifest.BundleRecord>>()
+        val headUpdates = LinkedHashMap<String, Triple<String, String, Long>>()
+        val extraEffectAssets = ArrayList<YooManifest.AssetRecord>()
+        var effectAliasCount = 0
+
+        for ((hTargetRaw, hSrcRaw) in headPairs) {
+            try {
+                val ht = cleanPid(hTargetRaw)
+                val hs = cleanPid(hSrcRaw)
+                val thHit = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(ht)) ?: continue
+                val shHit = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(hs)) ?: continue
+                val thB = thHit.second
+                val shB = shHit.second
+                val srcBytes = readBundleBytesOrApk(HEAD_PKG, shB.fhash) ?: continue
+                val tgtBytes = if (thB.name in headBundleCache) null else readBundleBytesOrApk(HEAD_PKG, thB.fhash)
+                if (thB.name !in headBundleCache && tgtBytes == null) continue
+                preserveOriginalBundle(HEAD_PKG, thB.fhash, remoteBundleDataPath(HEAD_PKG, thB.fhash))
+
+                val srcBundle = UnityFsBundle.unpack(srcBytes)
+                val srcSf = UnityFsBundle.parseSerializedFile(srcBundle.mainSerializedNode().data)
+                val srcTex = UnityFsBundle.listTexture2Ds(srcSf).firstOrNull { it.name == hs } ?: continue
+                val srcBmp = UnityFsBundle.decodeTexture2D(srcBundle, srcTex)
+                val entry = headBundleCache.getOrPut(thB.name) { thB to UnityFsBundle.unpack(tgtBytes!!) }
+                UnityFsBundle.patchTexture2D(entry.second, ht, srcBmp, astcQuality = 20.0f)
+                srcBmp.recycle()
+                headModTargets.add(Triple(ht, getPetName(hs), thB))
+                File(headCacheDir, "$ht.png").delete()
+            } catch (e: Throwable) {
+                log("[头像] 跳过多形态头像同步 $hTargetRaw ← $hSrcRaw：${e.message}")
+            }
+        }
+
+        for ((bname, pair) in headBundleCache) {
+            val (hb, uBundle) = pair
+            val packed = UnityFsBundle.pack(uBundle)
+            val (nh, nc, ns) = writePatchedCacheBundle(HEAD_PKG, packed)
+            headUpdates[bname] = Triple(nh, nc, ns)
+        }
+        for ((ht, skinLbl, hb) in headModTargets) {
+            val bakFile = File(backupDir, "$HEAD_PKG/${hb.fhash.take(2)}/${hb.fhash}/__data")
+            val nh = headUpdates[hb.name]?.first ?: continue
+            upsertRecord(records, HEAD_PKG, ht, skinLbl, "special_call", hb, nh, bakFile)
+        }
+
+        // Inject SkillTimeline Effects routing aliases when target lacks its own effects bundle
+        val srcEffName = "skilltimeline_effects_$rId"
+        val dstEffName = "skilltimeline_effects_$tPid"
+        val srcEffB = headLm.parsed.bundleByName[srcEffName]
+        if (srcEffB != null && headLm.parsed.bundleByName[dstEffName] == null) {
+            val effRemote = remoteBundleDataPath(HEAD_PKG, srcEffB.fhash)
+            val curEffBytes = readBundleBytesOrApk(HEAD_PKG, srcEffB.fhash)
+            if (curEffBytes != null) {
+                val origEffBak = preserveOriginalBundle(HEAD_PKG, srcEffB.fhash, effRemote)
+                val effBundle = UnityFsBundle.unpack(curEffBytes)
+                val addedCnt = UnityFsBundle.addSkillTimelineEffectAliases(effBundle, rId.toString(), tPid.toString())
+                val effNewHash = if (addedCnt > 0) {
+                    val packedEff = UnityFsBundle.pack(effBundle)
+                    val (eh, ec, esz) = writePatchedCacheBundle(HEAD_PKG, packedEff)
+                    headUpdates[srcEffB.name] = Triple(eh, ec, esz)
+                    eh
+                } else {
+                    srcEffB.fhash
+                }
+
+                val srcPrefixLower = "assets/skilltimeline/effects/$rId/"
+                val aliasPaths = ArrayList<String>()
+                for (ar in headLm.parsed.assetRecords) {
+                    if (ar.bundleId == srcEffB.index && ar.assetPath.lowercase().startsWith(srcPrefixLower)) {
+                        val fname = ar.assetPath.substringAfterLast('/')
+                        val aliasPath = "Assets/SkillTimeline/Effects/$tPid/$fname"
+                        aliasPaths.add(aliasPath)
+                        if (headLm.parsed.findAsset(aliasPath) == null) {
+                            extraEffectAssets.add(
+                                YooManifest.AssetRecord(
+                                    address = "",
+                                    assetPath = aliasPath,
+                                    assetGuid = "",
+                                    bundleId = srcEffB.index,
+                                    dependIds = ar.dependIds.copyOf(),
+                                )
+                            )
+                        }
+                    }
+                }
+                if (aliasPaths.isNotEmpty()) {
+                    val effExtra = JSONObject().apply {
+                        put("aliasAssetPaths", JSONArray(aliasPaths))
+                    }.toString()
+                    upsertRecord(records, HEAD_PKG, tPid.toString(), cfgLabel, "special_call", srcEffB, effNewHash, origEffBak, effExtra)
+                    effectAliasCount = aliasPaths.size
+                    log("[时间轴路由] 已为 #$tPid 注入 ${aliasPaths.size} 条 SkillTimeline 演出入口 -> $srcEffName")
+                }
+            } else {
+                log("[时间轴路由] 提示：本地未缓存 $srcEffName，跳过变形前演出路由注入（请先在游戏内查看一次 #$rId）")
+            }
+        }
+
+        if (headUpdates.isNotEmpty() || extraEffectAssets.isNotEmpty()) {
+            if (extraEffectAssets.isNotEmpty()) {
+                commitManifestRebuilt(headLm, headUpdates, extraAssets = extraEffectAssets)
+            } else {
+                val updatesList = headUpdates.entries.mapNotNull { (bname, triple) ->
+                    headLm.parsed.bundleByName[bname]?.let { YooManifest.PatchUpdate(it, triple.first, triple.second, triple.third) }
+                }
+                commitManifestUpdates(headLm, updatesList)
+            }
+            log("[清单] DefaultPackage 已原子更新（头像 ${headModTargets.size} 项，演出路由 $effectAliasCount 条）")
+        }
+
+        saveActiveSwaps(records)
+        buildString {
+            append("多形态改调用已生效：#$tPid → #$rId")
+            if (trId != null) append("（变形 #$trId）")
+            if (polyPatched) append(" · 已同步变身表")
+            if (effectAliasCount > 0) append(" · 已注入 $effectAliasCount 条演出路由")
+            append("，重启游戏生效！")
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 7. Byte-Exact Restore (Single / Video-only / All) + Live Status & Reload
+    // ------------------------------------------------------------------
+    fun restore(
+        onlyPid: String? = null,
+        onlyVideo: Boolean = false,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
         if (bridge.isGameRunning()) {
             log("[进程] 正在安全关闭赛尔号...")
             bridge.forceStopGame()
             Thread.sleep(400)
         }
         val records = loadActiveSwaps()
-        val targets = if (onlyPid != null) records.filter { it.targetPid == onlyPid } else records.toList()
+        val targets = when {
+            onlyPid != null && onlyVideo -> records.filter { it.targetPid == onlyPid && it.kind == "pet_video" }
+            onlyPid != null -> records.filter { it.targetPid == onlyPid && it.kind != "pet_video" }
+            else -> records.toList()
+        }
         if (targets.isEmpty()) return "当前没有需要还原的记录。"
+
+        val keepRecords = if (onlyPid != null) {
+            records.filterNot { it in targets }
+        } else {
+            emptyList()
+        }
+        val sharedActiveBundles = keepRecords.map { it.pkg to it.bundleName }.toSet()
 
         val byPkg = targets.groupBy { it.pkg }
         var restoredBundles = 0
 
         for ((pkg, list) in byPkg) {
             val lm = loadManifest(pkg)
-            val updates = ArrayList<YooManifest.PatchUpdate>()
+            val bundleUpdates = LinkedHashMap<String, Triple<String, String, Long>>()
+            val rmAssetPathsLower = HashSet<String>()
             val seenBundles = HashSet<String>()
+
             for (rec in list) {
+                val aliases = parseExtraJson(rec.extraJson).optJSONArray("aliasAssetPaths")
+                if (aliases != null) {
+                    for (i in 0 until aliases.length()) {
+                        val ap = aliases.optString(i, "")
+                        if (ap.isNotEmpty()) rmAssetPathsLower.add(ap.lowercase())
+                    }
+                }
+                if (onlyPid != null && (pkg to rec.bundleName) in sharedActiveBundles) {
+                    log("[还原] 跳过共享包 $pkg / ${rec.bundleName}（其余活跃记录仍在引用，全部还原可彻底恢复）")
+                    continue
+                }
                 if (!seenBundles.add(rec.bundleName)) continue
-                val b = lm.parsed.bundleByName[rec.bundleName] ?: continue
+                lm.parsed.bundleByName[rec.bundleName] ?: continue
                 val bakFile = File(rec.backupPath)
                 if (bakFile.isFile) {
                     val origBytes = bakFile.readBytes()
@@ -796,19 +1649,181 @@ class AndroidSkinEngine(
                         YooManifest.buildCacheInfoBytes(rec.origFcrc, rec.origFsize),
                     )
                 }
-                updates.add(YooManifest.PatchUpdate(b, rec.origFhash, rec.origFcrc, rec.origFsize))
+                bundleUpdates[rec.bundleName] = Triple(rec.origFhash, rec.origFcrc, rec.origFsize)
                 restoredBundles++
                 log("[还原] $pkg / ${rec.bundleName} -> 官方原版 (${rec.origFhash.take(10)}...)")
             }
-            commitManifestUpdates(lm, updates)
+
+            if (rmAssetPathsLower.isNotEmpty()) {
+                commitManifestRebuilt(lm, bundleUpdates, removeAssetPathsLower = rmAssetPathsLower)
+            } else if (bundleUpdates.isNotEmpty()) {
+                val updatesList = bundleUpdates.entries.mapNotNull { (bn, t) ->
+                    lm.parsed.bundleByName[bn]?.let { YooManifest.PatchUpdate(it, t.first, t.second, t.third) }
+                }
+                commitManifestUpdates(lm, updatesList)
+            }
         }
 
-        if (onlyPid != null) {
-            records.removeAll { it.targetPid == onlyPid }
-        } else {
-            records.clear()
-        }
-        saveActiveSwaps(records)
+        saveActiveSwaps(keepRecords)
         "已逐字节还原 $restoredBundles 个官方资源包！"
+    }
+
+    fun inspectActiveLiveStatus(): Map<String, LiveStatus> {
+        val records = loadActiveSwaps()
+        if (records.isEmpty()) return emptyMap()
+
+        val pkgState = HashMap<String, Pair<LoadedManifest, Set<String>>>()
+        for (pkg in listOf(PET_PKG, HEAD_PKG, CONFIG_PKG)) {
+            try {
+                pkgState[pkg] = loadManifest(pkg) to bridge.listCachedBundleHashes(pkg)
+            } catch (_: Throwable) {
+            }
+        }
+
+        val grouped = records.groupBy { statusKey(it.targetPid, it.kind == "pet_video") }
+        val out = LinkedHashMap<String, LiveStatus>()
+        for ((key, recs) in grouped) {
+            var allLive = true
+            var reason = "已生效"
+            for (r in recs) {
+                val st = pkgState[r.pkg]
+                if (st == null) {
+                    allLive = false; reason = "未找到 ${r.pkg} 清单"; break
+                }
+                val (lm, cachedHashes) = st
+                val b = lm.parsed.bundleByName[r.bundleName]
+                if (b == null) {
+                    allLive = false; reason = "清单缺少资源包"; break
+                }
+                if (r.pkg == PET_PKG) {
+                    if (b.fhash != r.newFhash) {
+                        allLive = false; reason = "清单已被覆写（可能已周更）"; break
+                    }
+                } else {
+                    if (b.fhash == r.origFhash) {
+                        allLive = false; reason = "${r.pkg} 已恢复官方原包"; break
+                    }
+                }
+                if (b.fhash !in cachedHashes && !bridge.exists(remoteBundleDataPath(r.pkg, b.fhash))) {
+                    allLive = false; reason = "本地缓存缺失"; break
+                }
+                val aliases = parseExtraJson(r.extraJson).optJSONArray("aliasAssetPaths")
+                if (aliases != null) {
+                    for (i in 0 until aliases.length()) {
+                        val ap = aliases.optString(i, "")
+                        if (ap.isNotEmpty() && lm.parsed.findAsset(ap) == null) {
+                            allLive = false; reason = "SkillTimeline 路由别名缺失"; break
+                        }
+                    }
+                    if (!allLive) break
+                }
+                if (r.kind == "pet_video") {
+                    val extra = parseExtraJson(r.extraJson)
+                    val isVideoBundle = r.pkg == PET_PKG || extra.optString("videoKind", "") == "share_skilltimeline"
+                    if (isVideoBundle &&
+                        kotlin.math.abs(extra.optDouble("speed", 1.0) - 1.0) >= 1e-3 &&
+                        extra.optBoolean("reencodeSmooth", true) &&
+                        !extra.optBoolean("reencoded", false)
+                    ) {
+                        allLive = false
+                        reason = "旧版无损改头（高倍速易卡顿），请点重载升级 720p·30fps 流畅重编码"
+                        break
+                    }
+                }
+            }
+            out[key] = LiveStatus(allLive, reason)
+        }
+        return out
+    }
+
+    fun reloadActiveItem(targetPid: String, isVideo: Boolean, log: (String) -> Unit = {}): String {
+        val pidS = cleanPid(targetPid)
+        val records = loadActiveSwaps().filter { it.targetPid == pidS && (it.kind == "pet_video") == isVideo }
+        if (records.isEmpty()) return "未找到 #$pidS 的活跃记录。"
+
+        val primary = records.firstOrNull { it.pkg == PET_PKG || it.pkg == CONFIG_PKG } ?: records.first()
+        val extra = parseExtraJson(primary.extraJson)
+        return when (primary.kind) {
+            "pet_video" -> {
+                val spd = extra.optDouble("speed", 0.0)
+                if (spd > 0.0) {
+                    setPetVideoSpeed(
+                        pidS,
+                        spd,
+                        syncTimeline = extra.optBoolean("syncTimeline", true),
+                        reencodeSmooth = extra.optBoolean("reencodeSmooth", true),
+                        log = log,
+                    )
+                } else {
+                    "精灵 #$pidS 为自定义视频替换，请在「演出倍速」页重新选择视频文件。"
+                }
+            }
+            "special_call" -> {
+                val rId = extra.optString("realId", "").ifEmpty {
+                    if (primary.skinLabel.contains("1400871")) "1400871" else ""
+                }
+                if (rId.isEmpty()) {
+                    "精灵 #$pidS 缺少改调用参数，请在「多形态改调用」页重新应用。"
+                } else {
+                    val tfId = extra.optString("transformId", "").ifEmpty { null }
+                    val extraIds = ArrayList<String>()
+                    extra.optJSONArray("extraMonsterIds")?.let { arr ->
+                        for (i in 0 until arr.length()) extraIds.add(arr.getString(i))
+                    }
+                    val poly = LinkedHashMap<Int, String>()
+                    extra.optJSONObject("polyUpdates")?.let { obj ->
+                        obj.keys().forEach { k -> k.toIntOrNull()?.let { poly[it] = obj.getString(k) } }
+                    }
+                    val hp = ArrayList<Pair<String, String>>()
+                    extra.optJSONArray("headPairs")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val pair = arr.optJSONArray(i) ?: continue
+                            if (pair.length() >= 2) hp.add(pair.getString(0) to pair.getString(1))
+                        }
+                    }
+                    installSpecialCall(
+                        targetPid = pidS,
+                        realId = rId,
+                        transformId = tfId,
+                        extraMonsterIds = extraIds,
+                        polyUpdates = poly,
+                        headPairs = hp,
+                        presetLabel = extra.optString("presetLabel", ""),
+                        log = log,
+                    )
+                }
+            }
+            "builtin" -> {
+                val skinObj = listBuiltinSkins().firstOrNull { it.pid == pidS }
+                    ?: return "未找到 #$pidS 对应的内置作者皮肤。"
+                applyBuiltinSkin(skinObj.id, syncHead = records.any { it.pkg == HEAD_PKG }, log = log)
+            }
+            "swap" -> {
+                val skinPid = extra.optString("skinPid", "").ifEmpty {
+                    cachedNameMap.entries.firstOrNull { it.value == primary.skinLabel }?.key ?: ""
+                }
+                if (skinPid.isEmpty()) return "请回到「自由换肤」页重新选择 #$pidS 的目标皮肤。"
+                swapPets(listOf(pidS to skinPid), syncHead = records.any { it.pkg == HEAD_PKG }, log = log)
+            }
+            else -> "该类型记录（${primary.kind}）请在对应工坊页重新写入。"
+        }
+    }
+
+    fun reloadAllInactive(log: (String) -> Unit = {}): String {
+        val status = inspectActiveLiveStatus()
+        val inactive = status.filterValues { !it.live }.keys.toList()
+        if (inactive.isEmpty()) return "全部活跃项均已生效，无需重载！"
+        var count = 0
+        for (k in inactive) {
+            val isVid = k.endsWith("::video")
+            val pid = k.removeSuffix("::video")
+            try {
+                reloadActiveItem(pid, isVid, log)
+                count++
+            } catch (e: Throwable) {
+                log("[重载失败] #$pid: ${e.message}")
+            }
+        }
+        return "已完成重载 $count / ${inactive.size} 项失效修改！"
     }
 }
