@@ -3,7 +3,7 @@
 ![SeerSkin Studio Banner](web/static/notice_banner.jpg)
 
 > 联合制作：**Minakami佑栖** × **哈基米（Gemini）** ｜ 开源协议：MIT  
-> 当前版本：**PC `v1.4.2`** ｜ **Android `v1.1.9`**  
+> 当前版本：**PC `v1.4.3`** ｜ **Android `v1.1.9`**  
 > 成品下载：**[前往 Releases 下载 PC 单文件 EXE 与 Android 原生 APK](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)**
 
 独立开发的 **PC（Windows）+ 手机（Android）** 双端本地换肤与自制皮肤工作台。全程本地离线运行，仅读写本地 YooAsset 资源文件，不读写游戏内存、不触碰网络协议。
@@ -27,7 +27,8 @@
      - **奶龙·始皇帝·嬴政（`#4468`）** — 7 个精修部件（含帝冕奶龙与大笑小金奶龙传国玉玺）
 - **多形态改调用**：支持修改 `ConfigPackage` 的 `monsters.bytes`（`RealId` / `Transform`）与 `pet_skin_poly`；内置 **跨架构 `#4950 帝皇之戎 → #1400871 直至烈阳升起·帝皇之戎` 快捷模板**，自动向 `DefaultPackage` 注入 5 条 `Assets/SkillTimeline/Effects/4950/*.prefab` 路由别名，未拥有皮肤时变形前后双形态均可完整播放次世代动作与 1080p 演出视频，一键还原 100% 字节级无残留。
 - **🍡 苏摩（团子）全能工坊**：
-  - 实时解析 `dango.bytes` / `SomuaModelConfig.bytes`，支持 **73 套独立团子 Spine 与 68 张大作战 `512×407` 立绘**自由互换、自定义立绘与 Spine 贴图注入。
+  - 实时解析 `dango.bytes` / `SomuaModelConfig.bytes`，支持 **73 套独立团子 Spine 与 68 张大作战 `512×407` 立绘**自由互换、自定义立绘与独立团子 Spine 贴图注入。
+  - **大作战总骨架全员自定义贴图与拆件工坊（v1.4.3 新增）**：覆盖 `somuamodel` 全部 **68 只苏摩（含全部 12 只大作战专属新苏摩与多页贴图 `#4169 弑序神罗`）**，支持自动解预乘整页 PNG 导出/预乘回填、按 `.atlas` 自动转正拆解独立部件与动画实时试看，并可与 9 部件 DIY 混血无冲突共存及单条无损还原。
   - 内置离线 **Spine 4.0 WebGL** 播放器，支持 60FPS 全动作预览（总骨架 6 动作 × 5 表情叠加）与一键导出 **透明高清循环 GIF 表情包 / 透明 PNG**（含 3 种浮空聊天气泡）。
   - **9 部件「贴贴混血」DIY 捏团子**：模拟亲代遗传、全图鉴盲盒、自由拼装、本地预设分享码库，支持一键覆写总骨架 `somua.skel`（自动内联 `LinkedMesh` 零错位）。
   - 可视化编辑 300 条随机台词（`dangoAction.bytes`）与 15 条事件文案（`dangoStory.bytes`）。
@@ -58,7 +59,7 @@
 ## 快速使用
 
 ### 方式一：直接下载成品（推荐）
-- **Windows PC**：前往 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`（**v1.4.2**），放任意目录双击即用（单文件无黑窗，首次启动自动检测 `NewSeer` 目录）。
+- **Windows PC**：前往 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`（当前 Latest Release 为 `v1.4.2`；`v1.4.3` 源码已同步 `main`），放任意目录双击即用（单文件无黑窗，首次启动自动检测 `NewSeer` 目录）。
 - **Android 手机 / 模拟器**：在 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio-Android-v1.1.9.apk` 安装。
   - **真机免装 Shizuku（推荐）**：打开软件进入「权限设置」→ 若从未开过开发者模式，先按内置引导点击「前往关于本机」连点 7 下版本号开启；随后点击蓝色按钮 **「免分屏：通知栏配对 / 自动连接」** → 开启「无线调试」开关（**已配对过的手机通知栏会自动捕获最新端口秒连，无需输码**；首次配对点「使用配对码配对设备」，不用分屏、不用关弹窗，直接下拉手机通知栏输入 6 位配对码发送即可自动连接）。若已装 Shizuku 或已 Root 会自动直连，模拟器默认自动直连 `5555` 端口。
   - 提示：仅对本地已缓存的精灵模型生效；未缓存精灵先在游戏内图鉴查看一次即可自动缓存。

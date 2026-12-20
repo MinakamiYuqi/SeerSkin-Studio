@@ -1091,6 +1091,61 @@ html, body {
           </div>
 
           <div class="subpanel sumo-subpanel" id="sumo-sub-custom">
+            <div class="card" style="margin-bottom:14px;background:var(--bg);border:1px solid rgba(59,130,246,0.35)">
+              <div class="card-title" style="font-size:15px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+                <span>✨ 苏摩大作战总骨架自定义贴图 &amp; 按部位拆件工坊（全 68 只 · 含全部 12 只新苏摩）</span>
+                <span class="tag tag-teal">大作战战斗 / 展示直接生效</span>
+              </div>
+              <p class="card-desc">直接针对 <code>somuamodel</code> 总骨架专属图集页操作（其余 67 只独占 1 页，#4169 弑序神罗独占 2 页，不会影响其他苏摩）。导出/拆件已自动解预乘，PS 改绘无暗边；回填默认自动预乘 Alpha。</p>
+
+              <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px">
+                <div style="flex:1;min-width:260px;max-width:440px">
+                  <label class="field-label">目标大作战苏摩（总骨架 68 只全员）</label>
+                  <select class="input" id="sumo-master-tex-sel" onchange="sumoStudio.onMasterTexSomuaChange()"></select>
+                </div>
+                <div style="font-size:12px;color:var(--text-sec);padding-bottom:8px" id="sumo-master-tex-info">正在加载总骨架目录...</div>
+              </div>
+
+              <!-- 模式 A：整页导出 / 回填 -->
+              <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:8px">
+                <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+                  <b style="font-size:13px">模式 A：整页图集导出 / 回填（适合整体调色、PS 整图重绘）</b>
+                  <div class="row" style="gap:8px;flex-wrap:wrap">
+                    <button class="btn btn-sm" onclick="sumoStudio.exportMasterTex()">📤 导出原版图集 PNG（已解预乘）</button>
+                    <button class="btn btn-sm" id="btn-sumo-master-open-exp" style="display:none" onclick="sumoStudio.openMasterExportDir()">📂 打开导出目录</button>
+                  </div>
+                </div>
+                <div id="sumo-master-tex-pages-list" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px"></div>
+                <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                    <input type="checkbox" id="sumo-master-chk-pma" checked /> 预乘 Alpha (pma:true，防边缘黑边，推荐保持勾选)
+                  </label>
+                  <button class="btn btn-primary btn-sm" id="btn-sumo-master-apply-tex" onclick="sumoStudio.applyMasterTex()">⚡ 回填到大作战总骨架</button>
+                </div>
+              </div>
+
+              <!-- 模式 B：按 .atlas 拆解独立部件工坊 -->
+              <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:14px">
+                <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+                  <b style="font-size:13px">模式 B：按 .atlas 拆解独立部件工坊（自动转正 + 动画实时试看）</b>
+                  <div class="row" style="gap:6px;flex-wrap:wrap">
+                    <button class="btn btn-sm" onclick="sumoStudio.splitMasterParts()">🧩 一键按 .atlas 拆解部件</button>
+                    <button class="btn btn-sm" onclick="sumoStudio.refreshMasterParts()">🔄 刷新目录变更</button>
+                    <button class="btn btn-sm" id="btn-sumo-master-parts-dir" style="display:none" onclick="sumoStudio.openMasterPartsDir()">📂 打开部件目录</button>
+                    <button class="btn btn-sm" id="btn-sumo-master-modonly" onclick="sumoStudio.toggleMasterPartsModOnly()">仅看已修改</button>
+                  </div>
+                </div>
+                <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+                  <div style="font-size:12px;color:var(--text-sec)" id="sumo-master-parts-tip">切换苏摩仅查看已有拆件记录（不会误覆盖已改部件）；首次请点击「一键按 .atlas 拆解部件」。</div>
+                  <div class="row" style="gap:6px;flex-wrap:wrap">
+                    <button class="btn btn-sm btn-teal" onclick="sumoStudio.previewMasterPartsInAnim()">🎬 动画舞台试看已改贴图</button>
+                    <button class="btn btn-sm btn-primary" onclick="sumoStudio.applyMasterPartsToGame()">⚡ 重拼并写入大作战</button>
+                  </div>
+                </div>
+                <div id="sumo-master-parts-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:9px;max-height:420px;overflow-y:auto;padding-right:4px"></div>
+              </div>
+            </div>
+
             <div class="grid-2">
               <div class="card" style="margin-bottom:0;background:var(--bg)">
                 <div class="card-title" style="font-size:14px">🖼️ 自定义大作战 / 图鉴静态立绘 (512×407)</div>
@@ -1107,10 +1162,10 @@ html, body {
               </div>
 
               <div class="card" style="margin-bottom:0;background:var(--bg)">
-                <div class="card-title" style="font-size:14px">🎨 苏摩动态 Spine 贴图导出 / 回填</div>
-                <p class="card-desc">导出任意团子的 Spine 贴图 PNG 用 PS 改绘，再一键回填（自动适配预乘 Alpha）。</p>
+                <div class="card-title" style="font-size:14px">🎨 老版独立团子包 Spine 贴图导出 / 回填</div>
+                <p class="card-desc">仅修改老版团子屋独立包（<code>art_ui_tuanzi_*</code>，含幼年/少年态）；大作战战斗动态贴图请使用上方总骨架工坊。</p>
                 <div style="margin-bottom:10px">
-                  <label class="field-label">目标团子 Spine</label>
+                  <label class="field-label">目标独立团子 Spine（73只老包）</label>
                   <select class="input" id="sumo-sel-spine"></select>
                 </div>
                 <div class="row" style="margin-bottom:10px">
@@ -1125,7 +1180,7 @@ html, body {
                   <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
                     <input type="checkbox" id="sumo-chk-pma" checked /> 预乘 Alpha (pma:true，防边缘黑边)
                   </label>
-                  <button class="btn btn-primary btn-sm" onclick="doSumoCustomSpine()">⚡ 回填 Spine 贴图</button>
+                  <button class="btn btn-primary btn-sm" onclick="doSumoCustomSpine()">⚡ 回填独立团子贴图</button>
                 </div>
               </div>
             </div>
@@ -1140,6 +1195,10 @@ html, body {
                   <canvas id="sumo-anim-canvas" width="440" height="440"></canvas>
                 </div>
                 <div style="font-size:12px;color:var(--text-sec);margin-top:8px" id="sumo-anim-status">切换到此页签自动加载 Spine 4.0 总骨架...</div>
+                <div id="sumo-anim-override-bar" style="display:none;margin-top:8px;padding:7px 10px;border-radius:9px;background:rgba(20,184,166,0.14);border:1px solid rgba(20,184,166,0.45);font-size:12px;align-items:center;justify-content:space-between;gap:8px">
+                  <span id="sumo-anim-override-lbl">🎨 正在试看工坊未写入贴图</span>
+                  <button class="btn btn-sm" onclick="sumoStudio.clearMasterPartsPreview()">切回游戏实时贴图</button>
+                </div>
                 <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
                   <button class="btn btn-sm" id="btn-anim-play" onclick="sumoStudio.toggleStagePlay('anim')">⏸ 暂停</button>
                   <label style="font-size:12px;display:flex;align-items:center;gap:4px">缩放
@@ -1867,7 +1926,7 @@ html, body {
           <div class="notice-banner-box" style="max-height:220px">
             <img src="/static/notice_banner.jpg" alt="SeerSkin Studio 公告配图" />
             <div class="notice-banner-overlay">
-              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.4.2</div>
+              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.4.3</div>
               <div style="font-size:20px;font-weight:800;color:#fff;margin-bottom:6px">公告与联合制作说明</div>
               <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">联合制作：<b style="color:#fde68a">Minakami佑栖</b> × <b style="color:#c4b5fd">哈基米（Gemini）</b></div>
               <div>
@@ -1924,7 +1983,7 @@ html, body {
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.4.2</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.4.3</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -1935,7 +1994,7 @@ html, body {
     <div class="notice-body">
       <ul class="notice-list">
         <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复。</li>
-        <li><b>全玩法覆盖</b>：现已全面支持<b>精灵换肤与自制工坊（含次世代 SkillTimeline Spine 4.0 预览/拆件与 1080p 技能演出视频替换）</b>、<b>🍡 苏摩团子动态 Spine / 大作战立绘换肤</b>，以及<b>🃏 群星牌 3D 棋盘 / 24 位小小精灵 / 410 张卡面与异画 / 55 位赛尔换肤</b>！</li>
+        <li><b>全玩法覆盖</b>：现已全面支持<b>精灵换肤与自制工坊（含次世代 SkillTimeline Spine 4.0 预览/拆件与 1080p 技能演出视频替换）</b>、<b>🍡 苏摩大作战总骨架 68 只全员自定义贴图与按部位拆件工坊（含全部 12 只新苏摩与多页贴图）</b>、<b>老版独立团子动态 Spine / 大作战立绘换肤</b>，以及<b>🃏 群星牌 3D 棋盘 / 24 位小小精灵 / 410 张卡面与异画 / 55 位赛尔换肤</b>！</li>
         <li><b>彩蛋皮肤合集</b>：「🎨 自制皮肤工坊 → ✨ 作者自制」内置 3 款自制奶龙联动皮肤（东辉 / 盖亚 / 嬴政），欢迎先试看动画再一键体验！</li>
         <li><b>使用提醒</b>：写入皮肤前请先关闭赛尔号客户端，替换完成后重启游戏生效；若游戏周更重置清单，可在「📦 已生效 &amp; 方案」一键重施。</li>
       </ul>
@@ -2038,7 +2097,8 @@ document.querySelectorAll(".sumo-subtab").forEach(btn => {
     const catCard = document.getElementById("sumo-catalog-card");
     if (catCard) catCard.style.display = (sub === "swap" || sub === "custom") ? "block" : "none";
     if (window.sumoStudio) {
-      if (sub === "anim") window.sumoStudio.initSumoAnimTab();
+      if (sub === "custom") window.sumoStudio.initSumoCustomMasterUI();
+      else if (sub === "anim") window.sumoStudio.initSumoAnimTab();
       else if (sub === "diy") window.sumoStudio.initSumoDiyTab();
       else if (sub === "dialogues") window.sumoStudio.initSumoDialoguesTab(false);
     }
@@ -3739,6 +3799,7 @@ function renderExtraActiveListInto(elId, entries, emptyText) {
     sumo_portrait_swap: ["苏摩立绘", "tag-ok"],
     sumo_portrait_custom: ["自制立绘", "tag-teal"],
     sumo_spine_custom: ["自制Spine贴图", "tag-teal"],
+    sumo_master_tex_custom: ["大作战自制贴图", "tag-teal"],
     sumo_diy: ["DIY混血", "tag-skin"],
     sumo_dialogue_action: ["随机台词", "tag-teal"],
     sumo_dialogue_story: ["事件文案", "tag-teal"],
@@ -3800,6 +3861,9 @@ async function reloadExtraOne(entryId) {
     const res = await api("extra_reload", { entry_id: entryId, force: true });
     MODE_IMG_BUST++;
     renderState(res.state);
+    if (window.sumoStudio && window.sumoStudio.invalidateMasterCache) {
+      window.sumoStudio.invalidateMasterCache();
+    }
     if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
       window.lhStudio.syncAfterStateChange(true);
     }
@@ -3814,6 +3878,9 @@ async function reloadExtraDomain(domain) {
     const res = await api("extra_reload", { domain: domain || "", force: true });
     MODE_IMG_BUST++;
     renderState(res.state);
+    if (window.sumoStudio && window.sumoStudio.invalidateMasterCache) {
+      window.sumoStudio.invalidateMasterCache();
+    }
     if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
       window.lhStudio.syncAfterStateChange(true);
     }
@@ -3833,6 +3900,9 @@ async function restoreExtraOne(entryId) {
     const res = await api("extra_restore_one", { entry_id: entryId });
     MODE_IMG_BUST++;
     renderState(res.state);
+    if (window.sumoStudio && window.sumoStudio.invalidateMasterCache) {
+      window.sumoStudio.invalidateMasterCache();
+    }
     if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
       window.lhStudio.syncAfterStateChange(true);
     }
@@ -3848,6 +3918,9 @@ async function restoreExtraDomain(domain) {
     const res = await api("extra_restore_all", { domain });
     MODE_IMG_BUST++;
     renderState(res.state);
+    if (window.sumoStudio && window.sumoStudio.invalidateMasterCache) {
+      window.sumoStudio.invalidateMasterCache();
+    }
     if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
       window.lhStudio.syncAfterStateChange(true);
     }

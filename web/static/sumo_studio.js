@@ -69,6 +69,9 @@
       this.lastTime = 0;
       this.bubbleText = "";
       this.onReady = null;
+      this.overrideSid = "";
+      this.overridePages = new Set();
+      this.texBust = 1;
     }
 
     initGL() {
@@ -278,9 +281,23 @@
       this.skeleton.setSlotsToSetupPose();
       this.setMasterAnim(this.curAction, this.curExpr);
 
-      await this.ensurePagesLoaded(Array.from(pagesToLoad), (pn) => `/api/sumo_master/tex/${encodeURIComponent(pn)}?v=${MASTER_META?.fhash || 1}`);
+      await this.ensurePagesLoaded(Array.from(pagesToLoad), (pn) => {
+        if (this.overrideSid && this.overridePages && this.overridePages.has(pn)) {
+          return `/api/sumo_master/tex/${encodeURIComponent(pn)}?override_sid=${encodeURIComponent(this.overrideSid)}&t=${this.texBust}`;
+        }
+        return `/api/sumo_master/tex/${encodeURIComponent(pn)}?v=${MASTER_META?.fhash || 1}&t=${this.texBust}`;
+      });
       this.recomputeBounds();
       this.renderOnce();
+    }
+
+    forceReloadPages(pageNames) {
+      if (!pageNames || !pageNames.length) return;
+      for (const pn of pageNames) {
+        this.loadedPages.delete(pn);
+        this.loadingPages.delete(pn);
+      }
+      this.texBust++;
     }
 
     setMasterAnim(actionName, exprName) {
@@ -1606,8 +1623,398 @@
     toast(`已将「${entry.label || entry.target}」的 9 部件配方载入 DIY 工坊，可继续微调或保存预设！`);
   }
 
+  // -----------------------------------------------------------------------
+  // TAB 2 (Top Card): Master Rig 68-Somua Custom Texture & Parts Workshop
+  // -----------------------------------------------------------------------
+  let MASTER_TEX_INITED = false;
+  let MASTER_TEX_EXPORT_DIR = "";
+  let MASTER_PARTS_META = null;
+  let MASTER_PARTS_MOD_ONLY = false;
+  let MASTER_PARTS_BUST = 1;
+
+  function invalidateMasterCache() {
+    MASTER_META = null;
+    MASTER_SKEL_BYTES = null;
+    MASTER_ATLAS_TEXT = null;
+    for (const key of Object.keys(STAGES)) {
+      const st = STAGES[key];
+      if (!st) continue;
+      st._disposeCurrentAtlas();
+      if (st.mode === "master") {
+        st.skeletonData = null;
+        st.skeleton = null;
+        st.state = null;
+      }
+      st.texBust = (st.texBust || 1) + 1;
+    }
+  }
+
+  function _getSelectedMasterTexSomua() {
+    const sel = document.getElementById("sumo-master-tex-sel");
+    const sid = sel ? String(sel.value || "").trim() : "";
+    const meta = (MASTER_META?.somuas || []).find((x) => String(x.id) === sid);
+    return { sid, meta };
+  }
+
+  function _renderMasterTexPageInputs(meta, prefillByTex = null) {
+    const box = document.getElementById("sumo-master-tex-pages-list");
+    if (!box) return;
+    if (!meta || !(meta.own_pages || []).length) {
+      box.innerHTML = `<div style="font-size:12px;color:var(--text-muted)">该苏摩未匹配到专属图集页。</div>`;
+      return;
+    }
+    const pages = meta.own_pages;
+    box.innerHTML = pages
+      .map((pg) => {
+        const stem = pg.replace(/\.png$/i, "");
+        const pre = prefillByTex && prefillByTex[stem] ? prefillByTex[stem] : "";
+        return `
+          <div class="row" style="gap:8px;align-items:center">
+            <span class="tag tag-teal" style="min-width:104px;justify-content:center">${esc(stem)}</span>
+            <input class="input sumo-mtex-path-in" data-tex-name="${esc(stem)}" style="flex:1" placeholder="选择改好的 ${esc(stem)}.png..." value="${esc(pre)}" />
+            <button class="btn btn-sm" onclick="sumoStudio.browseMasterTexFile('${esc(stem)}')">📁 选择 PNG</button>
+          </div>`;
+      })
+      .join("");
+  }
+
+  function browseMasterTexFile(texName) {
+    const inp = document.querySelector(`.sumo-mtex-path-in[data-tex-name="${texName}"]`);
+    if (!inp) return;
+    api("browse_file", { kind: "png", initial_dir: inp.value || MASTER_TEX_EXPORT_DIR || "" })
+      .then((res) => {
+        if (!res.cancelled && res.path) inp.value = res.path;
+      })
+      .catch((e) => toast(e.message, true));
+  }
+
+  async function initSumoCustomMasterUI() {
+    const sel = document.getElementById("sumo-master-tex-sel");
+    if (!sel) return;
+    const infoEl = document.getElementById("sumo-master-tex-info");
+    try {
+      await ensureMasterAssetsLoaded();
+      const prev = sel.value;
+      const somuas = MASTER_META?.somuas || [];
+      sel.innerHTML = somuas
+        .map((s) => {
+          const pages = s.own_pages || [];
+          const newTag = s.has_tuanzi ? "" : " · [新/仅大作战]";
+          const pgTag = pages.length > 1 ? ` · ${pages.length}页` : "";
+          return `<option value="${esc(s.id)}" data-name="${esc(s.name)}">${esc(s.name)} (#${esc(s.id)})${newTag}${pgTag}</option>`;
+        })
+        .join("");
+      if (prev && somuas.some((x) => String(x.id) === prev)) {
+        sel.value = prev;
+      } else if (!MASTER_TEX_INITED) {
+        // Default to first battle-only new Somua (e.g. #4554 or first available) for quick discovery
+        const firstNew = somuas.find((x) => !x.has_tuanzi) || somuas[0];
+        if (firstNew) sel.value = String(firstNew.id);
+      }
+      attachSearchSelect(sel, "搜索大作战苏摩名称或编号（含新苏摩）...");
+      MASTER_TEX_INITED = true;
+      await onMasterTexSomuaChange();
+    } catch (e) {
+      if (infoEl) infoEl.textContent = "加载总骨架失败：" + e.message;
+      toast(e.message, true);
+    }
+  }
+
+  async function onMasterTexSomuaChange() {
+    const { sid, meta } = _getSelectedMasterTexSomua();
+    const infoEl = document.getElementById("sumo-master-tex-info");
+    const openExpBtn = document.getElementById("btn-sumo-master-open-exp");
+    MASTER_TEX_EXPORT_DIR = "";
+    if (openExpBtn) openExpBtn.style.display = "none";
+    if (!meta) {
+      if (infoEl) infoEl.textContent = "请选择苏摩";
+      _renderMasterTexPageInputs(null);
+      _renderMasterPartsGrid(null);
+      return;
+    }
+    const pages = meta.own_pages || [];
+    if (infoEl) {
+      infoEl.innerHTML = `${meta.has_tuanzi ? "老/新双套" : "<b style='color:#2dd4bf'>大作战专属新苏摩</b>"} · 专属图集页：<code>${esc(pages.join(", "))}</code> · 部件数：<b>${meta.own_region_count || 0}</b>`;
+    }
+    _renderMasterTexPageInputs(meta);
+    // Strictly read-only status load on switch (never auto re-split/overwrite!)
+    await refreshMasterParts(true);
+  }
+
+  async function exportMasterTex() {
+    const { sid, meta } = _getSelectedMasterTexSomua();
+    if (!sid || !meta) return toast("请先选择目标大作战苏摩", true);
+    try {
+      const res = await api("sumo_master_export_tex", { somua_id: sid, unpremultiply: true });
+      MASTER_TEX_EXPORT_DIR = res.out_dir || "";
+      const openBtn = document.getElementById("btn-sumo-master-open-exp");
+      if (openBtn) openBtn.style.display = MASTER_TEX_EXPORT_DIR ? "inline-flex" : "none";
+      const prefill = {};
+      for (const t of res.textures || []) {
+        prefill[t.name] = t.file;
+      }
+      _renderMasterTexPageInputs(meta, prefill);
+      toast(`已导出 ${meta.name}(#${sid}) 的 ${(res.textures || []).length} 张直通 Alpha 图集 PNG，改完直接点回填！`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+    if (typeof pollLogs === "function") pollLogs();
+  }
+
+  async function openMasterExportDir() {
+    if (!MASTER_TEX_EXPORT_DIR) return;
+    try {
+      await api("open_folder", { path: MASTER_TEX_EXPORT_DIR });
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  async function applyMasterTex() {
+    const { sid, meta } = _getSelectedMasterTexSomua();
+    if (!sid || !meta) return toast("请先选择目标大作战苏摩", true);
+    const tex_paths = {};
+    document.querySelectorAll(".sumo-mtex-path-in").forEach((inp) => {
+      const tn = inp.dataset.texName;
+      const val = String(inp.value || "").trim();
+      if (tn && val) tex_paths[tn] = val;
+    });
+    if (!Object.keys(tex_paths).length) {
+      return toast("请先导出或为至少一张图集页选择改好的 PNG 文件", true);
+    }
+    const premultiply_alpha = !!document.getElementById("sumo-master-chk-pma")?.checked;
+    const btn = document.getElementById("btn-sumo-master-apply-tex");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("sumo_master_custom_tex", {
+        somua_id: sid,
+        display_name: meta.name,
+        tex_paths,
+        premultiply_alpha,
+      });
+      invalidateMasterCache();
+      if (typeof MODE_IMG_BUST !== "undefined") MODE_IMG_BUST++;
+      if (typeof renderState === "function") renderState(res.state);
+      toast(`已成功回填 ${meta.name}(#${sid}) 大作战贴图（${Object.keys(tex_paths).length} 页），重启游戏即可生效！`);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+      if (typeof pollLogs === "function") pollLogs();
+    }
+  }
+
+  function _renderMasterPartsGrid(meta) {
+    MASTER_PARTS_META = meta || null;
+    const grid = document.getElementById("sumo-master-parts-grid");
+    const tip = document.getElementById("sumo-master-parts-tip");
+    const dirBtn = document.getElementById("btn-sumo-master-parts-dir");
+    if (!grid || !tip) return;
+
+    if (!meta || !(meta.parts || []).length) {
+      if (dirBtn) dirBtn.style.display = "none";
+      tip.textContent = "切换苏摩仅查看已有拆件记录（不会误覆盖已改部件）；首次请点击「一键按 .atlas 拆解部件」。";
+      grid.innerHTML = `<div style="grid-column:1/-1;color:var(--text-muted);font-size:12.5px;padding:8px 0">当前苏摩尚未拆解部件。</div>`;
+      return;
+    }
+
+    if (dirBtn) dirBtn.style.display = "inline-flex";
+    const allParts = meta.parts || [];
+    const shown = MASTER_PARTS_MOD_ONLY ? allParts.filter((p) => p.changed) : allParts;
+    tip.innerHTML = `已加载 <b>${esc(meta.name || meta.somua_id)} (#${esc(meta.somua_id)})</b>：共 <b>${allParts.length}</b> 个部件（已修改 <b style="color:${meta.changed_count ? "#2dd4bf" : "inherit"}">${meta.changed_count || 0}</b> 个，涉及 <code>${esc((meta.textures || []).join(", "))}</code>）`;
+    if (!shown.length) {
+      grid.innerHTML = `<div style="grid-column:1/-1;color:var(--text-muted);font-size:12.5px;padding:8px 0">暂无已修改部件。可点部件卡「替换 PNG」或直接打开部件目录用 PS 编辑后点「刷新目录变更」。</div>`;
+      return;
+    }
+    grid.innerHTML = shown
+      .map((p) => {
+        const imgUrl = `/api/sumo_master/part_img/${encodeURIComponent(meta.somua_id)}/${encodeURIComponent(p.filename)}?t=${MASTER_PARTS_BUST}`;
+        const border = p.changed ? "border-color:#14b8a6;background:rgba(20,184,166,0.08)" : "";
+        const badge = p.changed
+          ? `<span class="tag tag-teal" style="font-size:10px;padding:1px 5px">已改</span>`
+          : p.rotate
+            ? `<span style="font-size:10px;color:var(--text-muted)">已转正 ${p.rotate}°</span>`
+            : `<span style="font-size:10px;color:var(--text-muted)">原向</span>`;
+        return `
+          <div style="border:1px solid var(--border);border-radius:10px;padding:7px;display:flex;flex-direction:column;gap:5px;${border}">
+            <div style="height:82px;border-radius:7px;background:repeating-conic-gradient(rgba(148,163,184,0.16) 0% 25%, transparent 0% 50%) 50% / 14px 14px;display:flex;align-items:center;justify-content:center;overflow:hidden">
+              <img src="${imgUrl}" loading="lazy" style="max-width:100%;max-height:100%;object-fit:contain" alt="${esc(p.short_name || p.name)}" />
+            </div>
+            <div style="font-size:11.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.name)}">${esc(p.short_name || p.name)}</div>
+            <div class="row" style="justify-content:space-between;font-size:10.5px;color:var(--text-sec)">
+              <span>${p.w}×${p.h}</span>
+              ${badge}
+            </div>
+            <button class="btn btn-sm" style="justify-content:center;padding:3px 6px;font-size:11px" onclick="sumoStudio.replaceMasterPart('${esc(p.filename)}')">替换 PNG</button>
+          </div>`;
+      })
+      .join("");
+  }
+
+  async function splitMasterParts() {
+    const { sid, meta } = _getSelectedMasterTexSomua();
+    if (!sid || !meta) return toast("请先选择目标大作战苏摩", true);
+    if (MASTER_PARTS_META && String(MASTER_PARTS_META.somua_id) === sid && (MASTER_PARTS_META.changed_count || 0) > 0) {
+      if (!confirm(`检测到 ${meta.name}(#${sid}) 已有 ${MASTER_PARTS_META.changed_count} 个已修改部件，重新拆解将覆盖这些文件，确定继续吗？`)) {
+        return;
+      }
+    }
+    try {
+      const res = await api("sumo_master_split_parts", { somua_id: sid });
+      MASTER_PARTS_BUST++;
+      _renderMasterPartsGrid(res.meta);
+      toast(`已拆解 ${meta.name}(#${sid}) 共 ${(res.meta?.parts || []).length} 个直通 Alpha 转正部件！`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+    if (typeof pollLogs === "function") pollLogs();
+  }
+
+  async function refreshMasterParts(silent = false) {
+    const { sid } = _getSelectedMasterTexSomua();
+    if (!sid) return;
+    try {
+      const res = await api("sumo_master_refresh_parts", { somua_id: sid });
+      MASTER_PARTS_BUST++;
+      _renderMasterPartsGrid(res.meta);
+      if (!silent) {
+        if (res.meta) toast(`已刷新：检测到 ${res.meta.changed_count || 0} 个已修改部件`);
+        else toast("尚未拆解该苏摩部件", true);
+      }
+    } catch (e) {
+      if (!silent) toast(e.message, true);
+    }
+  }
+
+  function toggleMasterPartsModOnly() {
+    MASTER_PARTS_MOD_ONLY = !MASTER_PARTS_MOD_ONLY;
+    const btn = document.getElementById("btn-sumo-master-modonly");
+    if (btn) btn.classList.toggle("active", MASTER_PARTS_MOD_ONLY);
+    _renderMasterPartsGrid(MASTER_PARTS_META);
+  }
+
+  async function replaceMasterPart(filename) {
+    const { sid } = _getSelectedMasterTexSomua();
+    if (!sid) return;
+    try {
+      const res = await api("sumo_master_replace_part", { somua_id: sid, filename });
+      if (res.cancelled) return;
+      MASTER_PARTS_BUST++;
+      _renderMasterPartsGrid(res.meta);
+      toast(`已替换部件 ${filename}，可点「动画舞台试看已改贴图」预览效果！`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+    if (typeof pollLogs === "function") pollLogs();
+  }
+
+  async function openMasterPartsDir() {
+    if (!MASTER_PARTS_META?.parts_dir) return;
+    try {
+      await api("open_folder", { path: MASTER_PARTS_META.parts_dir });
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  function _syncOverrideBar(sid, labelName) {
+    const bar = document.getElementById("sumo-anim-override-bar");
+    const lbl = document.getElementById("sumo-anim-override-lbl");
+    if (!bar) return;
+    if (sid) {
+      bar.style.display = "flex";
+      if (lbl) lbl.textContent = `🎨 正在试看工坊未写入贴图：${labelName || "#" + sid}`;
+    } else {
+      bar.style.display = "none";
+    }
+  }
+
+  async function previewMasterPartsInAnim() {
+    const { sid, meta } = _getSelectedMasterTexSomua();
+    if (!sid || !meta) return toast("请先选择目标大作战苏摩", true);
+    try {
+      const res = await api("sumo_master_preview_parts", { somua_id: sid });
+      const pages = res.pages || [];
+      const animTab = document.querySelector('.sumo-subtab[data-sumosub="anim"]');
+      if (animTab) animTab.click();
+      await initSumoAnimTab();
+      const modeSel = document.getElementById("sumo-anim-mode");
+      if (modeSel && modeSel.value !== "master") {
+        modeSel.value = "master";
+      }
+      const mSel = document.getElementById("sumo-anim-sel-master");
+      if (mSel) {
+        mSel.value = sid;
+        syncSearchSelect(mSel);
+      }
+      const stage = getStage("anim", "sumo-anim-canvas");
+      stage.overrideSid = sid;
+      stage.overridePages = new Set(pages);
+      stage.forceReloadPages(pages);
+      _syncOverrideBar(sid, meta.name);
+      await loadSelectedAnimSumo();
+      toast(`已载入 ${meta.name}(#${sid}) 工坊试看贴图（共改 ${(res.changed_parts || []).length} 个部件），可切换动作/表情检查！`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+    if (typeof pollLogs === "function") pollLogs();
+  }
+
+  async function clearMasterPartsPreview() {
+    const stage = getStage("anim", "sumo-anim-canvas");
+    const prevPages = Array.from(stage.overridePages || []);
+    stage.overrideSid = "";
+    stage.overridePages = new Set();
+    if (prevPages.length) stage.forceReloadPages(prevPages);
+    _syncOverrideBar("", "");
+    await loadSelectedAnimSumo();
+    toast("已切回游戏实时贴图");
+  }
+
+  async function applyMasterPartsToGame() {
+    const { sid, meta } = _getSelectedMasterTexSomua();
+    if (!sid || !meta) return toast("请先选择目标大作战苏摩", true);
+    const premultiply_alpha = !!document.getElementById("sumo-master-chk-pma")?.checked;
+    try {
+      const res = await api("sumo_master_apply_parts", {
+        somua_id: sid,
+        display_name: meta.name,
+        premultiply_alpha,
+      });
+      invalidateMasterCache();
+      const stage = STAGES["anim"];
+      if (stage && stage.overrideSid === sid) {
+        stage.overrideSid = "";
+        stage.overridePages = new Set();
+        _syncOverrideBar("", "");
+      }
+      if (typeof MODE_IMG_BUST !== "undefined") MODE_IMG_BUST++;
+      if (typeof renderState === "function") renderState(res.state);
+      const chg = (res.result?.changed_parts || []).length;
+      toast(`已将 ${meta.name}(#${sid}) 重拼并写入大作战总骨架（含 ${chg} 个已改部件），重启游戏生效！`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+    if (typeof pollLogs === "function") pollLogs();
+  }
+
   // Expose public API for inline onclick handlers
   window.sumoStudio = {
+    invalidateMasterCache,
+    initSumoCustomMasterUI,
+    onMasterTexSomuaChange,
+    browseMasterTexFile,
+    exportMasterTex,
+    openMasterExportDir,
+    applyMasterTex,
+    splitMasterParts,
+    refreshMasterParts,
+    toggleMasterPartsModOnly,
+    replaceMasterPart,
+    openMasterPartsDir,
+    previewMasterPartsInAnim,
+    clearMasterPartsPreview,
+    applyMasterPartsToGame,
     loadActiveDiyIntoWorkshop,
     initSumoAnimTab,
     onAnimSourceModeChange,

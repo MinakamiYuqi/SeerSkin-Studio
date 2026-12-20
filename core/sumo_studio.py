@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime
+import hashlib
 import io
 import json
 import math
@@ -13,7 +14,7 @@ import re
 import struct
 import threading
 import uuid
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageDraw, ImageFont
 import UnityPy
@@ -22,7 +23,14 @@ from . import game_env as ge
 from . import modes_catalog as mc
 from . import yoo_manifest as ym
 
+LogFn = Callable[[str], None]
+
 SOMUA_MASTER_BUNDLE = "defaultpackage_share_assets_game_spine_somuamodel.bundle"
+MASTER_NON_NUMERIC_PREFIXES: Dict[str, str] = {
+    "2652": "tianxie",
+    "3788": "hunyuan",
+    "999999": "sp_0",
+}
 
 SOMUA_PARTS: List[Tuple[str, str]] = [
     ("body", "身体"),
@@ -842,6 +850,19 @@ def _load_master_bundle_cached(game_root: str) -> Dict[str, Any]:
     parsed = _Spine4BinInspector(skel_bytes).parse()
     pages, region_to_page = _parse_atlas_pages_and_regions(atlas_text)
 
+    # Parse full atlas regions once to build immutable region-prefix ownership
+    # (immune to any active sumo_diy skin remaps in somua.skel!)
+    from . import littlehero_studio as lhs
+    atlas_pages_info, atlas_regions = lhs.parse_spine_atlas_regions(atlas_text)
+    regions_by_prefix: Dict[str, List[Dict[str, Any]]] = {}
+    for reg in atlas_regions:
+        if reg["page"] == "somua.png":
+            continue
+        rname = str(reg["name"])
+        if "/" in rname:
+            pref = rname.split("/", 1)[0]
+            regions_by_prefix.setdefault(pref, []).append(reg)
+
     # Map somua_id -> {part: {non_empty: bool, pages: [page_name, ...]}}
     somua_parts_map: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for s in parsed["skins"]:
@@ -887,6 +908,15 @@ def _load_master_bundle_cached(game_root: str) -> Dict[str, Any]:
             for pg in pi["pages"]:
                 if pg not in all_pages:
                     all_pages.append(pg)
+
+        own_prefix, own_pages, own_regions = _resolve_master_somua_prefix_and_pages(
+            regions_by_prefix, part_pages, sid
+        )
+        tuanzi_res = str(d.get("res") or "").strip() if d else ""
+        has_tuanzi = bool(
+            (tuanzi_res and f"art_ui_tuanzi_{tuanzi_res}" in dm.bundle_by_name)
+            or (f"art_ui_tuanzi_dango_{sid}" in dm.bundle_by_name)
+        )
         somuas.append(
             {
                 "id": sid,
@@ -896,6 +926,10 @@ def _load_master_bundle_cached(game_root: str) -> Dict[str, Any]:
                 "parts_avail": parts_avail,
                 "part_pages": part_pages,
                 "pages": all_pages,
+                "own_prefix": own_prefix,
+                "own_pages": own_pages,
+                "own_region_count": len(own_regions),
+                "has_tuanzi": has_tuanzi,
             }
         )
 
@@ -904,6 +938,8 @@ def _load_master_bundle_cached(game_root: str) -> Dict[str, Any]:
         "fhash": b.fhash,
         "skel_bytes": skel_bytes,
         "atlas_text": atlas_text,
+        "atlas_pages_info": atlas_pages_info,
+        "atlas_regions": atlas_regions,
         "pages": pages,
         "tex_names": tex_names,
         "somuas": somuas,
@@ -935,11 +971,416 @@ def get_master_atlas_text(game_root: str) -> str:
     return _load_master_bundle_cached(game_root)["atlas_text"]
 
 
-def get_master_tex_png(game_root: str, page_filename: str, cache_dir: Optional[str] = None) -> Optional[bytes]:
-    """Extract a single Texture2D page from somuamodel bundle (e.g. 'somua.png', 'somua_2.png')."""
+def unpremultiply_rgba(im: Image.Image) -> Image.Image:
+    """Convert premultiplied-alpha RGBA image to straight-alpha RGBA for clean painting."""
+    rgba = im.convert("RGBA")
+    px = bytearray(rgba.tobytes("raw", "RGBA"))
+    for i in range(0, len(px), 4):
+        a = px[i + 3]
+        if a == 0:
+            px[i] = px[i + 1] = px[i + 2] = 0
+        elif a < 255:
+            px[i] = min(255, (px[i] * 255 + (a >> 1)) // a)
+            px[i + 1] = min(255, (px[i + 1] * 255 + (a >> 1)) // a)
+            px[i + 2] = min(255, (px[i + 2] * 255 + (a >> 1)) // a)
+    return Image.frombytes("RGBA", rgba.size, bytes(px))
+
+
+def premultiply_rgba(im: Image.Image) -> Image.Image:
+    """Convert straight-alpha RGBA image to premultiplied-alpha RGBA (matches Spine pma:true)."""
+    rgba = im.convert("RGBA")
+    px = bytearray(rgba.tobytes("raw", "RGBA"))
+    for i in range(0, len(px), 4):
+        a = px[i + 3]
+        if a == 0:
+            px[i] = px[i + 1] = px[i + 2] = 0
+        elif a < 255:
+            px[i] = (px[i] * a + 127) // 255
+            px[i + 1] = (px[i + 1] * a + 127) // 255
+            px[i + 2] = (px[i + 2] * a + 127) // 255
+    return Image.frombytes("RGBA", rgba.size, bytes(px))
+
+
+def _resolve_master_somua_prefix_and_pages(
+    regions_by_prefix: Dict[str, List[Dict[str, Any]]],
+    skel_part_pages: Dict[str, List[str]],
+    sid: str,
+) -> Tuple[str, List[str], List[Dict[str, Any]]]:
+    """Resolve immutable (atlas_prefix, own_pages_no_shadow, own_regions) for one Somua ID."""
+    own_prefix = ""
+    own_regions: List[Dict[str, Any]] = []
+    if sid in regions_by_prefix:
+        own_prefix = sid
+        own_regions = regions_by_prefix[sid]
+    else:
+        mapped = MASTER_NON_NUMERIC_PREFIXES.get(sid)
+        if mapped and mapped in regions_by_prefix:
+            own_prefix = mapped
+            own_regions = regions_by_prefix[mapped]
+        else:
+            # Dynamic fallback: inspect non-shadow pages referenced by skeleton
+            cand_pages = {
+                pg
+                for pgs in skel_part_pages.values()
+                for pg in pgs
+                if pg and pg != "somua.png"
+            }
+            for pref, regs in regions_by_prefix.items():
+                if any(r["page"] in cand_pages for r in regs) and not pref.isdigit():
+                    own_prefix = pref
+                    own_regions = regs
+                    break
+
+    own_pages: List[str] = []
+    for reg in own_regions:
+        pg = reg["page"]
+        if pg and pg != "somua.png" and pg not in own_pages:
+            own_pages.append(pg)
+    own_pages.sort(
+        key=lambda p: (
+            int(re.search(r"_(\d+)\.", p).group(1)) if re.search(r"_(\d+)\.", p) else 0,
+            p,
+        )
+    )
+    return own_prefix, own_pages, own_regions
+
+
+def _safe_sid(val: Any) -> str:
+    s = str(val or "").strip()
+    if not s or not re.match(r"^[A-Za-z0-9_\-]+$", s):
+        raise SumoStudioError(f"非法的苏摩编号: {val!r}")
+    return s
+
+
+def _master_parts_dir(data_root: str, somua_id: str) -> str:
+    return os.path.join(os.path.abspath(data_root), "exports", f"sumo_master_{_safe_sid(somua_id)}_parts")
+
+
+def _master_export_dir(data_root: str, somua_id: str) -> str:
+    return os.path.join(os.path.abspath(data_root), "exports", f"sumo_master_{_safe_sid(somua_id)}")
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _find_master_somua_entry(data: Dict[str, Any], somua_id: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    sid = _safe_sid(somua_id)
+    entry = next((s for s in data["somuas"] if str(s["id"]) == sid), None)
+    if not entry:
+        raise SumoStudioError(f"苏摩总骨架中未找到编号: {sid}")
+    own_pages = list(entry.get("own_pages") or [])
+    if not own_pages:
+        raise SumoStudioError(f"苏摩 {entry.get('name', sid)} (#{sid}) 未找到专属图集页")
+    own_page_set = set(own_pages)
+    prefix = str(entry.get("own_prefix") or sid)
+    regions = [
+        r
+        for r in data["atlas_regions"]
+        if r["page"] in own_page_set and str(r["name"]).startswith(f"{prefix}/")
+    ]
+    return entry, regions
+
+
+def export_master_somua_textures(
+    game_root: str,
+    data_root: str,
+    somua_id: str,
+    *,
+    unpremultiply: bool = True,
+    log: LogFn = print,
+) -> Dict[str, Any]:
+    """Export the dedicated atlas page PNG(s) of a master Somua (straight-alpha when unpremultiply=True)."""
+    data = _load_master_bundle_cached(game_root)
+    entry, _ = _find_master_somua_entry(data, somua_id)
+    sid = str(entry["id"])
+    own_pages = list(entry["own_pages"])
+    page_pma = {p["name"]: bool(p.get("pma", True)) for p in data["atlas_pages_info"]}
+    wanted_stems = {os.path.splitext(p)[0].lower(): p for p in own_pages}
+
+    out_dir = _master_export_dir(data_root, sid)
+    os.makedirs(out_dir, exist_ok=True)
+
+    with open(data["bundle_path"], "rb") as f:
+        env = UnityPy.load(f.read())
+
+    exported: List[Dict[str, Any]] = []
+    for obj in env.objects:
+        if obj.type.name != "Texture2D":
+            continue
+        tex = obj.read()
+        tname = str(tex.m_Name)
+        page_fn = wanted_stems.get(tname.lower())
+        if not page_fn:
+            continue
+        im = tex.image.convert("RGBA")
+        is_pma = page_pma.get(page_fn, True)
+        if unpremultiply and is_pma:
+            im = unpremultiply_rgba(im)
+        fp = os.path.join(out_dir, f"{tname}.png")
+        im.save(fp, format="PNG")
+        exported.append(
+            {
+                "name": tname,
+                "page": page_fn,
+                "file": fp,
+                "width": int(im.width),
+                "height": int(im.height),
+                "pma": is_pma,
+                "unpremultiplied": bool(unpremultiply and is_pma),
+            }
+        )
+        log(
+            f"[苏摩总骨架导出] {entry['name']}(#{sid}) {tname}.png "
+            f"({im.width}×{im.height}{', 已解预乘' if (unpremultiply and is_pma) else ''}) -> {fp}"
+        )
+
+    exported.sort(
+        key=lambda x: (
+            int(re.search(r"_(\d+)$", x["name"]).group(1)) if re.search(r"_(\d+)$", x["name"]) else 0,
+            x["name"],
+        )
+    )
+    if not exported:
+        raise SumoStudioError(f"未能在 somuamodel 中找到苏摩 #{sid} 的专属贴图页: {own_pages}")
+    return {"somua_id": sid, "name": entry["name"], "out_dir": out_dir, "textures": exported}
+
+
+def split_master_somua_parts(
+    game_root: str,
+    data_root: str,
+    somua_id: str,
+    *,
+    log: LogFn = print,
+) -> Dict[str, Any]:
+    """Split a master Somua's dedicated atlas page(s) into upright straight-alpha PNG parts."""
+    from . import littlehero_studio as lhs
+
+    data = _load_master_bundle_cached(game_root)
+    entry, regions = _find_master_somua_entry(data, somua_id)
+    sid = str(entry["id"])
+    own_pages = list(entry["own_pages"])
+    page_info_map = {p["name"]: p for p in data["atlas_pages_info"]}
+    wanted_stems = {os.path.splitext(p)[0].lower(): p for p in own_pages}
+
+    out_dir = _master_parts_dir(data_root, sid)
+    orig_dir = os.path.join(out_dir, "orig")
+    parts_dir = os.path.join(out_dir, "parts")
+    rebuilt_dir = os.path.join(out_dir, "rebuilt")
+    for d in (orig_dir, parts_dir, rebuilt_dir):
+        os.makedirs(d, exist_ok=True)
+
+    with open(data["bundle_path"], "rb") as f:
+        env = UnityPy.load(f.read())
+
+    tex_images: Dict[str, Image.Image] = {}
+    for obj in env.objects:
+        if obj.type.name != "Texture2D":
+            continue
+        tex = obj.read()
+        tname = str(tex.m_Name)
+        page_fn = wanted_stems.get(tname.lower())
+        if not page_fn:
+            continue
+        im = tex.image.convert("RGBA")
+        is_pma = bool((page_info_map.get(page_fn) or {}).get("pma", True))
+        if is_pma:
+            im = unpremultiply_rgba(im)
+        tex_images[tname] = im
+        im.save(os.path.join(orig_dir, f"{tname}.png"), format="PNG")
+
+    if not tex_images:
+        raise SumoStudioError(f"未能在 somuamodel 中找到苏摩 #{sid} 的专属贴图页: {own_pages}")
+
+    tex_by_low = {k.lower(): k for k in tex_images.keys()}
+    manifest_parts: List[Dict[str, Any]] = []
+    for idx, reg in enumerate(regions, 1):
+        p_stem = os.path.splitext(reg["page"])[0]
+        tname = tex_by_low.get(p_stem.lower())
+        if not tname:
+            continue
+        im_src = tex_images[tname]
+        declared_page = page_info_map.get(reg["page"])
+        sx = (im_src.width / declared_page["width"]) if (declared_page and declared_page.get("width", 0) > 0) else 1.0
+        sy = (im_src.height / declared_page["height"]) if (declared_page and declared_page.get("height", 0) > 0) else 1.0
+        scaled_reg = dict(reg)
+        if abs(sx - 1.0) > 1e-3 or abs(sy - 1.0) > 1e-3:
+            scaled_reg["x"] = int(round(reg["x"] * sx))
+            scaled_reg["y"] = int(round(reg["y"] * sy))
+            scaled_reg["w"] = max(1, int(round(reg["w"] * sx)))
+            scaled_reg["h"] = max(1, int(round(reg["h"] * sy)))
+        part_im = lhs._atlas_crop_and_unrotate(im_src, scaled_reg)
+        short_name = reg["name"].split("/", 1)[1] if "/" in reg["name"] else reg["name"]
+        fname = lhs._safe_filename(short_name, idx)
+        buf = io.BytesIO()
+        part_im.save(buf, format="PNG")
+        part_bytes = buf.getvalue()
+        ge.atomic_write_bytes(os.path.join(parts_dir, fname), part_bytes)
+        manifest_parts.append(
+            {
+                "filename": fname,
+                "name": reg["name"],
+                "short_name": short_name,
+                "page": reg["page"],
+                "tex_name": tname,
+                "pma": bool((declared_page or {}).get("pma", True)),
+                "x": scaled_reg["x"],
+                "y": scaled_reg["y"],
+                "w": scaled_reg["w"],
+                "h": scaled_reg["h"],
+                "rotate": int(reg["rotate"]),
+                "orig_sha256": _sha256_bytes(part_bytes),
+                "tex_width": im_src.width,
+                "tex_height": im_src.height,
+            }
+        )
+
+    ordered_tex = sorted(
+        tex_images.keys(),
+        key=lambda tn: (
+            int(re.search(r"_(\d+)$", tn).group(1)) if re.search(r"_(\d+)$", tn) else 0,
+            tn,
+        ),
+    )
+    meta = {
+        "somua_id": sid,
+        "name": entry["name"],
+        "prefix": entry.get("own_prefix") or sid,
+        "out_dir": out_dir,
+        "orig_dir": orig_dir,
+        "parts_dir": parts_dir,
+        "rebuilt_dir": rebuilt_dir,
+        "textures": ordered_tex,
+        "pages": [page_info_map[p] for p in own_pages if p in page_info_map],
+        "parts": manifest_parts,
+    }
+    ge.atomic_write_json(os.path.join(out_dir, "manifest.json"), meta)
+    log(f"[苏摩拆件] {entry['name']}(#{sid}) 已拆解 {len(manifest_parts)} 个独立部件（{len(ordered_tex)} 页） -> {parts_dir}")
+    return load_master_somua_parts_status(data_root, sid) or meta
+
+
+def load_master_somua_parts_status(data_root: str, somua_id: str) -> Optional[Dict[str, Any]]:
+    sid = _safe_sid(somua_id)
+    out_dir = _master_parts_dir(data_root, sid)
+    mpath = os.path.join(out_dir, "manifest.json")
+    if not os.path.isfile(mpath):
+        return None
+    meta = ge.read_json(mpath, None)
+    if not isinstance(meta, dict):
+        return None
+    parts_dir = meta.get("parts_dir") or os.path.join(out_dir, "parts")
+    changed_count = 0
+    for p in meta.get("parts", []):
+        fp = os.path.join(parts_dir, p["filename"])
+        if os.path.isfile(fp):
+            with open(fp, "rb") as f:
+                cur_sha = _sha256_bytes(f.read())
+            is_chg = cur_sha != p.get("orig_sha256")
+        else:
+            is_chg = False
+        p["changed"] = is_chg
+        if is_chg:
+            changed_count += 1
+    meta["changed_count"] = changed_count
+    meta["has_rebuilt"] = any(
+        os.path.isfile(os.path.join(meta.get("rebuilt_dir") or os.path.join(out_dir, "rebuilt"), f"{tn}.png"))
+        for tn in meta.get("textures", [])
+    )
+    return meta
+
+
+def replace_master_somua_part(data_root: str, somua_id: str, filename: str, src_path: str) -> Dict[str, Any]:
+    meta = load_master_somua_parts_status(data_root, somua_id)
+    if not meta:
+        raise SumoStudioError("请先拆解该苏摩的部件")
+    safe_fn = os.path.basename(filename)
+    dst_path = os.path.join(meta["parts_dir"], safe_fn)
+    if not os.path.isfile(dst_path):
+        raise SumoStudioError(f"目标部件不存在: {safe_fn}")
+    if not os.path.isfile(src_path):
+        raise SumoStudioError(f"替换图片不存在: {src_path}")
+    with Image.open(src_path) as im0:
+        im0.convert("RGBA").save(dst_path, format="PNG")
+    return load_master_somua_parts_status(data_root, somua_id) or meta
+
+
+def rebuild_master_somua_atlas_from_parts(
+    data_root: str,
+    somua_id: str,
+    *,
+    log: LogFn = print,
+) -> Tuple[Dict[str, bytes], List[str]]:
+    """Rebuild straight-alpha atlas PNG(s) from original straight-alpha pages + modified upright parts."""
+    from . import littlehero_studio as lhs
+
+    meta = load_master_somua_parts_status(data_root, somua_id)
+    if not meta:
+        raise SumoStudioError("尚未拆解部件，请先点击「一键按 .atlas 拆解部件」")
+    orig_dir = meta["orig_dir"]
+    parts_dir = meta["parts_dir"]
+    rebuilt_dir = meta["rebuilt_dir"]
+    os.makedirs(rebuilt_dir, exist_ok=True)
+
+    changed_parts = [p for p in meta.get("parts", []) if p.get("changed")]
+    canvases: Dict[str, Image.Image] = {}
+    for tn in meta.get("textures", []):
+        op = os.path.join(orig_dir, f"{tn}.png")
+        if os.path.isfile(op):
+            with Image.open(op) as im:
+                canvases[tn] = im.convert("RGBA").copy()
+
+    changed_names: List[str] = []
+    for p in changed_parts:
+        tn = p["tex_name"]
+        if tn not in canvases:
+            continue
+        fp = os.path.join(parts_dir, p["filename"])
+        with Image.open(fp) as pim:
+            packed = lhs._part_rotate_for_atlas(pim, p)
+        x, y = int(p["x"]), int(p["y"])
+        empty = Image.new("RGBA", packed.size, (0, 0, 0, 0))
+        canvases[tn].paste(empty, (x, y))
+        canvases[tn].paste(packed, (x, y))
+        changed_names.append(p.get("short_name") or p["name"])
+
+    out_map: Dict[str, bytes] = {}
+    for tn, im in canvases.items():
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        b = buf.getvalue()
+        ge.atomic_write_bytes(os.path.join(rebuilt_dir, f"{tn}.png"), b)
+        out_map[tn] = b
+
+    log(f"[苏摩重拼] #{meta.get('somua_id')} 已重拼 {len(out_map)} 张图集页（含 {len(changed_names)} 个已改部件）")
+    return out_map, changed_names
+
+
+def get_master_tex_png(
+    game_root: str,
+    page_filename: str,
+    cache_dir: Optional[str] = None,
+    *,
+    data_root: str = "",
+    override_sid: str = "",
+) -> Optional[bytes]:
+    """Extract a single Texture2D page from somuamodel bundle (or premultiplied workshop rebuilt override)."""
     base = os.path.splitext(os.path.basename(page_filename))[0]
     if not base or not re.match(r"^[A-Za-z0-9_\-]+$", base):
         return None
+
+    # Workshop live-preview override: premultiply straight-alpha rebuilt PNG for WebGL Spine pma:true
+    if override_sid and data_root:
+        try:
+            reb_path = os.path.join(_master_parts_dir(data_root, override_sid), "rebuilt", f"{base}.png")
+        except SumoStudioError:
+            reb_path = ""
+        if reb_path and os.path.isfile(reb_path):
+            with Image.open(reb_path) as im:
+                pma_im = premultiply_rgba(im)
+                buf = io.BytesIO()
+                pma_im.save(buf, format="PNG")
+                return buf.getvalue()
+
     data = _load_master_bundle_cached(game_root)
     fhash = data["fhash"]
 

@@ -152,7 +152,7 @@ class StudioController:
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.4.2",
+            "version": "1.4.3",
             "game_root": self.game_root,
             "game_root_valid": valid,
             "game_running": running or "",
@@ -999,6 +999,123 @@ class StudioController:
             }
         )
 
+    def api_sumo_master_export_tex(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        somua_id = str(payload.get("somua_id", "")).strip()
+        unpremultiply = bool(payload.get("unpremultiply", True))
+        return ss.export_master_somua_textures(
+            self.game_root,
+            self.engine.data_root,
+            somua_id,
+            unpremultiply=unpremultiply,
+            log=self.log,
+        )
+
+    def api_sumo_master_custom_tex(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        somua_id = str(payload.get("somua_id", "")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        pma = bool(payload.get("premultiply_alpha", True))
+        tex_paths = payload.get("tex_paths")
+        tex_png_map: Dict[str, bytes] = {}
+        if isinstance(tex_paths, dict) and tex_paths:
+            for tname, fp in tex_paths.items():
+                p = str(fp or "").strip()
+                if not p:
+                    continue
+                if not os.path.isfile(p):
+                    raise me.ModesEngineError(f"请选择有效的贴图文件：{p}")
+                with open(p, "rb") as f:
+                    tex_png_map[str(tname)] = f.read()
+        else:
+            tname = str(payload.get("tex_name", "")).strip()
+            img_path = str(payload.get("image_path", "")).strip()
+            if not tname or not img_path or not os.path.isfile(img_path):
+                raise me.ModesEngineError(f"请选择有效的贴图文件：{img_path}")
+            with open(img_path, "rb") as f:
+                tex_png_map[tname] = f.read()
+        if not tex_png_map:
+            raise me.ModesEngineError("请至少为 1 张图集页选择本地 PNG 文件")
+        return self._run_exclusive(
+            lambda: {
+                "result": self.modes.inject_sumo_master_textures(
+                    self.game_root,
+                    somua_id,
+                    tex_png_map,
+                    display_name=display_name,
+                    premultiply_alpha=pma,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_sumo_master_split_parts(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        somua_id = str(payload.get("somua_id", "")).strip()
+        meta = ss.split_master_somua_parts(
+            self.game_root,
+            self.engine.data_root,
+            somua_id,
+            log=self.log,
+        )
+        return {"meta": meta}
+
+    def api_sumo_master_refresh_parts(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        somua_id = str(payload.get("somua_id", "")).strip()
+        return {"meta": ss.load_master_somua_parts_status(self.engine.data_root, somua_id)}
+
+    def api_sumo_master_replace_part(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        somua_id = str(payload.get("somua_id", "")).strip()
+        filename = os.path.basename(str(payload.get("filename", "")).strip())
+        src_path = str(payload.get("image_path", "")).strip()
+        meta = ss.load_master_somua_parts_status(self.engine.data_root, somua_id)
+        if not meta:
+            raise ss.SumoStudioError(f"尚未拆解苏摩 #{somua_id} 的部件，请先点击「一键按 .atlas 拆解部件」")
+        if not src_path:
+            chosen = self._tk_dialog(
+                "file",
+                filetypes=[("图片文件", "*.png;*.webp;*.jpg;*.jpeg"), ("所有文件", "*.*")],
+                title=f"选择替换图片 -> {filename}",
+                initial_dir=meta.get("parts_dir") or meta.get("out_dir") or "",
+            )
+            if not chosen:
+                return {"cancelled": True}
+            src_path = chosen
+        updated = ss.replace_master_somua_part(self.engine.data_root, somua_id, filename, src_path)
+        self.log(f"[苏摩部件] #{somua_id}/{filename} <- {os.path.basename(src_path)}")
+        return {"cancelled": False, "meta": updated}
+
+    def api_sumo_master_preview_parts(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        somua_id = str(payload.get("somua_id", "")).strip()
+        rebuilt_map, changed_names = ss.rebuild_master_somua_atlas_from_parts(
+            self.engine.data_root,
+            somua_id,
+            log=self.log,
+        )
+        return {"pages": [f"{tn}.png" for tn in rebuilt_map.keys()], "changed_parts": changed_names}
+
+    def api_sumo_master_apply_parts(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        somua_id = str(payload.get("somua_id", "")).strip()
+        display_name = str(payload.get("display_name", "")).strip()
+        pma = bool(payload.get("premultiply_alpha", True))
+
+        def _do():
+            rebuilt_map, changed_names = ss.rebuild_master_somua_atlas_from_parts(
+                self.engine.data_root,
+                somua_id,
+                log=self.log,
+            )
+            res = self.modes.inject_sumo_master_textures(
+                self.game_root,
+                somua_id,
+                rebuilt_map,
+                display_name=display_name,
+                premultiply_alpha=pma,
+                log=self.log,
+            )
+            res["changed_parts"] = changed_names
+            return {"result": res, "state": self.get_state()}
+
+        return self._run_exclusive(_do)
+
     def api_autocard_catalog(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         if not ge.is_valid_game_root(self.game_root):
             return {"scenes": [], "players": [], "skins": [], "cards": [], "roles": []}
@@ -1837,7 +1954,15 @@ def start_local_server(
 
             if path.startswith("/api/sumo_master/tex/"):
                 page = unquote(path[len("/api/sumo_master/tex/") :]).strip("/")
-                png = ss.get_master_tex_png(ctrl.game_root, page, cache_dir=ctrl._sumo_tex_cache_dir)
+                qs = parse_qs(urlparse(self.path).query)
+                override_sid = (qs.get("override_sid") or [""])[0].strip()
+                png = ss.get_master_tex_png(
+                    ctrl.game_root,
+                    page,
+                    cache_dir=ctrl._sumo_tex_cache_dir,
+                    data_root=ctrl.engine.data_root,
+                    override_sid=override_sid,
+                )
                 if not png:
                     self.send_response(HTTPStatus.NOT_FOUND)
                     self.send_header("Content-Length", "0")
@@ -1846,9 +1971,38 @@ def start_local_server(
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(png)))
-                self.send_header("Cache-Control", "public, max-age=3600")
+                self.send_header(
+                    "Cache-Control",
+                    "no-store" if override_sid else "public, max-age=3600",
+                )
                 self.end_headers()
                 self.wfile.write(png)
+                return
+
+            if path.startswith("/api/sumo_master/part_img/"):
+                rest = unquote(path[len("/api/sumo_master/part_img/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid sumo master part path")
+                    return
+                safe_sid = "".join(ch for ch in segs[0] if ch.isalnum() or ch in ("_", "-"))
+                fn = os.path.basename(segs[1])
+                fp = os.path.join(
+                    ctrl.engine.data_root, "exports", f"sumo_master_{safe_sid}_parts", "parts", fn
+                )
+                if not safe_sid or not os.path.isfile(fp):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                with open(fp, "rb") as f:
+                    data = f.read()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
                 return
 
             if path.startswith("/api/sumo_tuanzi/tex/"):

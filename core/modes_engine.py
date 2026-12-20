@@ -1165,6 +1165,19 @@ class ModesEngine:
                     bool(opts.get("premultiply_alpha", True)),
                 )
 
+            elif kind == "sumo_master_tex_custom":
+                tex_map = opts.get("tex_files") or {}
+                pma = bool(opts.get("premultiply_alpha", True))
+                if isinstance(tex_map, dict):
+                    for tname, crel in tex_map.items():
+                        if tname and crel:
+                            tex_custom_plan.setdefault(ss.SOMUA_MASTER_BUNDLE, {})[str(tname)] = (
+                                str(crel),
+                                (0, 0),
+                                "stretch",
+                                pma,
+                            )
+
             elif kind == "sumo_diy":
                 t_sid = str(ent["target"])
                 parts_map = opts.get("parts") or {}
@@ -2384,6 +2397,64 @@ class ModesEngine:
             log(f"[苏摩自制] 成功回填 Spine 贴图：{display_name or sk}")
             return {"entry": entry, "entries": st["entries"]}
 
+    def inject_sumo_master_textures(
+        self,
+        game_root: str,
+        somua_id: str,
+        tex_png_map: Dict[str, bytes],
+        *,
+        display_name: str = "",
+        premultiply_alpha: bool = True,
+        log: LogFn = print,
+    ) -> Dict[str, Any]:
+        """Inject custom PNG page(s) for one Somua into the shared somuamodel battle rig."""
+        with self._lock:
+            norm = self._ensure_game_writable(game_root)
+            sid = _safe_id(somua_id)
+            if not tex_png_map:
+                raise ModesEngineError("未提供任何需要回填的总骨架贴图页")
+
+            meta = ss.get_master_somua_meta(norm)
+            s_entry = next((s for s in meta.get("somuas", []) if str(s["id"]) == sid), None)
+            if not s_entry:
+                raise ModesEngineError(f"苏摩总骨架中未找到编号: #{sid}")
+
+            own_pages = list(s_entry.get("own_pages") or [])
+            allowed_stems = {os.path.splitext(p)[0].lower(): os.path.splitext(p)[0] for p in own_pages}
+            if not allowed_stems:
+                raise ModesEngineError(f"苏摩 {s_entry.get('name', sid)} (#{sid}) 未找到专属图集页")
+
+            tex_files: Dict[str, str] = {}
+            for raw_tname, png_b in tex_png_map.items():
+                stem_key = os.path.splitext(str(raw_tname or "").strip())[0].lower()
+                if stem_key not in allowed_stems:
+                    raise ModesEngineError(
+                        f"贴图页 '{raw_tname}' 不属于苏摩 {s_entry.get('name', sid)} (#{sid}) 的专属页 {own_pages}"
+                    )
+                real_tname = allowed_stems[stem_key]
+                crel = self._save_custom_png(f"sumo_master_{sid}_{real_tname}", png_b)
+                tex_files[real_tname] = crel
+
+            st = self._load_state()
+            label_name = display_name or s_entry.get("name") or f"#{sid}"
+            entry = {
+                "id": f"sumo_master_tex:{sid}",
+                "domain": "sumo",
+                "kind": "sumo_master_tex_custom",
+                "target": sid,
+                "source": f"大作战贴图({len(tex_files)}页)",
+                "custom_file": next(iter(tex_files.values())),
+                "label": f"苏摩大作战贴图 {label_name} (#{sid})",
+                "options": {
+                    "tex_files": tex_files,
+                    "premultiply_alpha": bool(premultiply_alpha),
+                },
+            }
+            self._upsert_entry(st, entry)
+            self._reconcile(norm, st, tag=f"sumo_mtex_{sid}", log=log)
+            log(f"[苏摩总骨架自制] 成功回填大作战贴图：{label_name} (#{sid}) · {sorted(tex_files.keys())}")
+            return {"entry": entry, "entries": st["entries"]}
+
     def apply_sumo_diy(
         self,
         game_root: str,
@@ -3032,6 +3103,8 @@ class ModesEngine:
             bnames.append(mc.SOMUA_PORTRAIT_BUNDLE)
         elif kind == "sumo_spine_custom":
             bnames.append(f"art_ui_tuanzi_{ent['target']}")
+        elif kind == "sumo_master_tex_custom":
+            bnames.append(ss.SOMUA_MASTER_BUNDLE)
         elif kind == "sumo_diy":
             bnames.append(ss.SOMUA_MASTER_BUNDLE)
             if ent.get("custom_file") and opts.get("sync_portrait", True):
