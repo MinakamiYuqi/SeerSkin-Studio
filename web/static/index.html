@@ -2431,7 +2431,7 @@ async function cachePetsManual() {
     const res = await api("cache_pets", { pids, include_head });
     const r = res.result || {};
     renderState(res.state);
-    await loadCatalog(true);
+    await searchCatalog(true);
     const parts = [];
     if ((r.downloaded || []).length) parts.push(`新下载 ${r.downloaded.length} 包`);
     if ((r.skipped || []).length) parts.push(`已存在 ${r.skipped.length} 包`);
