@@ -292,7 +292,7 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                                 shape = RoundedCornerShape(6.dp),
                             ) {
                                 Text(
-                                    "SeerSkin Studio Android v1.1.9",
+                                    "SeerSkin Studio Android v1.2.0",
                                     color = Color(0xFF5EEAD4),
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
@@ -338,6 +338,12 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                         lineHeight = 18.sp,
                     )
                     Text(
+                        "• 手动/自动拉取缓存（v1.2.0 新增）：「自由换肤」新增官服 CDN 手动拉取缓存（支持隐藏/测试序号批量拉取），换肤遇到未缓存精灵自动从官服下载并自动解析复用本体 real_id！",
+                        fontSize = 12.5.sp,
+                        color = AccentTeal,
+                        lineHeight = 18.sp,
+                    )
+                    Text(
                         "• 跨架构改调用（v1.1.0 新增）：「多形态改调用」内置帝皇之戎 #4950 → #1400871 快捷模板，自动注入 5 条演出路由，变形前后双形态均可完整演出。",
                         fontSize = 12.5.sp,
                         color = TextSec,
@@ -376,6 +382,8 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
 private fun SwapCatalogTab(vm: StudioViewModel) {
     var targetPid by remember { mutableStateOf("") }
     var skinPid by remember { mutableStateOf("") }
+    var cachePidsInput by remember { mutableStateOf("") }
+    var cacheIncludeHead by remember { mutableStateOf(true) }
     var syncHead by remember { mutableStateOf(true) }
     var pairTransform by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
@@ -423,7 +431,15 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             supportingText = {
-                                Text(targetItem?.let { "${it.name}${if (it.cached) " · 已缓存" else " · 未缓存"}" } ?: "输入或下方点选")
+                                Text(
+                                    targetItem?.let {
+                                        when {
+                                            it.modelKind == "real_id" -> "${it.name} · 复用 #${it.realId}"
+                                            it.cached -> "${it.name} · 已缓存"
+                                            else -> "${it.name} · 未缓存(换肤自动拉取)"
+                                        }
+                                    } ?: "输入或下方点选"
+                                )
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -435,7 +451,15 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             supportingText = {
-                                Text(skinItem?.let { "${it.name}${if (it.cached) " · 已缓存" else " · 未缓存"}" } ?: "本地已缓存即可")
+                                Text(
+                                    skinItem?.let {
+                                        when {
+                                            it.modelKind == "real_id" -> "${it.name} · 复用 #${it.realId}(自动解析)"
+                                            it.cached -> "${it.name} · 已缓存"
+                                            else -> "${it.name} · 未缓存(换肤自动拉取)"
+                                        }
+                                    } ?: "未缓存也可自动拉取"
+                                )
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -480,6 +504,45 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                             Icon(Icons.Default.Bolt, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("立即执行换肤")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, BorderBlue),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("📥 手动下载精灵缓存（含隐藏 / 测试序号）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = AccentTeal)
+                    OutlinedTextField(
+                        value = cachePidsInput,
+                        onValueChange = { cachePidsInput = it },
+                        label = { Text("输入精灵序号（逗号或空格分隔）") },
+                        placeholder = { Text("如 15003, 4946") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { cacheIncludeHead = !cacheIncludeHead },
+                        ) {
+                            Checkbox(checked = cacheIncludeHead, onCheckedChange = { cacheIncludeHead = it })
+                            Text("同步拉取头像", fontSize = 12.5.sp, color = TextPrimary)
+                        }
+                        FilledTonalButton(
+                            onClick = { vm.cachePetsFromCdn(cachePidsInput, cacheIncludeHead) },
+                            enabled = vm.gameValid && !vm.isBusy,
+                        ) {
+                            Text("从官服拉取缓存", fontSize = 12.5.sp)
                         }
                     }
                 }
@@ -564,6 +627,13 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (!pet.cached && pet.modelKind != "real_id") {
+                                OutlinedButton(
+                                    onClick = { vm.cachePetsFromCdn(pet.id, true) },
+                                    enabled = vm.gameValid && !vm.isBusy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) { Text("拉取", fontSize = 11.5.sp) }
+                            }
                             OutlinedButton(
                                 onClick = { targetPid = pet.id },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),

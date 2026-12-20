@@ -36,6 +36,8 @@ class StudioController:
         self._sumo_tex_cache_dir = os.path.join(self.engine.data_root, "sumo_spine_tex_cache")
         self.token = secrets.token_urlsafe(24)
         self.window = None  # optional pywebview window
+        self.browser_mode = False
+        self.shutdown_event = threading.Event()
         self._busy_lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._logs: deque[Tuple[int, str]] = deque(maxlen=500)
@@ -152,7 +154,8 @@ class StudioController:
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.4.3",
+            "version": "1.4.4",
+            "browser_mode": bool(self.browser_mode),
             "game_root": self.game_root,
             "game_root_valid": valid,
             "game_running": running or "",
@@ -251,6 +254,104 @@ class StudioController:
                 return os.path.abspath(c)
         return ""
 
+    def _win32_open_file_dialog(
+        self,
+        filetypes: Optional[List[Tuple[str, str]]] = None,
+        title: str = "选择文件",
+        initial_dir: str = "",
+    ) -> str:
+        """Pure-ctypes Win32 GetOpenFileNameW dialog (works on Win7-11 without tkinter/pywebview)."""
+        import ctypes
+        from ctypes import wintypes
+
+        class OPENFILENAMEW(ctypes.Structure):
+            _fields_ = [
+                ("lStructSize", wintypes.DWORD),
+                ("hwndOwner", wintypes.HWND),
+                ("hInstance", wintypes.HINSTANCE),
+                ("lpstrFilter", wintypes.LPCWSTR),
+                ("lpstrCustomFilter", wintypes.LPWSTR),
+                ("nMaxCustFilter", wintypes.DWORD),
+                ("nFilterIndex", wintypes.DWORD),
+                ("lpstrFile", wintypes.LPWSTR),
+                ("nMaxFile", wintypes.DWORD),
+                ("lpstrFileTitle", wintypes.LPWSTR),
+                ("nMaxFileTitle", wintypes.DWORD),
+                ("lpstrInitialDir", wintypes.LPCWSTR),
+                ("lpstrTitle", wintypes.LPCWSTR),
+                ("Flags", wintypes.DWORD),
+                ("nFileOffset", wintypes.WORD),
+                ("nFileExtension", wintypes.WORD),
+                ("lpstrDefExt", wintypes.LPCWSTR),
+                ("lCustData", wintypes.LPARAM),
+                ("lpfnHook", wintypes.LPVOID),
+                ("lpTemplateName", wintypes.LPCWSTR),
+                ("pvReserved", wintypes.LPVOID),
+                ("dwReserved", wintypes.DWORD),
+                ("FlagsEx", wintypes.DWORD),
+            ]
+
+        buf = ctypes.create_unicode_buffer(32768)
+        pairs = filetypes or [("所有文件", "*.*")]
+        filt_parts = []
+        for lbl, pat in pairs:
+            filt_parts.append(f"{lbl} ({pat})")
+            filt_parts.append(pat)
+        filt_str = "\0".join(filt_parts) + "\0\0"
+        ofn = OPENFILENAMEW()
+        ofn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+        ofn.lpstrFilter = filt_str
+        ofn.lpstrFile = ctypes.cast(buf, wintypes.LPWSTR)
+        ofn.nMaxFile = len(buf)
+        ofn.lpstrInitialDir = initial_dir if (initial_dir and os.path.isdir(initial_dir)) else None
+        ofn.lpstrTitle = title
+        # OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER
+        ofn.Flags = 0x00001000 | 0x00000800 | 0x00000008 | 0x00080000
+        if ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(ofn)):
+            return buf.value
+        return ""
+
+    def _win32_browse_folder_dialog(self, title: str = "选择文件夹") -> str:
+        """Pure-ctypes Win32 SHBrowseForFolderW dialog (works on Win7-11 without tkinter/pywebview)."""
+        import ctypes
+        from ctypes import wintypes
+
+        class BROWSEINFOW(ctypes.Structure):
+            _fields_ = [
+                ("hwndOwner", wintypes.HWND),
+                ("pidlRoot", wintypes.LPVOID),
+                ("pszDisplayName", wintypes.LPWSTR),
+                ("lpszTitle", wintypes.LPCWSTR),
+                ("ulFlags", wintypes.UINT),
+                ("lpfn", wintypes.LPVOID),
+                ("lParam", wintypes.LPARAM),
+                ("iImage", ctypes.c_int),
+            ]
+
+        display_buf = ctypes.create_unicode_buffer(260)
+        bi = BROWSEINFOW()
+        bi.pszDisplayName = ctypes.cast(display_buf, wintypes.LPWSTR)
+        bi.lpszTitle = title
+        # BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+        bi.ulFlags = 0x00000001 | 0x00000040
+        shell32 = ctypes.windll.shell32
+        ole32 = ctypes.windll.ole32
+        ole32.CoInitialize(None)
+        shell32.SHBrowseForFolderW.restype = wintypes.LPVOID
+        shell32.SHGetPathFromIDListW.argtypes = [wintypes.LPVOID, wintypes.LPWSTR]
+        shell32.SHGetPathFromIDListW.restype = wintypes.BOOL
+        ole32.CoTaskMemFree.argtypes = [wintypes.LPVOID]
+        pidl = shell32.SHBrowseForFolderW(ctypes.byref(bi))
+        if not pidl:
+            return ""
+        try:
+            path_buf = ctypes.create_unicode_buffer(32768)
+            if shell32.SHGetPathFromIDListW(pidl, path_buf):
+                return path_buf.value
+            return ""
+        finally:
+            ole32.CoTaskMemFree(pidl)
+
     def _tk_dialog(
         self,
         mode: str,
@@ -278,6 +379,14 @@ class StudioController:
                 return ""
             except Exception:
                 pass
+        # Pure Win32 fallback (works cleanly on Win7/browser mode where tkinter is absent)
+        if os.name == "nt":
+            try:
+                if mode == "dir":
+                    return self._win32_browse_folder_dialog(title=title)
+                return self._win32_open_file_dialog(filetypes=filetypes, title=title, initial_dir=init_d)
+            except Exception:
+                pass
         # Fallback to tkinter dialog
         import tkinter as tk
         from tkinter import filedialog
@@ -297,6 +406,27 @@ class StudioController:
             )
         finally:
             root.destroy()
+
+    def api_cache_pets(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw_pids = payload.get("pids", "")
+        include_head = bool(payload.get("include_head", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": self.engine.cache_pets_from_cdn(
+                    self.game_root,
+                    raw_pids,
+                    include_head=include_head,
+                    include_skilltimeline=True,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_shutdown(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.log("正在退出本地后台服务...")
+        self.shutdown_event.set()
+        return {"ok": True}
 
     def api_browse_dir(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         init_d = self.game_root if (self.game_root and os.path.isdir(self.game_root)) else ""

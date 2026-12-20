@@ -51,6 +51,17 @@ class AndroidSkinEngine(
 
         fun statusKey(targetPid: String, isVideo: Boolean): String =
             if (isVideo) "$targetPid::video" else targetPid
+
+        internal fun parsePetIdList(raw: String): List<String> {
+            val out = ArrayList<String>()
+            val tokens = raw.trim().split(Regex("[\\s,，;；/]+"))
+            for (tok in tokens) {
+                if (tok.isEmpty()) continue
+                require(tok.all { it.isDigit() }) { "非法的精灵序号：$tok（请输入纯数字，多个序号用逗号或空格分隔）" }
+                if (tok !in out) out.add(tok)
+            }
+            return out
+        }
     }
 
     data class PetCatalogItem(
@@ -122,6 +133,7 @@ class AndroidSkinEngine(
 
     private var cachedCatalog: List<PetCatalogItem> = emptyList()
     private var cachedNameMap: Map<String, String> = emptyMap()
+    private var cachedRealIdMap: Map<String, Int> = emptyMap()
     private val videoMetaCache = HashMap<String, SkillTimelinePatcher.VideoClipMeta>()
 
     private fun nowStr(): String =
@@ -455,9 +467,11 @@ class AndroidSkinEngine(
 
         val items = ArrayList<PetCatalogItem>(monsters.size)
         val names = HashMap<String, String>(monsters.size)
+        val realIds = HashMap<String, Int>(monsters.size)
         for (m in monsters.values) {
             val pidStr = m.petId.toString()
             names[pidStr] = m.name
+            if (m.realId > 0) realIds[pidStr] = m.realId
             if (m.transform > 0) {
                 val tfStr = m.transform.toString()
                 if (tfStr !in names) names[tfStr] = "${m.name}（变形后）"
@@ -505,8 +519,141 @@ class AndroidSkinEngine(
         items.sortBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
         cachedCatalog = items
         cachedNameMap = names
+        cachedRealIdMap = realIds
         log("[图鉴] 已解析本地安卓图鉴 ${items.size} 只精灵（传统缓存 ${cachedPpetsPids.size}，Spine演出 ${cachedSpinePids.size}/${spinePids.size}）")
         return items
+    }
+
+    private fun ensureRealIdMapLoaded(): Map<String, Int> {
+        if (cachedRealIdMap.isNotEmpty()) return cachedRealIdMap
+        try {
+            val cfgLm = loadManifest(CONFIG_PKG)
+            val monHit = cfgLm.parsed.findAsset("assets/game/configs/bytes/monsters.bytes")
+                ?: cfgLm.parsed.assets.firstOrNull { it.first.lowercase().endsWith("/monsters.bytes") }
+                    ?.let { it.first to cfgLm.parsed.bundles[it.second] }
+            if (monHit != null) {
+                val cfgBytes = bridge.readBytes(remoteBundleDataPath(CONFIG_PKG, monHit.second.fhash))
+                val cfgBundle = UnityFsBundle.unpack(cfgBytes)
+                val cfgSf = UnityFsBundle.parseSerializedFile(cfgBundle.mainSerializedNode().data)
+                val (_, monRaw) = UnityFsBundle.findTextAsset(cfgSf, "monsters") ?: return emptyMap()
+                val monsters = ConfigTables.parseMonstersTextAssetRaw(monRaw)
+                val map = HashMap<String, Int>(monsters.size)
+                val names = HashMap<String, String>(cachedNameMap)
+                for (m in monsters.values) {
+                    val ps = m.petId.toString()
+                    if (m.realId > 0) map[ps] = m.realId
+                    if (ps !in names) names[ps] = m.name
+                }
+                cachedRealIdMap = map
+                cachedNameMap = names
+            }
+        } catch (_: Throwable) {
+        }
+        return cachedRealIdMap
+    }
+
+    /**
+     * Parse comma/space/newline-separated pet IDs (incl. hidden/test IDs), resolve `realId`
+     * when applicable, download uncached official bundles from Android CDN, verify MD5,
+     * and write them into the game's CacheBundleFiles.
+     */
+    fun cachePetsFromCdn(
+        rawPids: String,
+        includeHead: Boolean = true,
+        includeSkillTimeline: Boolean = true,
+        onProgress: (String) -> Unit = {},
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val pids = parsePetIdList(rawPids)
+        if (pids.isEmpty()) throw IllegalArgumentException("请输入至少一个纯数字精灵序号（多个可用逗号或空格分隔）")
+
+        val petLm = loadManifest(PET_PKG)
+        val headLm = if (includeHead) loadManifest(HEAD_PKG) else null
+        val realIdMap = ensureRealIdMapLoaded()
+
+        var downloaded = 0
+        var skipped = 0
+        val resolved = ArrayList<String>()
+        val notFound = ArrayList<String>()
+
+        for ((idx, pid) in pids.withIndex()) {
+            onProgress("正在检查/拉取 #${pid}（${idx + 1}/${pids.size}）...")
+            var effPid = pid
+            var hit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(effPid))
+            if (hit == null) {
+                val rid = realIdMap[pid] ?: 0
+                if (rid > 0) {
+                    val rHit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(rid.toString()))
+                    if (rHit != null) {
+                        effPid = rid.toString()
+                        hit = rHit
+                        resolved.add("#$pid→#$effPid")
+                        log("[模型解析] #$pid (${getPetName(pid)}) 复用本体 #$effPid 模型，改为拉取 #$effPid")
+                    }
+                }
+            }
+
+            var matchedAny = false
+            val petBundles = LinkedHashMap<String, YooManifest.BundleRecord>()
+            if (hit != null) {
+                petBundles[hit.second.name] = hit.second
+            }
+            if (includeSkillTimeline) {
+                for (cid in listOf(pid, effPid).distinct()) {
+                    for (prefix in listOf(
+                        SKILLTIMELINE_SPINE_PREFIX,
+                        SKILLTIMELINE_VIDEO_PREFIX,
+                        GAME_VIDEO_PREFIX,
+                    )) {
+                        val b = petLm.parsed.bundles.firstOrNull { it.name == "$prefix$cid" || it.name == "$prefix$cid.bundle" }
+                        if (b != null) petBundles[b.name] = b
+                    }
+                }
+            }
+
+            for (b in petBundles.values) {
+                matchedAny = true
+                if (readBundleBytesOrApk(PET_PKG, b.fhash) != null) {
+                    skipped++
+                } else {
+                    downloadOfficialBundleFromCdn(PET_PKG, b, log)
+                    downloaded++
+                }
+            }
+
+            if (headLm != null) {
+                val seenHead = HashSet<String>()
+                for (cid in listOf(pid, effPid).distinct()) {
+                    val hh = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(cid)) ?: continue
+                    val hb = hh.second
+                    if (!seenHead.add(hb.name)) continue
+                    matchedAny = true
+                    if (readBundleBytesOrApk(HEAD_PKG, hb.fhash) != null) {
+                        skipped++
+                    } else {
+                        downloadOfficialBundleFromCdn(HEAD_PKG, hb, log)
+                        downloaded++
+                    }
+                }
+            }
+
+            if (!matchedAny) {
+                notFound.add("#$pid")
+                log("[云端拉取] 跳过 #$pid：PetAnimPackage/DefaultPackage 清单中未找到任何资源")
+            }
+        }
+
+        try {
+            loadCatalog(forceRefresh = true, log = log)
+        } catch (_: Throwable) {
+        }
+
+        val parts = ArrayList<String>()
+        if (downloaded > 0) parts.add("新下载 $downloaded 包")
+        if (skipped > 0) parts.add("已存在 $skipped 包")
+        if (resolved.isNotEmpty()) parts.add("复用解析 ${resolved.joinToString("/")}")
+        if (notFound.isNotEmpty()) parts.add("清单未找到 ${notFound.joinToString("、")}")
+        return if (parts.isEmpty()) "处理完成" else parts.joinToString(" · ")
     }
 
     fun getPetName(pid: String): String = cachedNameMap[pid] ?: "#$pid"
@@ -557,34 +704,51 @@ class AndroidSkinEngine(
         val headSkippedReasons = ArrayList<String>()
         val records = loadActiveSwaps()
 
+        val realIdMap = ensureRealIdMapLoaded()
+
         for ((rawTarget, rawSkin) in pairs) {
             val tPid = cleanPid(rawTarget)
             val sPid = cleanPid(rawSkin)
             val tPath = PET_PREFAB_FMT.format(tPid)
-            val sPath = PET_PREFAB_FMT.format(sPid)
 
-            val tHit = petLm.parsed.findAsset(tPath)
-                ?: throw IllegalArgumentException("清单中未找到目标精灵 #$tPid")
-            val sHit = petLm.parsed.findAsset(sPath)
-                ?: throw IllegalArgumentException("清单中未找到皮肤精灵 #$sPid")
+            val tHit = petLm.parsed.findAsset(tPath) ?: run {
+                val rid = realIdMap[tPid] ?: 0
+                if (rid > 0) {
+                    throw IllegalArgumentException(
+                        "目标精灵 #$tPid (${getPetName(tPid)}) 在游戏内复用本体 #$rid 的模型（无独立模型包），" +
+                            "请将目标设为 #$rid 或前往「多形态改调用」修改。"
+                    )
+                }
+                throw IllegalArgumentException("清单中未找到目标精灵 #$tPid")
+            }
+
+            var effSkinPid = sPid
+            var sPath = PET_PREFAB_FMT.format(effSkinPid)
+            val sHit = petLm.parsed.findAsset(sPath) ?: run {
+                val rid = realIdMap[sPid] ?: 0
+                val rHit = if (rid > 0) petLm.parsed.findAsset(PET_PREFAB_FMT.format(rid.toString())) else null
+                if (rHit != null) {
+                    effSkinPid = rid.toString()
+                    sPath = PET_PREFAB_FMT.format(effSkinPid)
+                    log("[模型解析] 皮肤 #$sPid (${getPetName(sPid)}) 复用本体 #$effSkinPid 模型，已自动解析")
+                    rHit
+                } else {
+                    throw IllegalArgumentException("清单中未找到皮肤精灵 #$sPid")
+                }
+            }
             val tBundle = tHit.second
             val sBundle = sHit.second
 
             val tRemote = remoteBundleDataPath(PET_PKG, tBundle.fhash)
-            val sRemote = remoteBundleDataPath(PET_PKG, sBundle.fhash)
-            if (!bridge.exists(tRemote) && readBundleBytesOrApk(PET_PKG, tBundle.fhash) == null) {
-                throw IllegalStateException("本地未缓存目标精灵 #$tPid，请先在游戏图鉴查看一次该精灵")
-            }
+            ensureBundleCached(PET_PKG, tBundle, log)
 
             // Preserve pristine original target bundle before modifying
             val origBak = preserveOriginalBundle(PET_PKG, tBundle.fhash, tRemote)
 
-            // Read source skin bundle (prefer clean backup if source itself was previously modded)
+            // Read source skin bundle (prefer clean backup if source itself was previously modded; auto-download if uncached)
             val cleanSkinSrc = records.firstOrNull { it.pkg == PET_PKG && it.bundleName == sBundle.name }
                 ?.backupPath?.let { File(it) }?.takeIf { it.isFile }
-            val skinBytes = cleanSkinSrc?.readBytes()
-                ?: readBundleBytesOrApk(PET_PKG, sBundle.fhash)
-                ?: throw IllegalStateException("本地未缓存皮肤精灵 #$sPid，请先在游戏图鉴查看一次该精灵")
+            val skinBytes = cleanSkinSrc?.readBytes() ?: ensureBundleCached(PET_PKG, sBundle, log)
 
             val bundle = UnityFsBundle.unpack(skinBytes)
             UnityFsBundle.rewriteAssetBundleContainerPath(
@@ -597,15 +761,15 @@ class AndroidSkinEngine(
             petUpdates[tBundle.index] = YooManifest.PatchUpdate(tBundle, newHash, newCrc, newSize)
             val swapExtra = JSONObject().apply { put("skinPid", sPid) }.toString()
             upsertRecord(records, PET_PKG, tPid, getPetName(sPid), "swap", tBundle, newHash, origBak, swapExtra)
-            log("[模型] #$tPid (${getPetName(tPid)}) ← #$sPid (${getPetName(sPid)}) (${newSize / 1024} KB，已重写独立 CAB 标识)")
+            log("[模型] #$tPid (${getPetName(tPid)}) ← #$effSkinPid (${getPetName(sPid)}) (${newSize / 1024} KB，已重写独立 CAB 标识)")
 
-            // Optional head sync (with base.apk fallback + transformed skin ID fallback + explicit logging)
+            // Optional head sync (with base.apk fallback + transformed/realId fallback + auto-CDN cache)
             if (syncHead && headLm != null) {
                 try {
                     val thHit = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(tPid))
-                    // For transformed skin IDs like 11400xxx, also fall back to base skin head 1400xxx
                     val shPidResolved = when {
                         headLm.parsed.findAsset(HEAD_ASSET_FMT.format(sPid)) != null -> sPid
+                        effSkinPid != sPid && headLm.parsed.findAsset(HEAD_ASSET_FMT.format(effSkinPid)) != null -> effSkinPid
                         sPid.length == 8 && sPid.startsWith("1140") &&
                             headLm.parsed.findAsset(HEAD_ASSET_FMT.format(sPid.drop(1))) != null -> sPid.drop(1)
                         else -> null
@@ -628,8 +792,16 @@ class AndroidSkinEngine(
                             val shB = shHit.second
                             val thRemote = remoteBundleDataPath(HEAD_PKG, thB.fhash)
 
-                            val srcHeadBytes = readBundleBytesOrApk(HEAD_PKG, shB.fhash)
-                            val tgtHeadBytes = if (thB.name in headBundleCache) null else readBundleBytesOrApk(HEAD_PKG, thB.fhash)
+                            val srcHeadBytes = try {
+                                ensureBundleCached(HEAD_PKG, shB, log)
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            val tgtHeadBytes = if (thB.name in headBundleCache) null else try {
+                                ensureBundleCached(HEAD_PKG, thB, log)
+                            } catch (_: Throwable) {
+                                null
+                            }
 
                             if (srcHeadBytes == null) {
                                 val r = "缺少皮肤头像包 ${shB.name}（请先在游戏皮肤/图鉴页查看一次 #$sPid）"

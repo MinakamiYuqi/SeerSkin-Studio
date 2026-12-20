@@ -6,6 +6,11 @@ datas = [
     ("builtin_skins", "builtin_skins"),
 ]
 binaries = []
+# Bundle Win7 API shim DLLs (e.g. api-ms-win-core-path-l1-1-0.dll from PythonWin7) when present
+import os as _os, sys as _sys
+_win7_shim = _os.path.join(_os.path.dirname(_sys.executable), "api-ms-win-core-path-l1-1-0.dll")
+if _os.path.isfile(_win7_shim):
+    binaries.append((_win7_shim, "."))
 hiddenimports = [
     "core.anim_preview",
     "core.atlas_parts",
@@ -65,6 +70,11 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# Replace Win11-only MSVCP140.dll (imports GetSystemTimePreciseAsFileTime) with Win7-compatible VC++ 14.29 build when available
+_win7_msvcp = _os.environ.get("SEERSKIN_WIN7_MSVCP") or _os.path.join(_os.path.dirname(_sys.executable), "win7_dlls", "msvcp140.dll")
+if _os.path.isfile(_win7_msvcp) and _os.path.isfile(_win7_shim):
+    a.binaries = [b for b in a.binaries if b[0].lower() != "msvcp140.dll"]
+    a.binaries.append(("MSVCP140.dll", _win7_msvcp, "BINARY"))
 pyz = PYZ(a.pure)
 
 exe = EXE(

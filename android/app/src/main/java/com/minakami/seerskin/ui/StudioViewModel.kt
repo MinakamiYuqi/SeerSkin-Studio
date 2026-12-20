@@ -187,6 +187,24 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun cachePetsFromCdn(rawPids: String, includeHead: Boolean = true) {
+        val cleaned = rawPids.trim()
+        if (cleaned.isEmpty()) {
+            snackMessage = "请输入要拉取缓存的精灵序号（逗号或空格分隔）"
+            return
+        }
+        runTask("正在从官服 CDN 拉取精灵缓存并校验 MD5...") {
+            val msg = engine.cachePetsFromCdn(
+                rawPids = cleaned,
+                includeHead = includeHead,
+                onProgress = { p -> viewModelScope.launch(Dispatchers.Main) { busyMessage = p } },
+            ) { appendLog(it) }
+            catalog = engine.loadCatalog(forceRefresh = true) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
     fun performSwap(targetPid: String, skinPid: String, syncHead: Boolean, pairTransform: Boolean) {
         val t = targetPid.trim()
         val s = skinPid.trim()

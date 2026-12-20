@@ -65,6 +65,41 @@ def _hide_console_if_owned() -> None:
         pass
 
 
+def _is_win7_or_older() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        v = sys.getwindowsversion()
+        return (v.major < 6) or (v.major == 6 and v.minor <= 1)
+    except Exception:
+        return False
+
+
+def _has_webview2_runtime() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+
+        guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        candidates = (
+            (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{guid}"),
+            (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"),
+            (winreg.HKEY_CURRENT_USER, rf"Software\Microsoft\EdgeUpdate\Clients\{guid}"),
+        )
+        for root, subkey in candidates:
+            try:
+                with winreg.OpenKey(root, subkey) as k:
+                    val, _ = winreg.QueryValueEx(k, "pv")
+                    if val and str(val).strip() and str(val).strip() != "0.0.0.0":
+                        return True
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return False
+
+
 def main() -> None:
     _ensure_stdio()
     _set_win_app_id()
@@ -90,8 +125,14 @@ def main() -> None:
     icon_png = _resource_path(os.path.join("web", "static", "icon.png"))
     win_icon = icon_ico if os.path.isfile(icon_ico) else (icon_png if os.path.isfile(icon_png) else None)
 
+    use_browser = bool(args.browser)
+    if not use_browser and _is_win7_or_older() and not _has_webview2_runtime():
+        print("[Info] 检测到 Windows 7 且未安装 WebView2 运行时，自动切换为默认浏览器模式。")
+        ctrl.log("[兼容] 检测到 Windows 7 且未安装 WebView2，已自动切换为默认浏览器模式（可在顶栏点「退出服务」关闭后台）")
+        use_browser = True
+
     try:
-        if not args.browser:
+        if not use_browser:
             try:
                 import webview
 
@@ -107,11 +148,13 @@ def main() -> None:
                 return
             except Exception as e:
                 print(f"[Info] WebView2 启动失败，自动回退到系统默认浏览器: {e}")
+                ctrl.log(f"[兼容] WebView2 启动失败（{e}），已自动回退到默认浏览器模式")
 
+        ctrl.browser_mode = True
         webbrowser.open(url)
-        print("界面已在浏览器中打开，按 Ctrl+C 退出后台服务。")
-        while True:
-            time.sleep(1.0)
+        print("界面已在浏览器中打开，按 Ctrl+C 或在网页顶栏点击「退出服务」关闭后台服务。")
+        while not ctrl.shutdown_event.is_set():
+            time.sleep(0.5)
     except KeyboardInterrupt:
         pass
     finally:

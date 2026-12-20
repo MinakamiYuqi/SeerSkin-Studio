@@ -938,31 +938,39 @@ class SkinEngine:
             head_live_bytes: Dict[str, bytes] = {}
             results: List[Dict[str, Any]] = []
 
+            real_id_map = self._resolve_monster_real_id_map(norm)
+
             for target_pid, skin_pid, head_target in normalized_items:
                 t_hit = pet_m.find_asset(PET_PREFAB_FMT % target_pid)
-                s_hit = pet_m.find_asset(PET_PREFAB_FMT % skin_pid)
                 if not t_hit:
+                    t_info = real_id_map.get(target_pid)
+                    if t_info and t_info[1] > 0:
+                        raise SkinEngineError(
+                            f"目标精灵 #{target_pid} ({t_info[0]}) 在游戏内复用本体 #{t_info[1]} 的模型（无独立模型包），"
+                            f"请将目标设为 #{t_info[1]} 或前往「多形态改调用」修改。"
+                        )
                     raise SkinEngineError(f"PetAnimPackage 清单中未找到目标精灵 #{target_pid}")
+
+                eff_skin_pid = skin_pid
+                s_hit = pet_m.find_asset(PET_PREFAB_FMT % eff_skin_pid)
                 if not s_hit:
-                    raise SkinEngineError(f"PetAnimPackage 清单中未找到皮肤精灵 #{skin_pid}")
+                    s_info = real_id_map.get(skin_pid)
+                    if s_info and s_info[1] > 0 and pet_m.find_asset(PET_PREFAB_FMT % str(s_info[1])):
+                        eff_skin_pid = str(s_info[1])
+                        s_hit = pet_m.find_asset(PET_PREFAB_FMT % eff_skin_pid)
+                        log(f"[模型解析] 皮肤 #{skin_pid} ({s_info[0]}) 复用本体 #{eff_skin_pid} 模型，已自动解析")
+                    else:
+                        raise SkinEngineError(f"PetAnimPackage 清单中未找到皮肤精灵 #{skin_pid}")
 
                 _, t_bundle = t_hit
                 s_path, s_bundle = s_hit
-                _, t_dpath, _ = ym.bundle_cache_paths(pet_cdir, t_bundle.fhash)
-                _, s_dpath, _ = ym.bundle_cache_paths(pet_cdir, s_bundle.fhash)
-
-                if not os.path.isfile(s_dpath):
-                    raise SkinEngineError(
-                        f"本地缺少皮肤精灵 #{skin_pid} 的缓存包 ({s_bundle.name})，请先在游戏图鉴查看一次该精灵以触发下载"
-                    )
+                t_dpath = self._ensure_bundle_cached(norm, PET_PKG, t_bundle, log=log)
+                s_dpath = self._ensure_bundle_cached(norm, PET_PKG, s_bundle, log=log)
 
                 # Preserve original target bundle before first modification
-                if os.path.isfile(t_dpath):
-                    orig_pet_bak = ge.preserve_original_bundle(self.data_root, PET_PKG, t_bundle.fhash, t_dpath)
-                else:
-                    orig_pet_bak = ge.original_bundle_backup_path(self.data_root, PET_PKG, t_bundle.fhash)
+                orig_pet_bak = ge.preserve_original_bundle(self.data_root, PET_PKG, t_bundle.fhash, t_dpath)
 
-                log(f"[模型] 目标 #{target_pid} ({t_bundle.name}) <- 皮肤 #{skin_pid} ({s_bundle.name})")
+                log(f"[模型] 目标 #{target_pid} ({t_bundle.name}) <- 皮肤 #{eff_skin_pid} ({s_bundle.name})")
                 with open(s_dpath, "rb") as f:
                     src_bytes = f.read()
 
@@ -987,17 +995,21 @@ class SkinEngine:
                 )
                 log(f"[模型] 已生成新包: {new_fhash[:12]} ({new_fsize:,} B)")
 
-                # Head sync (optional, graceful if head missing)
+                # Head sync (optional, auto-cache from CDN if missing, graceful if absent from manifest)
                 head_synced = False
                 if sync_head:
                     th_hit = head_m.find_asset(hs.HEAD_ASSET_FMT % head_target)
-                    sh_hit = head_m.find_asset(hs.HEAD_ASSET_FMT % skin_pid)
+                    sh_pid_eff = skin_pid
+                    sh_hit = head_m.find_asset(hs.HEAD_ASSET_FMT % sh_pid_eff)
+                    if not sh_hit and eff_skin_pid != skin_pid:
+                        sh_pid_eff = eff_skin_pid
+                        sh_hit = head_m.find_asset(hs.HEAD_ASSET_FMT % sh_pid_eff)
                     if th_hit and sh_hit:
                         _, th_bundle = th_hit
                         _, sh_bundle = sh_hit
-                        _, th_dpath, _ = ym.bundle_cache_paths(head_cdir, th_bundle.fhash)
-                        _, sh_dpath, _ = ym.bundle_cache_paths(head_cdir, sh_bundle.fhash)
-                        if os.path.isfile(th_dpath) and os.path.isfile(sh_dpath):
+                        try:
+                            th_dpath = self._ensure_bundle_cached(norm, HEAD_PKG, th_bundle, log=log)
+                            sh_dpath = self._ensure_bundle_cached(norm, HEAD_PKG, sh_bundle, log=log)
                             orig_head_bak = ge.preserve_original_bundle(
                                 self.data_root, HEAD_PKG, th_bundle.fhash, th_dpath
                             )
@@ -1011,7 +1023,7 @@ class SkinEngine:
                                 sh_bytes = head_live_bytes[th_bundle.name]
                             updated_head = hs.swap_heads_in_bundle(
                                 head_live_bytes[th_bundle.name],
-                                {head_target: (sh_bytes, skin_pid)},
+                                {head_target: (sh_bytes, sh_pid_eff)},
                             )
                             head_live_bytes[th_bundle.name] = updated_head
                             hh, hc, hsz, _ = self._write_cache_bundle(head_cdir, updated_head)
@@ -1028,9 +1040,9 @@ class SkinEngine:
                                 new_fhash=hh,
                             )
                             head_synced = True
-                            log(f"[头像] #{head_target} 已同步 <- #{skin_pid} ({hsz:,} B)")
-                        else:
-                            log(f"[头像] 跳过：本地未缓存 #{head_target} 或 #{skin_pid} 的头像包")
+                            log(f"[头像] #{head_target} 已同步 <- #{sh_pid_eff} ({hsz:,} B)")
+                        except Exception as hexc:
+                            log(f"[头像] 跳过 #{head_target}：{hexc}")
 
                 results.append(
                     {
@@ -2218,11 +2230,188 @@ class SkinEngine:
     # ------------------------------------------------------------------
     # 6. Restore (single pet or all) with byte-exact verification
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Official CDN direct-first fetch & manual/auto pet bundle caching
+    # ------------------------------------------------------------------
+    def _http_get_official_bytes(self, url: str, timeout: float = 30.0) -> bytes:
+        """Fetch bytes from official NewSeer CDN: retry direct CN connection first, then system proxy."""
+        headers = {"User-Agent": "UnityPlayer/2021.3"}
+        req = urllib.request.Request(url, headers=headers)
+        direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        last_err: Optional[Exception] = None
+        for opener in (direct_opener, direct_opener, urllib.request.build_opener()):
+            try:
+                with opener.open(req, timeout=timeout) as resp:
+                    status = getattr(resp, "status", 200)
+                    if status != 200:
+                        raise SkinEngineError(f"官服 CDN 返回 HTTP {status}: {url}")
+                    return resp.read()
+            except Exception as exc:
+                last_err = exc
+        raise SkinEngineError(f"官服 CDN 下载失败 ({url}): {last_err}")
+
+    def _download_official_bundle(
+        self,
+        game_root: str,
+        pkg: str,
+        bundle: ym.BundleRecord,
+        *,
+        log: LogFn = print,
+    ) -> str:
+        """Download an official uncached bundle, verify MD5, write cache + __info + backup."""
+        url = f"{ge.OFFICIAL_CDN_ROOT}/{pkg}/{bundle.fhash}"
+        data = self._http_get_official_bytes(url, timeout=60.0)
+        actual_md5 = ym.compute_md5(data)
+        if actual_md5.lower() != bundle.fhash.lower():
+            raise SkinEngineError(
+                f"官服 CDN 校验失败：{bundle.name} 期望 MD5 {bundle.fhash}，实际 {actual_md5}"
+            )
+        _, cdir = ym.package_dirs(game_root, pkg)
+        bdir, dpath, ipath = ym.bundle_cache_paths(cdir, bundle.fhash)
+        os.makedirs(bdir, exist_ok=True)
+        ge.atomic_write_bytes(dpath, data)
+        ge.atomic_write_bytes(ipath, ym.build_cache_info_bytes(bundle.fcrc, int(bundle.fsize)))
+        ge.preserve_original_bundle(self.data_root, pkg, bundle.fhash, dpath)
+        log(f"[云端拉取] 已从官服 CDN 下载 {pkg}/{bundle.name}（{len(data) / 1024:.0f} KB，MD5 校验通过）")
+        return dpath
+
+    def _ensure_bundle_cached(
+        self,
+        game_root: str,
+        pkg: str,
+        bundle: ym.BundleRecord,
+        *,
+        log: LogFn = print,
+    ) -> str:
+        _, cdir = ym.package_dirs(game_root, pkg)
+        _, dpath, _ = ym.bundle_cache_paths(cdir, bundle.fhash)
+        if os.path.isfile(dpath):
+            return dpath
+        return self._download_official_bundle(game_root, pkg, bundle, log=log)
+
+    def _resolve_monster_real_id_map(self, game_root: str) -> Dict[str, Tuple[str, int]]:
+        try:
+            cat = self.get_monster_catalog(game_root)
+            return {str(x["id"]): (str(x.get("name") or f"#{x['id']}"), int(x.get("real_id") or 0)) for x in cat}
+        except Exception:
+            return {}
+
+    def cache_pets_from_cdn(
+        self,
+        game_root: str,
+        raw_pids: Any,
+        *,
+        include_head: bool = True,
+        include_skilltimeline: bool = True,
+        log: LogFn = print,
+    ) -> Dict[str, Any]:
+        """Manually download official bundle cache(s) for arbitrary pet IDs (incl. hidden/test IDs)."""
+        norm = ge.normalize_game_root(game_root)
+        if not norm:
+            raise SkinEngineError(f"无效的游戏目录: {game_root}")
+
+        if isinstance(raw_pids, (list, tuple, set)):
+            tokens = [str(x).strip() for x in raw_pids]
+        else:
+            tokens = re.split(r"[\s,，;；/]+", str(raw_pids or "").strip())
+        pids: List[str] = []
+        for tok in tokens:
+            if not tok:
+                continue
+            if not tok.isdigit():
+                raise SkinEngineError(f"非法的精灵序号: {tok!r}（请输入纯数字，多个序号用逗号或空格分隔）")
+            if tok not in pids:
+                pids.append(tok)
+        if not pids:
+            raise SkinEngineError("请输入至少一个需要拉取缓存的精灵序号")
+
+        _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
+        _, pet_cdir = ym.package_dirs(norm, PET_PKG)
+        _, _, _, _, head_m = ym.load_package_manifest(norm, HEAD_PKG)
+        _, head_cdir = ym.package_dirs(norm, HEAD_PKG)
+        real_id_map = self._resolve_monster_real_id_map(norm)
+
+        downloaded: List[str] = []
+        skipped: List[str] = []
+        resolved: Dict[str, str] = {}
+        not_found: List[str] = []
+
+        for pid in pids:
+            eff_pid = pid
+            hit = pet_m.find_asset(PET_PREFAB_FMT % eff_pid)
+            if not hit and pid in real_id_map and real_id_map[pid][1] > 0:
+                rid = str(real_id_map[pid][1])
+                if pet_m.find_asset(PET_PREFAB_FMT % rid):
+                    eff_pid = rid
+                    resolved[pid] = rid
+                    hit = pet_m.find_asset(PET_PREFAB_FMT % rid)
+                    log(f"[模型解析] #{pid} ({real_id_map[pid][0]}) 复用本体 #{rid} 模型，改为拉取 #{rid}")
+
+            matched_any = False
+            candidate_pet_bundles: List[ym.BundleRecord] = []
+            seen_bn: set[str] = set()
+            if hit:
+                candidate_pet_bundles.append(hit[1])
+                seen_bn.add(hit[1].name)
+
+            if include_skilltimeline:
+                for check_id in dict.fromkeys((pid, eff_pid)):
+                    for prefix in (
+                        "pskilltimeline_spines_",
+                        "pskilltimeline_videos_",
+                        "pgame_videos_",
+                    ):
+                        bn = f"{prefix}{check_id}"
+                        b = pet_m.bundle_by_name.get(bn) or pet_m.bundle_by_name.get(f"{bn}.bundle")
+                        if b and b.name not in seen_bn:
+                            candidate_pet_bundles.append(b)
+                            seen_bn.add(b.name)
+
+            for b in candidate_pet_bundles:
+                matched_any = True
+                _, dp, _ = ym.bundle_cache_paths(pet_cdir, b.fhash)
+                if os.path.isfile(dp):
+                    skipped.append(f"{PET_PKG}/{b.name}")
+                else:
+                    self._download_official_bundle(norm, PET_PKG, b, log=log)
+                    downloaded.append(f"{PET_PKG}/{b.name}")
+
+            if include_head:
+                seen_hbn: set[str] = set()
+                for check_id in dict.fromkeys((pid, eff_pid)):
+                    hh = head_m.find_asset(hs.HEAD_ASSET_FMT % check_id)
+                    if hh and hh[1].name not in seen_hbn:
+                        seen_hbn.add(hh[1].name)
+                        matched_any = True
+                        hb = hh[1]
+                        _, hdp, _ = ym.bundle_cache_paths(head_cdir, hb.fhash)
+                        if os.path.isfile(hdp):
+                            skipped.append(f"{HEAD_PKG}/{hb.name}")
+                        else:
+                            self._download_official_bundle(norm, HEAD_PKG, hb, log=log)
+                            downloaded.append(f"{HEAD_PKG}/{hb.name}")
+
+            if not matched_any:
+                not_found.append(pid)
+                log(f"[云端拉取] 跳过 #{pid}：PetAnimPackage/DefaultPackage 清单中未找到任何资源")
+
+        # Refresh local catalog so newly cached pets immediately light up as cached!
+        try:
+            self.get_monster_catalog(norm, force_refresh=True)
+        except Exception:
+            pass
+
+        return {
+            "pids": pids,
+            "downloaded": downloaded,
+            "skipped": skipped,
+            "resolved": resolved,
+            "not_found": not_found,
+        }
+
     def _fetch_official_manifest(self, package: str, version: str, timeout: float = 8.0) -> Optional[ym.ParsedManifest]:
         url = f"{ge.OFFICIAL_CDN_ROOT}/{package}/PackageManifest_{package}_{version}.bytes"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
+        raw = self._http_get_official_bytes(url, timeout=timeout)
         return ym.parse_manifest_bytes(raw)
 
     def restore(
@@ -2588,12 +2777,10 @@ class SkinEngine:
         except Exception as e:
             return {"package": pkg, "status": "LOCAL_ERROR", "version": "", "error": str(e), "diff_count": 0, "diff_names": [], "elapsed_ms": int((time.monotonic() - t0) * 1000)}
 
-        # Fast path: compare .hash with official CDN
+        # Fast path: compare .hash with official CDN (direct-first, proxy fallback)
         hash_url = f"{ge.OFFICIAL_CDN_ROOT}/{pkg}/PackageManifest_{pkg}_{ver}.hash"
         try:
-            req = urllib.request.Request(hash_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                official_hash = resp.read().decode("utf-8", errors="ignore").strip().lower()
+            official_hash = self._http_get_official_bytes(hash_url, timeout=8.0).decode("utf-8", errors="ignore").strip().lower()
             if official_hash == local_md5:
                 return {
                     "package": pkg,

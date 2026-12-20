@@ -374,6 +374,20 @@ class AndroidV110EngineTest {
         assertTrue("Expected preloadTime bumped from 0.3s to min(cStart, 2.0) (~0.64s), got $checkedPreload", checkedPreload >= 0.6 && checkedPreload <= 0.7)
     }
 
+    @Test
+    fun test8_parsePetIdListAndDeduplication() {
+        val parsed = AndroidSkinEngine.parsePetIdList("15003, 15357，4946; 15003\n4000 / 1400871")
+        assertEquals(listOf("15003", "15357", "4946", "4000", "1400871"), parsed)
+        assertTrue(AndroidSkinEngine.parsePetIdList("   ").isEmpty())
+        var threw = false
+        try {
+            AndroidSkinEngine.parsePetIdList("15003, abc")
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue("Invalid non-numeric pet id should throw IllegalArgumentException", threw)
+    }
+
     private fun ByteArray.indexOfSequence(seq: ByteArray): Int {
         outer@ for (i in 0..(size - seq.size)) {
             for (j in seq.indices) {

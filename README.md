@@ -3,7 +3,7 @@
 ![SeerSkin Studio Banner](web/static/notice_banner.jpg)
 
 > 联合制作：**Minakami佑栖** × **哈基米（Gemini）** ｜ 开源协议：MIT  
-> 当前版本：**PC `v1.4.3`** ｜ **Android `v1.1.9`**  
+> 当前版本：**PC `v1.4.4`** ｜ **Android `v1.2.0`**  
 > 成品下载：**[前往 Releases 下载 PC 单文件 EXE 与 Android 原生 APK](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)**
 
 独立开发的 **PC（Windows）+ 手机（Android）** 双端本地换肤与自制皮肤工作台。全程本地离线运行，仅读写本地 YooAsset 资源文件，不读写游戏内存、不触碰网络协议。
@@ -12,7 +12,8 @@
 
 ## PC 桌面版核心特性（Windows）
 
-- **自由换肤与双形态联动**：支持原皮、皮肤、特殊形态自由互换；自动识别变形精灵（含新出变形精灵与皮肤）并支持一键联动替换变形前后两套模型，同步替换精灵头像。
+- **自由换肤与双形态联动（支持官服 CDN 拉取缓存 & `real_id` 解析）**：支持原皮、皮肤、特殊形态自由互换；自动识别变形精灵（含新出变形精灵与皮肤）并支持一键联动替换变形前后两套模型，同步替换精灵头像；**v1.4.4 新增**手动批量拉取精灵缓存（含隐藏/测试序号及次世代 Spine/视频包）与换肤自动下载未缓存包，并自动解析复用本体 `real_id` 的皮肤模型。
+- **Windows 7 SP1 ～ Windows 11 全兼容（v1.4.4）**：基于 `PythonWin7 3.13.18` 兼容构建（内嵌 API 垫片与 VC++ 14.29 运行库，全量 PE 导入表零 Win8+ 硬导入）；在未安装 WebView2 的 Win7 系统上自动切换默认浏览器模式（内置纯 Win32 文件/目录选择器与顶栏一键「退出服务」）。
 - **本地实时精灵图鉴**：直接解析本地 `ConfigPackage/monsters.bytes`（6,700+ 精灵中文名与形态信息）及 `DefaultPackage` 头像，游戏每周更新后自动同步；清晰区分模型类型（传统模型 / `Spine已缓存` / 复用本体 / 未缓存）。
 - **FTRuntime / Spine 4.0 双引擎 60FPS 动画实时预览**：内置 HTML5 Canvas 与离线 Spine 4.0 WebGL 双引擎播放器，支持传统 `SwfClipAsset` 与次世代 `SkillTimeline Spine 4.0` 精灵（如 `#4000 薇尔诗`、`#1400837 于生命中得见·薇尔诗`、`#1400871 直至烈阳升起·帝皇之戎`、`#2900871` 变形后等）全动作预览（**待机 / 物攻 / 特攻 / 属性 / 受击 / 变形**）、双形态一键切换、内嵌 `Range 206` 1080p 技能演出视频播放器，以及不写游戏实时试看工坊部件与作者自制皮肤。
 - **自制皮肤工坊**：
@@ -51,6 +52,7 @@
 - **原生 C++ 多核 ASTC / LZ4 引擎**：内置 ARM 官方 `astc-encoder`（NEON / SSE4.1 硬件加速）与 `LZ4` 原生库（`arm64-v8a` 真机 + `x86_64` 模拟器双架构），手机端 **~4 秒**即可完成 4K `ASTC_5x5` 图集解码、无损合成与回编，以及 200×200 `ASTC_6x6` 头像写入。
 - **完整移植核心玩法**：
   - 实时解析手机本地 `ConfigPackage/monsters.bytes`（6,784 只精灵）与缓存状态（图鉴新增 `Spine演出` 筛选），支持自由换肤、双形态自动联动与同步换头像。
+  - **官服 CDN 手动/自动拉取缓存（v1.2.0 新增）**：「自由换肤」新增批量拉取精灵缓存（支持隐藏/测试序号与可选同步头像），未缓存图鉴卡片支持一键「拉取」，换肤遇到未缓存精灵自动从官服下载并自动解析复用本体 `real_id` 的皮肤模型。
   - 自制工坊支持相册选图一键注入自定义头像 / 整张图集，内置与 PC 端同步的 3 款 **✨ 作者自制** 奶龙魔改皮肤。
   - 首次修改自动保存官方原包备份，写入前自动停止游戏进程；「已生效」支持实时校验清单哈希（区分普通换肤与视频倍速）、单条/一键强制重载，随时「一键全部还原官方」（逐字节 SHA-256 一致）。
 
@@ -59,8 +61,8 @@
 ## 快速使用
 
 ### 方式一：直接下载成品（推荐）
-- **Windows PC**：前往 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`（**v1.4.3**），放任意目录双击即用（单文件无黑窗，首次启动自动检测 `NewSeer` 目录）。
-- **Android 手机 / 模拟器**：在 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio-Android-v1.1.9.apk` 安装。
+- **Windows PC**：前往 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`（**v1.4.4**，支持 **Win7 SP1 ～ Win11**），放任意目录双击即用（单文件无黑窗，首次启动自动检测 `NewSeer` 目录）。
+- **Android 手机 / 模拟器**：在 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio-Android-v1.2.0.apk` 安装。
   - **真机免装 Shizuku（推荐）**：打开软件进入「权限设置」→ 若从未开过开发者模式，先按内置引导点击「前往关于本机」连点 7 下版本号开启；随后点击蓝色按钮 **「免分屏：通知栏配对 / 自动连接」** → 开启「无线调试」开关（**已配对过的手机通知栏会自动捕获最新端口秒连，无需输码**；首次配对点「使用配对码配对设备」，不用分屏、不用关弹窗，直接下拉手机通知栏输入 6 位配对码发送即可自动连接）。若已装 Shizuku 或已 Root 会自动直连，模拟器默认自动直连 `5555` 端口。
   - 提示：仅对本地已缓存的精灵模型生效；未缓存精灵先在游戏内图鉴查看一次即可自动缓存。
 
