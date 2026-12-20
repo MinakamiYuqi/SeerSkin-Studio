@@ -243,6 +243,7 @@ html, body {
   font-size: 11px; color: var(--text-muted);
 }
 .pet-mini-ava img { width: 100%; height: 100%; object-fit: cover; }
+.pet-mini-ava img.thumb-contain, .avatar-box img.thumb-contain { object-fit: contain; padding: 2px; background: rgba(15,23,42,0.18); }
 .pet-meta { min-width: 0; flex: 1; }
 .pet-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pet-id { font-size: 11.5px; color: var(--text-sec); margin-top: 2px; display: flex; gap: 4px; align-items: center; flex-wrap: wrap; min-width: 0; }
@@ -252,6 +253,11 @@ html, body {
 }
 .tag-ok { background: var(--ok-soft); color: var(--ok); }
 .tag-skin { background: var(--amber-soft); color: var(--amber); }
+.tag-special { background: rgba(139,92,246,0.16); color: #a78bfa; }
+.tag-warn { background: rgba(245,158,11,0.18); color: #f59e0b; }
+.tag-boss { background: rgba(100,116,139,0.2); color: var(--text-sec); }
+[data-theme="light"] .tag-special { color: #7c3aed; background: rgba(139,92,246,0.12); }
+[data-theme="light"] .tag-warn { color: #b45309; background: rgba(245,158,11,0.16); }
 .tag-teal { background: var(--teal-soft); color: var(--teal); }
 .tag-err { background: var(--danger-soft); color: var(--danger); }
 .pet-card-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -724,13 +730,23 @@ html, body {
             <span style="font-size:12px;color:var(--text-sec)" id="catalog-count-tip">直接解析自本地 monsters.bytes，周更自动同步</span>
           </div>
           <div class="catalog-toolbar">
-            <input class="input" id="in-search" style="max-width:320px" placeholder="搜索精灵中文名或序号（如 圣光灵神 / 4950）" oninput="debouncedSearch()" />
+            <input class="input" id="in-search" style="max-width:320px" placeholder="搜索精灵中文名或序号（如 圣光灵神 / 5357）" oninput="debouncedSearch()" />
             <div class="filter-tabs" id="filter-tabs">
               <button class="tab-chip active" data-filter="all">全部</button>
               <button class="tab-chip" data-filter="cached">仅已缓存模型</button>
-              <button class="tab-chip" data-filter="skin">皮肤/特殊形态</button>
+              <button class="tab-chip" data-filter="special">🌟 特殊/隐藏模型</button>
+              <button class="tab-chip" data-filter="skin">精灵皮肤</button>
               <button class="tab-chip" data-filter="transform">含变形形态</button>
             </div>
+            <button class="tab-chip" id="btn-catalog-order" onclick="toggleCatalogOrder()" title="切换精灵序号排列顺序">⬇ 倒序</button>
+          </div>
+          <div class="filter-tabs" id="special-subfilter-bar" style="display:none;margin:-4px 0 12px;flex-wrap:wrap">
+            <button class="tab-chip active" data-subfilter="all">全部有演出 (<span id="cnt-sp-all">0</span>)</button>
+            <button class="tab-chip" data-subfilter="5000">5001~6000 绝版隐藏 (<span id="cnt-sp-5000">0</span>)</button>
+            <button class="tab-chip" data-subfilter="10000">10000+ 特殊BOSS·联动 (<span id="cnt-sp-10000">0</span>)</button>
+            <button class="tab-chip" data-subfilter="duel">绝版对决·神裁 (<span id="cnt-sp-duel">0</span>)</button>
+            <button class="tab-chip" data-subfilter="shadow">分身·幻影 (<span id="cnt-sp-shadow">0</span>)</button>
+            <button class="tab-chip" data-subfilter="noanim">🚫 无演出空壳 (<span id="cnt-sp-noanim">0</span>)</button>
           </div>
           <div class="catalog-grid" id="catalog-grid"></div>
           <div class="row" style="margin-top:14px;justify-content:center">
@@ -1935,7 +1951,7 @@ html, body {
           <div class="notice-banner-box" style="max-height:220px">
             <img src="/static/notice_banner.jpg" alt="SeerSkin Studio 公告配图" />
             <div class="notice-banner-overlay">
-              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.4.4</div>
+              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.4.5</div>
               <div style="font-size:20px;font-weight:800;color:#fff;margin-bottom:6px">公告与联合制作说明</div>
               <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">联合制作：<b style="color:#fde68a">Minakami佑栖</b> × <b style="color:#c4b5fd">哈基米（Gemini）</b></div>
               <div>
@@ -1992,7 +2008,7 @@ html, body {
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.4.4</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.4.5</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -2002,7 +2018,7 @@ html, body {
     </div>
     <div class="notice-body">
       <ul class="notice-list">
-        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.4.4 新增</b>官服 CDN 手动/自动拉取精灵缓存（支持隐藏/测试序号与 <code>real_id</code> 自动解析）及 <b>Windows 7 SP1 兼容支持</b>（无 WebView2 时自动切至浏览器模式）。</li>
+        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.4.5 新增</b>🌟 <b>特殊/隐藏模型专属图鉴</b>（自动反查中文名 + 实机第 0 帧真身缩略图渲染，一眼区分 <code>#5357</code> 废案雷伊与 <code>#15357</code>）及 <code>15xxx</code> 活动号 <code>RealId</code> 实调冲突警示，自动识别无演出空壳模型单独归类，图鉴支持正序/倒序切换（默认倒序）；补全 `#15823` 奥菲利娅、`#13311` 圣光灵神SP 等 32 只独立活动/剧情模型，共享贴图包的 4 只特殊模型也能正常出缩略图，并区分「仅配置无模型资源」与「UI 飞宠资源」条目！</li>
         <li><b>全玩法覆盖</b>：现已全面支持<b>精灵换肤与自制工坊（含次世代 SkillTimeline Spine 4.0 预览/拆件与 1080p 技能演出视频替换）</b>、<b>🍡 苏摩大作战总骨架 68 只全员自定义贴图与按部位拆件工坊（含全部 12 只新苏摩与多页贴图）</b>、<b>老版独立团子动态 Spine / 大作战立绘换肤</b>，以及<b>🃏 群星牌 3D 棋盘 / 24 位小小精灵 / 410 张卡面与异画 / 55 位赛尔换肤</b>！</li>
         <li><b>彩蛋皮肤合集</b>：「🎨 自制皮肤工坊 → ✨ 作者自制」内置 3 款自制奶龙联动皮肤（东辉 / 盖亚 / 嬴政），欢迎先试看动画再一键体验！</li>
         <li><b>使用提醒</b>：写入皮肤前请先关闭赛尔号客户端，替换完成后重启游戏生效；若游戏周更重置清单，可在「📦 已生效 &amp; 方案」一键重施。</li>
@@ -2023,6 +2039,8 @@ html, body {
 const TOKEN = window.__STUDIO_TOKEN__ || "";
 let STATE = null;
 let CATALOG_FILTER = "all";
+let CATALOG_SUBFILTER = "all";
+let CATALOG_ORDER = localStorage.getItem("catalog_order") || "desc";
 let CATALOG_OFFSET = 0;
 let CATALOG_TOTAL = 0;
 let CATALOG_ITEMS = [];
@@ -2060,7 +2078,7 @@ function esc(s) {
 }
 
 function headImgHtml(pid, cls = "") {
-  return `<img src="/api/head/${encodeURIComponent(pid)}" class="${cls}" loading="lazy" onerror="this.style.display='none';this.parentNode.textContent='#${esc(pid)}'" />`;
+  return `<img src="/api/avatar/${encodeURIComponent(pid)}" class="${cls}" loading="lazy" onerror="this.style.display='none';this.parentNode.textContent='#${esc(pid)}'" />`;
 }
 
 // Navigation
@@ -2126,6 +2144,16 @@ document.querySelectorAll("#filter-tabs .tab-chip").forEach(btn => {
   btn.addEventListener("click", () => {
     CATALOG_FILTER = btn.dataset.filter;
     document.querySelectorAll("#filter-tabs .tab-chip").forEach(b => b.classList.toggle("active", b === btn));
+    const subBar = document.getElementById("special-subfilter-bar");
+    if (subBar) subBar.style.display = CATALOG_FILTER === "special" ? "flex" : "none";
+    searchCatalog(true);
+  });
+});
+
+document.querySelectorAll("#special-subfilter-bar .tab-chip").forEach(btn => {
+  btn.addEventListener("click", () => {
+    CATALOG_SUBFILTER = btn.dataset.subfilter || "all";
+    document.querySelectorAll("#special-subfilter-bar .tab-chip").forEach(b => b.classList.toggle("active", b === btn));
     searchCatalog(true);
   });
 });
@@ -2358,14 +2386,43 @@ function debouncedSearch() {
   SEARCH_TIMER = setTimeout(() => searchCatalog(true), 180);
 }
 
+function updateCatalogOrderBtn() {
+  const btn = document.getElementById("btn-catalog-order");
+  if (btn) btn.textContent = CATALOG_ORDER === "asc" ? "⬆ 正序" : "⬇ 倒序";
+}
+function toggleCatalogOrder() {
+  CATALOG_ORDER = CATALOG_ORDER === "asc" ? "desc" : "asc";
+  try { localStorage.setItem("catalog_order", CATALOG_ORDER); } catch (_) {}
+  updateCatalogOrderBtn();
+  searchCatalog(true);
+}
+updateCatalogOrderBtn();
+
 async function searchCatalog(reset = true) {
   if (reset) { CATALOG_OFFSET = 0; CATALOG_ITEMS = []; }
   const q = document.getElementById("in-search").value.trim();
   try {
-    const res = await api("catalog", { query: q, filter: CATALOG_FILTER, limit: 60, offset: CATALOG_OFFSET });
+    const res = await api("catalog", {
+      query: q,
+      filter: CATALOG_FILTER,
+      subfilter: CATALOG_FILTER === "special" ? CATALOG_SUBFILTER : "all",
+      order: CATALOG_ORDER,
+      limit: 60,
+      offset: CATALOG_OFFSET,
+    });
     CATALOG_TOTAL = res.total;
     CATALOG_ITEMS = CATALOG_ITEMS.concat(res.items || []);
     CATALOG_OFFSET = CATALOG_ITEMS.length;
+    if (res.special_counts) {
+      const sc = res.special_counts;
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v ?? 0); };
+      setTxt("cnt-sp-all", sc.all);
+      setTxt("cnt-sp-5000", sc["5000"]);
+      setTxt("cnt-sp-10000", sc["10000"]);
+      setTxt("cnt-sp-duel", sc.duel);
+      setTxt("cnt-sp-shadow", sc.shadow);
+      setTxt("cnt-sp-noanim", sc.noanim);
+    }
     (res.items || []).forEach(x => {
       NAME_MAP[x.id] = x.name;
       if (x.transform) TRANSFORM_MAP[x.id] = x.transform;
@@ -2386,35 +2443,72 @@ function renderCatalog() {
   if (!CATALOG_ITEMS.length) {
     grid.innerHTML = `<div style="color:var(--text-muted);font-size:13px;padding:12px">未匹配到精灵，请确认游戏目录有效或更换搜索关键词。</div>`;
   } else {
-    grid.innerHTML = CATALOG_ITEMS.map(p => `
+    grid.innerHTML = CATALOG_ITEMS.map(p => {
+      let avaHtml = "";
+      if (p.avatar_kind === "no_anim") {
+        avaHtml = `<span style="font-size:10px;color:var(--text-muted)">无演出</span>`;
+      } else if (p.avatar_src) {
+        avaHtml = `<img src="${esc(p.avatar_src)}" class="${p.avatar_kind === "model_thumb" ? "thumb-contain" : ""}" loading="lazy" onerror="this.style.display='none';this.parentNode.textContent='#${esc(p.id)}'" />`;
+      } else {
+        avaHtml = `#${esc(p.id)}`;
+      }
+      let statusHtml = "";
+      if (p.is_config_only) {
+        statusHtml = `<span class="tag tag-warn" title="monsters.bytes 仅存名称配置，官方资源清单中无任何模型/头像资源，不是未下载，也不是空壳包">无模型资源</span>`;
+      } else if (p.is_ui_flypet && !p.has_model) {
+        statusHtml = `<span class="tag tag-teal" title="官方该序号归属 UI 飞宠资源（DefaultPackage 的 flypet/flyPetAni），不是 PetAnimPackage 精灵战斗模型">UI飞宠</span>`;
+      } else if (p.is_empty_shell) {
+        statusHtml = `<span class="tag tag-err" title="该模型包只是空壳（无贴图、无动画序列），游戏内与预览都不会有演出">无演出</span>`;
+        if (p.has_real_id_conflict) {
+          const ridTip = `游戏内该表项实际调用 #${esc(p.real_id)}${p.real_id_name ? " " + esc(p.real_id_name) : ""}；本地同名模型包为空壳无演出`;
+          statusHtml += `<span class="tag tag-warn" title="${ridTip}">实调 #${esc(p.real_id)}</span>`;
+        }
+      } else if (p.has_real_id_conflict) {
+        const ridTip = `游戏内该表项实际调用 #${esc(p.real_id)}${p.real_id_name ? " " + esc(p.real_id_name) : ""}；本地同名独立包内容可能与名称不符，请点右侧 🎬 核验真身`;
+        statusHtml = `<span class="tag tag-ok">独立包</span><span class="tag tag-warn" title="${ridTip}">实调 #${esc(p.real_id)}</span>`;
+      } else if (p.has_model) {
+        statusHtml = `<span class="tag tag-ok">已缓存</span>`;
+      } else if (p.model_kind === "skilltimeline") {
+        statusHtml = `<span class="tag tag-teal" title="次世代 Spine+Timeline 演出模型（本地已缓存），支持预览、拆件与演出视频替换/倍速">Spine已缓存</span>`;
+      } else if (p.model_kind === "real_id") {
+        statusHtml = `<span class="tag tag-teal" title="该表项在配置表中复用 #${esc(p.real_id)}${p.real_id_name ? " " + esc(p.real_id_name) : ""} 的已缓存模型">复用 #${esc(p.real_id)}</span>`;
+      } else {
+        statusHtml = `<span class="tag">未缓存</span>`;
+      }
+      let kindHtml = "";
+      if (p.kind_tag === "skin") kindHtml = `<span class="tag tag-skin">皮肤</span>`;
+      else if (p.kind_tag === "special") kindHtml = `<span class="tag tag-special">特殊模型</span>`;
+      else if (p.kind_tag === "boss") kindHtml = `<span class="tag tag-boss">活动/BOSS</span>`;
+      else if (p.kind_tag === "transform") kindHtml = `<span class="tag tag-teal">变形</span>`;
+
+      let actBtn = "";
+      if (!p.is_empty_shell && ((p.has_model && p.has_anim) || p.model_kind === "skilltimeline")) {
+        actBtn = `<button class="btn btn-sm" style="justify-content:center;padding:5px 0" title="预览动画与演出" onclick="jumpToAnimPreview('${esc(p.id)}')">🎬</button>`;
+      } else if (p.model_kind === "real_id" && p.real_id && p.has_anim) {
+        actBtn = `<button class="btn btn-sm" style="justify-content:center;padding:5px 0" title="预览复用模型 #${esc(p.real_id)}" onclick="jumpToAnimPreview('${esc(p.real_id)}')">🎬</button>`;
+      } else if (p.model_kind === "uncached" && !p.is_config_only && !p.is_ui_flypet) {
+        actBtn = `<button class="btn btn-sm btn-teal" style="justify-content:center;padding:5px 0" title="从官服 CDN 拉取缓存" onclick="cacheOnePet('${esc(p.id)}')">📥</button>`;
+      }
+      return `
       <div class="pet-card">
         <div class="pet-card-top">
-          <div class="pet-mini-ava">${p.has_head ? headImgHtml(p.id) : "#" + esc(p.id)}</div>
+          <div class="pet-mini-ava">${avaHtml}</div>
           <div class="pet-meta">
             <div class="pet-name" title="${esc(p.name)}">${esc(p.name)}</div>
-            <div class="pet-id">
+            <div class="pet-id" style="flex-wrap:wrap;gap:3px">
               <span>#${esc(p.id)}</span>
-              ${p.has_model
-                ? `<span class="tag tag-ok">已缓存</span>`
-                : p.model_kind === "skilltimeline"
-                  ? `<span class="tag tag-teal" title="次世代 Spine+Timeline 演出模型（本地已缓存），支持预览、拆件与演出视频替换/倍速">Spine已缓存</span>`
-                  : p.model_kind === "real_id"
-                    ? `<span class="tag tag-teal" title="该皮肤在配置表中复用 #${esc(p.real_id)} 的已缓存模型">复用 #${esc(p.real_id)}</span>`
-                    : `<span class="tag">未缓存</span>`}
-              ${p.is_skin_range ? `<span class="tag tag-skin">皮肤</span>` : ""}
+              ${statusHtml}
+              ${kindHtml}
             </div>
           </div>
         </div>
-        <div class="pet-card-acts" style="grid-template-columns:1fr 1fr ${(p.has_model || p.model_kind === "skilltimeline" || p.model_kind === "uncached") ? "36px" : ""}">
+        <div class="pet-card-acts" style="grid-template-columns:1fr 1fr ${actBtn ? "36px" : ""}">
           <button class="btn btn-sm" style="justify-content:center" onclick="pickForSlot('target','${esc(p.id)}','${esc(p.name)}')">设为目标</button>
           <button class="btn btn-sm btn-primary" style="justify-content:center" onclick="pickForSlot('skin','${esc(p.id)}','${esc(p.name)}')">设为皮肤</button>
-          ${(p.has_model || p.model_kind === "skilltimeline")
-            ? `<button class="btn btn-sm" style="justify-content:center;padding:5px 0" title="预览动画与演出" onclick="jumpToAnimPreview('${esc(p.id)}')">🎬</button>`
-            : p.model_kind === "uncached"
-              ? `<button class="btn btn-sm btn-teal" style="justify-content:center;padding:5px 0" title="从官服 CDN 拉取缓存" onclick="cacheOnePet('${esc(p.id)}')">📥</button>`
-              : ""}
+          ${actBtn}
         </div>
-      </div>`).join("");
+      </div>`;
+    }).join("");
   }
   document.getElementById("btn-load-more").style.display = CATALOG_OFFSET < CATALOG_TOTAL ? "inline-flex" : "none";
 }
@@ -2437,7 +2531,9 @@ async function cachePetsManual() {
     if ((r.skipped || []).length) parts.push(`已存在 ${r.skipped.length} 包`);
     const resKeys = Object.keys(r.resolved || {});
     if (resKeys.length) parts.push(`复用解析 ${resKeys.map(k => `#${k}→#${r.resolved[k]}`).join(" / ")}`);
-    if ((r.not_found || []).length) parts.push(`清单未找到 ${r.not_found.map(x => "#" + x).join("、")}`);
+    const nfr = r.not_found_reasons || {};
+    const nfLabels = { ui_flypet: "仅UI飞宠资源", config_only: "仅配置、无模型资源", unknown: "清单无资源" };
+    if ((r.not_found || []).length) parts.push(`无法拉取 ${r.not_found.map(x => `#${x}${nfr[x] ? "(" + (nfLabels[nfr[x]] || nfr[x]) + ")" : ""}`).join("、")}`);
     toast(parts.join(" · ") || "拉取完成", (r.not_found || []).length > 0 && !(r.downloaded || []).length && !(r.skipped || []).length);
   } catch (e) {
     toast(e.message, true);

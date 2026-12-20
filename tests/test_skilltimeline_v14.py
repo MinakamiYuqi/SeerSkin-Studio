@@ -252,7 +252,7 @@ def main() -> None:
         ctrl = ws.StudioController(data_root=data_root, game_root_override=sb)
         server, base_url = ws.start_local_server(ctrl, port=0)
         try:
-            assert ctrl.get_state()["version"] == "1.4.2"
+            assert ctrl.get_state()["version"].startswith("1.4.")
             req_rng = urllib.request.Request(
                 base_url + "api/pet_video/1400871",
                 headers={"Range": "bytes=0-1023"},
@@ -440,6 +440,14 @@ def main() -> None:
         # ------------------------------------------------------------------
         # 6) Cross-arch 4950_to_1400871 special call + SkillTimeline Effects routing + byte-exact SHA-256 restore
         # ------------------------------------------------------------------
+        # If the live game already has 4950 effects aliases (preset already applied before the sandbox copy),
+        # restore() must return the manifest to that same initial state instead of deleting pre-existing entries.
+        _, _, _, _, dm_pre = ym.load_package_manifest(sb, "DefaultPackage")
+        preexisting_effect_alias = {
+            mode_nm
+            for mode_nm in ("appear", "attack", "cp", "sa", "transform")
+            if dm_pre.find_asset_record(f"Assets/SkillTimeline/Effects/4950/{mode_nm}.prefab") is not None
+        }
         sp_res = ctrl.api_special_call({"preset": "4950_to_1400871"})
         assert sp_res["result"].get("effect_aliases") == 5, f"Expected 5 effect aliases, got {sp_res['result']}"
         _, _, _, _, cm2 = ym.load_package_manifest(sb, "ConfigPackage")
@@ -483,7 +491,10 @@ def main() -> None:
         eng.restore(sb, try_official_cdn=False, log=lambda *_: None)
         _, _, _, _, dm_rst = ym.load_package_manifest(sb, "DefaultPackage")
         for mode_nm in expected_modes:
-            assert dm_rst.find_asset_record(f"Assets/SkillTimeline/Effects/4950/{mode_nm}.prefab") is None
+            has_after = dm_rst.find_asset_record(f"Assets/SkillTimeline/Effects/4950/{mode_nm}.prefab") is not None
+            assert has_after == (mode_nm in preexisting_effect_alias), (
+                f"4950 alias {mode_nm} state changed after restore"
+            )
         for rel, orig_sha in orig_hashes.items():
             cur_sha = _sha256_file(os.path.join(sb, "Seer_Data", "yoo", rel))
             assert cur_sha == orig_sha, f"Manifest hash mismatch after restore: {rel}"

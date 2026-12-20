@@ -154,7 +154,7 @@ class StudioController:
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.4.4",
+            "version": "1.4.5",
             "browser_mode": bool(self.browser_mode),
             "game_root": self.game_root,
             "game_root_valid": valid,
@@ -182,26 +182,70 @@ class StudioController:
 
     def api_catalog(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         if not ge.is_valid_game_root(self.game_root):
-            return {"total": 0, "items": []}
+            return {
+                "total": 0,
+                "items": [],
+                "special_counts": {"all": 0, "5000": 0, "10000": 0, "duel": 0, "shadow": 0, "noanim": 0},
+            }
         q = str(payload.get("query", "")).strip().lower()
-        filt = str(payload.get("filter", "all")).strip()  # all | cached | skin | transform
+        filt = str(payload.get("filter", "all")).strip()  # all | cached | special | skin | transform
+        subfilter = str(payload.get("subfilter", "all")).strip()  # all | 5000 | 10000 | duel | shadow | noanim
+        order = str(payload.get("order", "desc")).strip()
         limit = min(max(int(payload.get("limit", 80) or 80), 10), 300)
         offset = max(int(payload.get("offset", 0) or 0), 0)
 
         items = self.engine.get_monster_catalog(self.game_root, force_refresh=bool(payload.get("refresh")))
+
+        special_counts = {"all": 0, "5000": 0, "10000": 0, "duel": 0, "shadow": 0, "noanim": 0}
+        for it in items:
+            if not it.get("is_special_model"):
+                continue
+            if not it.get("has_anim"):
+                special_counts["noanim"] += 1
+                continue
+            special_counts["all"] += 1
+            pid_i = int(it["id"])
+            sg = it.get("special_group", "")
+            if 5001 <= pid_i <= 6000:
+                special_counts["5000"] += 1
+            if sg == "10000":
+                special_counts["10000"] += 1
+            elif sg == "duel":
+                special_counts["duel"] += 1
+            elif sg == "shadow":
+                special_counts["shadow"] += 1
+
         out = []
         for it in items:
-            if filt == "cached" and not it["has_model"]:
+            if filt == "cached" and not (it["has_model"] or it.get("model_kind") == "skilltimeline"):
                 continue
-            elif filt == "skin" and not it["is_skin_range"]:
+            elif filt == "special":
+                if not it.get("is_special_model"):
+                    continue
+                if subfilter == "noanim":
+                    if it.get("has_anim"):
+                        continue
+                else:
+                    if not it.get("has_anim"):
+                        continue
+                    if subfilter == "5000":
+                        if not (5001 <= int(it["id"]) <= 6000):
+                            continue
+                    elif subfilter in ("10000", "duel", "shadow"):
+                        if it.get("special_group") != subfilter:
+                            continue
+            elif filt == "skin" and it.get("kind_tag") != "skin":
                 continue
             elif filt == "transform" and not it["transform"]:
                 continue
             if q:
-                if q not in it["id"] and q not in it["name"].lower():
+                rid_s = str(it.get("real_id") or "")
+                if q not in it["id"] and q not in it["name"].lower() and q != rid_s:
                     continue
             out.append(it)
-        return {"total": len(out), "items": out[offset : offset + limit]}
+        if order != "asc":
+            out.reverse()
+        return {"total": len(out), "items": out[offset : offset + limit], "special_counts": special_counts}
 
     def api_set_theme(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         theme = "light" if payload.get("theme") == "light" else "dark"
@@ -2341,13 +2385,75 @@ def start_local_server(
                 self.wfile.write(png)
                 return
 
+            if path.startswith("/api/avatar/"):
+                pid = unquote(path[len("/api/avatar/") :]).strip("/")
+                if not pid.isdigit():
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid pid")
+                    return
+                qs = parse_qs(urlparse(self.path).query)
+                prefer_live = (qs.get("live") or ["0"])[0] == "1"
+                item = ctrl.engine.get_catalog_item(ctrl.game_root, pid)
+                png: Optional[bytes] = None
+                if item is not None:
+                    ak = item.get("avatar_kind", "")
+                    if ak == "model_thumb":
+                        png = ctrl.engine.get_pet_thumb_png(ctrl.game_root, pid, prefer_live=prefer_live)
+                    elif ak in ("head", "head_real"):
+                        head_pid = str(item.get("avatar_src") or "").rstrip("/").split("/")[-1]
+                        if head_pid.isdigit():
+                            png = ctrl.engine.get_head_png(ctrl.game_root, head_pid, prefer_live=prefer_live)
+                else:
+                    png = ctrl.engine.get_head_png(ctrl.game_root, pid, prefer_live=prefer_live)
+                    if not png:
+                        png = ctrl.engine.get_pet_thumb_png(ctrl.game_root, pid, prefer_live=prefer_live)
+                if not png:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.send_header("Cache-Control", "no-store" if prefer_live else "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(png)
+                return
+
+            if path.startswith("/api/pet_thumb/"):
+                pid = unquote(path[len("/api/pet_thumb/") :]).strip("/")
+                if not pid.isdigit():
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid pid")
+                    return
+                prefer_live = "live=1" in self.path
+                png = ctrl.engine.get_pet_thumb_png(ctrl.game_root, pid, prefer_live=prefer_live)
+                if not png:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.send_header("Cache-Control", "no-store" if prefer_live else "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(png)
+                return
+
             if path.startswith("/api/head/"):
                 pid = unquote(path[len("/api/head/") :]).strip("/")
                 if not pid.isdigit():
                     self.send_error(HTTPStatus.BAD_REQUEST, "Invalid pid")
                     return
-                prefer_live = "live=1" in self.path
+                qs = parse_qs(urlparse(self.path).query)
+                prefer_live = (qs.get("live") or ["0"])[0] == "1"
+                fallback_thumb = (qs.get("fallback") or [""])[0] == "thumb"
                 png = ctrl.engine.get_head_png(ctrl.game_root, pid, prefer_live=prefer_live)
+                if not png and fallback_thumb:
+                    png = ctrl.engine.get_pet_thumb_png(ctrl.game_root, pid, prefer_live=prefer_live)
+                if not png and fallback_thumb:
+                    pid_i = int(pid)
+                    if 5001 <= pid_i <= 6000:
+                        png = ctrl.engine.get_head_png(ctrl.game_root, str(pid_i + 10000), prefer_live=prefer_live)
                 if not png:
                     self.send_response(HTTPStatus.NOT_FOUND)
                     self.send_header("Content-Length", "0")

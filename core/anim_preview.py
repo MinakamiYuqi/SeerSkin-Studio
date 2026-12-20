@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import io
+import math
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
-from PIL import Image
+from PIL import Image, ImageChops
 import UnityPy
 
 from . import atlas_parts as ap
@@ -185,6 +186,47 @@ def _locate_pet_bundle(game_root: str, pid: str) -> Tuple[str, ym.BundleRecord, 
     return dp, bundle, pet_m, pet_cdir
 
 
+def _load_texture_from_dep_bundles(
+    pid_s: str, pet_m: ym.ParsedManifest, pet_cdir: str
+) -> Tuple[Optional[Image.Image], int, int, str]:
+    """Fallback for split-atlas pets (e.g. #13291 / #11400184): Texture2D lives in the shared
+    `petanimpackage_share_assets_swf_<pid>.bundle` dependency rather than the owning ppets bundle."""
+    candidates: List[ym.BundleRecord] = []
+    try:
+        rec = pet_m.find_asset_record(PET_PREFAB_FMT % pid_s)
+        for bid in (rec.depend_ids if rec else []):
+            if 0 <= bid < len(pet_m.bundles):
+                b = pet_m.bundles[bid]
+                if "share_assets_swf" in b.name.lower():
+                    candidates.append(b)
+    except Exception:
+        pass
+    for nm in (
+        f"petanimpackage_share_assets_swf_{pid_s}.bundle",
+        f"petanimpackage_share_assets_swf_{pid_s}",
+    ):
+        b = pet_m.bundle_by_name.get(nm)
+        if b is not None and all(c.index != b.index for c in candidates):
+            candidates.append(b)
+
+    for b in candidates:
+        _, dp, _ = ym.bundle_cache_paths(pet_cdir, b.fhash)
+        if not os.path.isfile(dp):
+            continue
+        try:
+            with open(dp, "rb") as f:
+                env = UnityPy.load(f.read())
+            for obj in env.objects:
+                if obj.type.name == "Texture2D":
+                    d = obj.read()
+                    im = d.image.convert("RGBA")
+                    if im.width > 0 and im.height > 0:
+                        return im, im.width, im.height, str(d.m_Name)
+        except Exception:
+            continue
+    return None, 0, 0, ""
+
+
 def _probe_pet_video_meta(game_root: str, data_root: str, pid_s: str) -> Optional[Dict[str, Any]]:
     if not data_root:
         return None
@@ -291,6 +333,10 @@ def extract_pet_animation_data(
             "message": "该精灵包中未检测到 FTRuntime 或 Spine 4.0 动画序列。",
         }
 
+    if tex_w <= 0 or tex_h <= 0:
+        _dep_im, _dw, _dh, _dn = _load_texture_from_dep_bundles(pid_s, pet_m, pet_cdir)
+        if _dep_im is not None and _dw > 0 and _dh > 0:
+            tex_w, tex_h, tex_name = _dw, _dh, _dn
     if tex_w <= 0 or tex_h <= 0:
         tex_w = tex_h = 2048
 
@@ -510,13 +556,15 @@ def render_pet_atlas_png_bytes(
                     atlas_im.paste(pim, (x0, y0), pim)
 
     if atlas_im is None:
-        dp, _, _, _ = _locate_pet_bundle(game_root, pid)
+        dp, _pb, ppet_m, ppet_cdir = _locate_pet_bundle(game_root, pid)
         with open(dp, "rb") as f:
             env = UnityPy.load(f.read())
         for obj in env.objects:
             if obj.type.name == "Texture2D":
                 atlas_im = obj.read().image.convert("RGBA")
                 break
+        if atlas_im is None:
+            atlas_im, _, _, _tn = _load_texture_from_dep_bundles(str(int(str(pid).strip())), ppet_m, ppet_cdir)
 
     if atlas_im is None:
         raise RuntimeError(f"未找到精灵 #{pid} 的 Texture2D 图集")
@@ -532,3 +580,278 @@ def render_pet_atlas_png_bytes(
     buf = io.BytesIO()
     atlas_im.save(buf, format="PNG", compress_level=3)
     return buf.getvalue(), scale
+
+
+def _composite_additive(
+    canvas: Image.Image, patch: Image.Image, ox0: int, oy0: int, mode: str
+) -> None:
+    """Blend a transparent RGBA patch onto canvas using add/screen (premultiplied by patch alpha)."""
+    pw, ph = patch.size
+    if pw <= 0 or ph <= 0:
+        return
+    dst = canvas.crop((ox0, oy0, ox0 + pw, oy0 + ph))
+    pr, pg, pb, pa = patch.split()
+    # Premultiply patch RGB by its alpha so transparent pixels contribute 0
+    pr = ImageChops.multiply(pr, pa)
+    pg = ImageChops.multiply(pg, pa)
+    pb = ImageChops.multiply(pb, pa)
+    dr, dg, db, da = dst.split()
+    if mode == "screen":
+        nr = ImageChops.screen(dr, pr)
+        ng = ImageChops.screen(dg, pg)
+        nb = ImageChops.screen(db, pb)
+    else:
+        nr = ImageChops.add(dr, pr)
+        ng = ImageChops.add(dg, pg)
+        nb = ImageChops.add(db, pb)
+    # Alpha union: a_out = a_dst + a_src * (1 - a_dst) ≈ lighter / screen
+    na = ImageChops.screen(da, pa)
+    canvas.paste(Image.merge("RGBA", (nr, ng, nb, na)), (ox0, oy0))
+
+
+def render_pet_thumbnail_png(
+    game_root: str, pid: str, size: int = 200
+) -> Optional[bytes]:
+    """Render a crisp single-frame (standby frame 0) thumbnail directly from a cached FTRuntime bundle.
+
+    Only parses the single chosen frame rather than the entire clip so even large 8K atlases stay fast.
+    Returns None when uncached, unsupported (non-FTRuntime), or empty.
+    """
+    norm = ge.normalize_game_root(game_root)
+    if not norm:
+        return None
+    try:
+        pid_s = str(int(str(pid).strip()))
+        dp, _, pet_m, pet_cdir = _locate_pet_bundle(norm, pid_s)
+    except Exception:
+        return None
+
+    mat_map = _load_material_blend_map(norm, pet_m, pet_cdir)
+    atlas_im: Optional[Image.Image] = None
+    clip_tree = None
+    tex_w = tex_h = 0
+
+    try:
+        with open(dp, "rb") as f:
+            env = UnityPy.load(f.read())
+
+        for obj in env.objects:
+            t = obj.type.name
+            if t == "Texture2D" and atlas_im is None:
+                d = obj.read()
+                atlas_im = d.image.convert("RGBA")
+                tex_w, tex_h = atlas_im.size
+            elif t == "MonoBehaviour" and clip_tree is None:
+                try:
+                    tr = obj.read_typetree()
+                    if isinstance(tr, dict) and "Sequences" in tr:
+                        clip_tree = tr
+                except Exception:
+                    pass
+            if atlas_im is not None and clip_tree is not None:
+                break
+
+        if atlas_im is None:
+            atlas_im, tex_w, tex_h, _tn = _load_texture_from_dep_bundles(pid_s, pet_m, pet_cdir)
+
+        if atlas_im is None or clip_tree is None or tex_w <= 0 or tex_h <= 0:
+            return None
+
+        seqs = clip_tree.get("Sequences") or []
+        if not seqs:
+            return None
+
+        # Prefer standby / idle / await sequence first, then fall back to the rest
+        preferred = []
+        others = []
+        for s in seqs:
+            nm = str(s.get("Name") or "").lower()
+            if nm in ("standby", "idle", "await"):
+                preferred.append(s)
+            else:
+                others.append(s)
+        ordered_seqs = preferred + others
+
+        quads: List[Tuple[float, float, float, float, float, float, float, float, float, float, float, str]] = []
+        b_minx, b_miny, b_maxx, b_maxy = 1e9, 1e9, -1e9, -1e9
+
+        for seq in ordered_seqs:
+            frames = seq.get("Frames") or []
+            for fr in frames[:12]:
+                md = fr.get("MeshData") or {}
+                verts = md.get("Vertices") or []
+                uvs = md.get("UVs") or []
+                muls = md.get("MulColors") or []
+                submeshes = md.get("SubMeshes") or []
+                mats = fr.get("Materials") or []
+
+                quad_count = min(len(verts) // 4, len(uvs) // 2)
+                if quad_count <= 0:
+                    continue
+                quad_blends = ["normal"] * quad_count
+                for sm_idx, sm in enumerate(submeshes):
+                    sv = int(sm.get("StartVertex", 0))
+                    ic = int(sm.get("IndexCount", 0))
+                    q_start = sv // 4
+                    q_end = min(quad_count, q_start + (ic // 6))
+                    blend = "normal"
+                    if sm_idx < len(mats):
+                        mpid = int(mats[sm_idx].get("m_PathID", 0))
+                        blend = mat_map.get(mpid, "normal")
+                    for qi in range(q_start, q_end):
+                        quad_blends[qi] = blend
+
+                cand_quads = []
+                c_minx, c_miny, c_maxx, c_maxy = 1e9, 1e9, -1e9, -1e9
+                for q in range(quad_count):
+                    blend = quad_blends[q]
+                    if blend in ("mask_incr", "mask_decr"):
+                        continue
+                    v0 = verts[4 * q]
+                    v1 = verts[4 * q + 1]
+                    v3 = verts[4 * q + 3]
+                    v0x, v0y = float(v0["x"]), float(v0["y"])
+                    v1x, v1y = float(v1["x"]), float(v1["y"])
+                    v3x, v3y = float(v3["x"]), float(v3["y"])
+
+                    u0, uv_v0 = _unpack_uv(int(uvs[2 * q]))
+                    u1, uv_v1 = _unpack_uv(int(uvs[2 * q + 1]))
+                    sx = u0 * tex_w
+                    ex = u1 * tex_w
+                    sy_top = (1.0 - uv_v1) * tex_h
+                    sy_bot = (1.0 - uv_v0) * tex_h
+                    sw = ex - sx
+                    sh = sy_bot - sy_top
+                    if abs(sw) < 0.5 or abs(sh) < 0.5:
+                        continue
+
+                    alpha = 1.0
+                    if 2 * q + 1 < len(muls):
+                        alpha = _unpack_alpha_mul(int(muls[2 * q]), int(muls[2 * q + 1]))
+                    if alpha <= 0.004:
+                        continue
+
+                    v2x = v1x + v3x - v0x
+                    v2y = v1y + v3y - v0y
+                    c_minx = min(c_minx, v0x, v1x, v2x, v3x)
+                    c_maxx = max(c_maxx, v0x, v1x, v2x, v3x)
+                    c_miny = min(c_miny, v0y, v1y, v2y, v3y)
+                    c_maxy = max(c_maxy, v0y, v1y, v2y, v3y)
+                    cand_quads.append((v0x, v0y, v1x, v1y, v3x, v3y, sx, sy_top, sw, sh, alpha, blend))
+
+                if cand_quads and c_minx < c_maxx and c_miny < c_maxy:
+                    quads = cand_quads
+                    b_minx, b_miny, b_maxx, b_maxy = c_minx, c_miny, c_maxx, c_maxy
+                    break
+            if quads:
+                break
+
+        if not quads:
+            return None
+
+        bw = max(0.5, b_maxx - b_minx)
+        bh = max(0.5, b_maxy - b_miny)
+        cx = (b_minx + b_maxx) * 0.5
+        cy = (b_miny + b_maxy) * 0.5
+        scale = min((size * 0.86) / bw, (size * 0.86) / bh)
+        cam_x = size * 0.5 - cx * scale
+        cam_y = size * 0.5 + cy * scale
+
+        canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+
+        for (v0x, v0y, v1x, v1y, v3x, v3y, sx, sy_top, sw, sh, alpha, blend) in quads:
+            rx = sx if sw >= 0 else sx + sw
+            ry = sy_top if sh >= 0 else sy_top + sh
+            rw = abs(sw)
+            rh = abs(sh)
+            if rw < 0.2 or rh < 0.2:
+                continue
+
+            x0_i = max(0, int(math.floor(rx)))
+            y0_i = max(0, int(math.floor(ry)))
+            x1_i = min(tex_w, int(math.ceil(rx + rw)))
+            y1_i = min(tex_h, int(math.ceil(ry + rh)))
+            if x1_i <= x0_i or y1_i <= y0_i:
+                continue
+
+            tile = atlas_im.crop((x0_i, y0_i, x1_i, y1_i))
+            if tile.width < 1 or tile.height < 1:
+                continue
+
+            # Exact same affine mapping as index.html:drawAnimFrame
+            a = (v1x - v0x) / sw
+            b = -(v1y - v0y) / sw
+            c = (v0x - v3x) / sh
+            d = -(v0y - v3y) / sh
+            e = v3x
+            f = -v3y
+            if sw < 0:
+                e += a * sw
+                f += b * sw
+            if sh < 0:
+                e += c * sh
+                f += d * sh
+
+            dx = rx - x0_i
+            dy = ry - y0_i
+            A = a * scale
+            B = b * scale
+            C = c * scale
+            D = d * scale
+            E = e * scale + cam_x - (A * dx + C * dy)
+            F = f * scale + cam_y - (B * dx + D * dy)
+
+            det = A * D - B * C
+            if abs(det) < 1e-10:
+                continue
+
+            tw, th = float(tile.width), float(tile.height)
+            pts = (
+                (E, F),
+                (A * tw + E, B * tw + F),
+                (C * th + E, D * th + F),
+                (A * tw + C * th + E, B * tw + D * th + F),
+            )
+            ox0 = max(0, int(math.floor(min(p[0] for p in pts))) - 2)
+            oy0 = max(0, int(math.floor(min(p[1] for p in pts))) - 2)
+            ox1 = min(size, int(math.ceil(max(p[0] for p in pts))) + 2)
+            oy1 = min(size, int(math.ceil(max(p[1] for p in pts))) + 2)
+            ow = ox1 - ox0
+            oh = oy1 - oy0
+            if ow <= 0 or oh <= 0:
+                continue
+
+            inv_det = 1.0 / det
+            ia = D * inv_det
+            ic = -C * inv_det
+            ib = -B * inv_det
+            id_ = A * inv_det
+            tx = ox0 - E
+            ty = oy0 - F
+            ie_sub = ia * tx + ic * ty
+            if_sub = ib * tx + id_ * ty
+
+            warped = tile.transform(
+                (ow, oh),
+                Image.Transform.AFFINE,
+                (ia, ic, ie_sub, ib, id_, if_sub),
+                resample=Image.Resampling.BILINEAR,
+            )
+            if alpha < 0.999:
+                r, g, bl, al = warped.split()
+                al = al.point(lambda px, k=alpha: int(round(px * k)))
+                warped = Image.merge("RGBA", (r, g, bl, al))
+
+            if blend in ("add", "screen"):
+                _composite_additive(canvas, warped, ox0, oy0, blend)
+            else:
+                canvas.alpha_composite(warped, (ox0, oy0))
+
+        if canvas.getbbox() is None:
+            return None
+        buf = io.BytesIO()
+        canvas.save(buf, format="PNG", compress_level=4)
+        return buf.getvalue()
+    finally:
+        atlas_im = None
+        clip_tree = None

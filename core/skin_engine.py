@@ -35,6 +35,22 @@ SKILLTIMELINE_SPINE_PREFIX = "pskilltimeline_spines_"
 SKILLTIMELINE_VIDEO_PREFIX = "pskilltimeline_videos_"
 GAME_VIDEO_PREFIX = "pgame_videos_"
 
+# PetAnimPackage ppets_<id> bundles at/below this manifest size are empty shells (no texture / no clip sequences)
+EMPTY_SHELL_MAX_BYTES = 16384
+
+_THUMB_RENDER_SEM = threading.Semaphore(2)
+_THUMB_LOCKS_GUARD = threading.Lock()
+_THUMB_PID_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def _get_thumb_pid_lock(pid_s: str) -> threading.Lock:
+    with _THUMB_LOCKS_GUARD:
+        lk = _THUMB_PID_LOCKS.get(pid_s)
+        if lk is None:
+            lk = threading.Lock()
+            _THUMB_PID_LOCKS[pid_s] = lk
+        return lk
+
 
 def find_pet_model_bundle(
     pet_m: ym.ParsedManifest, pid_s: str
@@ -504,6 +520,7 @@ class SkinEngine:
         os.makedirs(self.data_root, exist_ok=True)
         self._lock = threading.RLock()
         self._catalog_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+        self._catalog_index_cache: Dict[str, Tuple[int, Dict[str, Dict[str, Any]]]] = {}
 
     # ------------------------------------------------------------------
     # State, presets, swap plan paths
@@ -756,6 +773,23 @@ class SkinEngine:
                 if os.path.isfile(bdp):
                     cached_tl_spine_ids.add(b.name[len("pskilltimeline_spines_") :])
 
+        head_exists_cache: Dict[int, bool] = {}
+
+        def _has_cached_head(target_pid: int) -> bool:
+            if target_pid <= 0:
+                return False
+            hit_c = head_exists_cache.get(target_pid)
+            if hit_c is not None:
+                return hit_c
+            hh = head_m.find_asset(hs.HEAD_ASSET_FMT % str(target_pid))
+            ok = False
+            if hh:
+                _, hb = hh
+                _, hdp, _ = ym.bundle_cache_paths(head_cdir, hb.fhash)
+                ok = os.path.isfile(hdp)
+            head_exists_cache[target_pid] = ok
+            return ok
+
         all_ids = sorted(set(monsters.keys()) | pet_ids_in_anim)
         items: List[Dict[str, Any]] = []
         for pid in all_ids:
@@ -767,13 +801,49 @@ class SkinEngine:
             elif parent_ent:
                 display_name = f"{parent_ent.name}（变形后）"
             else:
-                display_name = f"特殊模型 #{pid_s}"
+                # Reverse-lookup special/unlisted model names from monsters.bytes
+                base_plus = monsters.get(pid + 10000)
+                base_minus = monsters.get(pid - 10000) if pid > 10000 else None
+                base_alt = None
+                if 11_400_000 <= pid < 11_500_000:
+                    base_alt = monsters.get(pid - 10_000_000)
+                elif 1_900_000 <= pid < 2_000_000:
+                    base_alt = monsters.get(pid - 500_000)
+                elif 2_900_000 <= pid < 3_000_000:
+                    base_alt = monsters.get(pid - 1_500_000)
+                elif 190_000_000 <= pid < 200_000_000:
+                    base_alt = monsters.get(pid - 190_000_000)
+                elif 14_000_000 <= pid < 15_000_000:
+                    # 14,000,000+ variant ids belong to a base monster/skin via the trailing digit,
+                    # e.g. #14004944 is the variant of #1400494 真相推定·未明 (NOT #4944 克律莎;
+                    # pid - 14,000,000 is only a last-resort coincidence).
+                    base_alt = monsters.get(pid // 10) or monsters.get(pid - 14_000_000)
+                if base_plus:
+                    display_name = base_plus.name
+                elif base_minus:
+                    display_name = f"{base_minus.name}（特殊/SP）"
+                elif base_alt:
+                    display_name = f"{base_alt.name}（特殊形态）"
+                else:
+                    display_name = f"特殊模型 #{pid_s}"
+
             p_hit = pet_m.find_asset(PET_PREFAB_FMT % pid_s)
             has_model = False
             if p_hit:
                 _, pb = p_hit
                 _, pdp, _ = ym.bundle_cache_paths(pet_cdir, pb.fhash)
                 has_model = os.path.isfile(pdp)
+            _rid_for_anim = ent.real_id if ent else 0
+            if p_hit:
+                has_anim = p_hit[1].fsize > EMPTY_SHELL_MAX_BYTES
+            elif pet_m.bundle_by_name.get(f"{SKILLTIMELINE_SPINE_PREFIX}{pid_s}"):
+                has_anim = True
+            elif _rid_for_anim > 0:
+                _rh = pet_m.find_asset(PET_PREFAB_FMT % str(_rid_for_anim))
+                has_anim = bool(_rh) and _rh[1].fsize > EMPTY_SHELL_MAX_BYTES
+            else:
+                has_anim = False
+            is_empty_shell = bool(p_hit) and not has_anim
             if has_model:
                 model_kind = "ppets"
             elif pid_s in cached_tl_spine_ids:
@@ -782,23 +852,107 @@ class SkinEngine:
                 model_kind = "real_id"
             else:
                 model_kind = "uncached"
-            h_hit = head_m.find_asset(hs.HEAD_ASSET_FMT % pid_s)
-            has_head = False
-            if h_hit:
-                _, hb = h_hit
-                _, hdp, _ = ym.bundle_cache_paths(head_cdir, hb.fhash)
-                has_head = os.path.isfile(hdp)
+
+            has_head = _has_cached_head(pid)
+            real_id = ent.real_id if ent else 0
+            real_id_name = monsters[real_id].name if (real_id and real_id in monsters) else ""
+            has_real_id_conflict = bool(has_model and real_id > 0 and real_id != pid)
+
+            # UI flying-pet assets (DefaultPackage flypet/flyPetAni) are NOT PetAnimPackage battle models.
+            is_ui_flypet = bool(
+                head_m.find_asset(f"Assets/Art/Ui/assets/flypet/{pid_s}.png")
+                or head_m.find_asset(f"Assets/Art/Ui/assets/flyPetAni/{pid_s}/skeleton_Data.asset")
+            )
+
+            is_unlisted_anim = (ent is None and parent_ent is None)
+            is_unique_event_boss = (10000 <= pid < 20000 and ent is not None and bool(p_hit))
+            is_special_model = (5001 <= pid <= 6000) or is_unlisted_anim or is_unique_event_boss
+
+            has_head_asset = bool(head_m.find_asset(hs.HEAD_ASSET_FMT % pid_s))
+            has_tl_bundle = any(
+                pet_m.bundle_by_name.get(f"{pfx}{pid_s}") or pet_m.bundle_by_name.get(f"{pfx}{pid_s}.bundle")
+                for pfx in ("pskilltimeline_spines_", "pskilltimeline_videos_", "pgame_videos_")
+            )
+            is_config_only = bool(
+                ent is not None
+                and not is_special_model
+                and not is_ui_flypet
+                and not p_hit
+                and not has_head_asset
+                and not has_tl_bundle
+                and real_id == 0
+            )
+
+            if not is_special_model:
+                special_group = ""
+            elif 5001 <= pid <= 6000:
+                if any(k in display_name for k in ("对决", "神裁", "神决", "至高真神")):
+                    special_group = "duel"
+                elif any(k in display_name for k in ("幻影", "分身", "真身", "暗黑", "倒影", "黑影", "之影")):
+                    special_group = "shadow"
+                else:
+                    special_group = "5000"
+            else:
+                special_group = "10000"
+
+            if 1_400_000 <= pid < 1_500_000 and not parent_ent:
+                kind_tag = "skin"
+            elif parent_ent is not None:
+                kind_tag = "transform"
+            elif is_special_model:
+                kind_tag = "special"
+            elif 10000 <= pid < 20000 and ent is not None:
+                kind_tag = "boss"
+            else:
+                kind_tag = ""
+
+            # Avatar policy: special/scrapped models NEVER borrow official head PNGs (they often differ from the
+            # shipped look or have no performance at all) -> only real in-package frame-0 snapshots.
+            if is_special_model:
+                if has_anim and has_model:
+                    avatar_src = f"/api/pet_thumb/{pid_s}"
+                    avatar_kind = "model_thumb"
+                elif not has_anim:
+                    avatar_src = ""
+                    avatar_kind = "no_anim"
+                else:
+                    avatar_src = ""
+                    avatar_kind = "uncached"
+            elif has_head:
+                avatar_src = f"/api/head/{pid_s}"
+                avatar_kind = "head"
+            elif has_model and has_anim:
+                avatar_src = f"/api/pet_thumb/{pid_s}"
+                avatar_kind = "model_thumb"
+            elif real_id > 0 and _has_cached_head(real_id):
+                avatar_src = f"/api/head/{real_id}"
+                avatar_kind = "head_real"
+            else:
+                avatar_src = ""
+                avatar_kind = "none"
+
             items.append(
                 {
                     "id": pid_s,
                     "name": display_name,
-                    "real_id": ent.real_id if ent else 0,
+                    "real_id": real_id,
+                    "real_id_name": real_id_name,
+                    "has_real_id_conflict": has_real_id_conflict,
                     "transform": ent.transform if ent else 0,
                     "base_form_id": str(parent_ent.pet_id) if parent_ent else "",
                     "has_model": has_model,
                     "model_kind": model_kind,
                     "has_head": has_head,
-                    "is_skin_range": pid > 6000 and not parent_ent,
+                    "is_skin_range": (kind_tag == "skin"),
+                    "kind_tag": kind_tag,
+                    "is_special_model": is_special_model,
+                    "special_group": special_group,
+                    "avatar_src": avatar_src,
+                    "avatar_kind": avatar_kind,
+                    "has_anim": has_anim,
+                    "is_empty_shell": is_empty_shell,
+                    "is_config_only": is_config_only,
+                    "is_ui_flypet": is_ui_flypet,
                 }
             )
 
@@ -825,6 +979,65 @@ class SkinEngine:
             except OSError:
                 pass
         return png
+
+    def get_catalog_item(self, game_root: str, pid: str) -> Optional[Dict[str, Any]]:
+        """Look up a single catalog entry by id (indexed, reuses the cached catalog list)."""
+        norm = ge.normalize_game_root(game_root)
+        if not norm:
+            return None
+        items = self.get_monster_catalog(game_root)
+        cached = self._catalog_index_cache.get(norm)
+        if cached is None or cached[0] != id(items):
+            idx = {str(it["id"]): it for it in items}
+            self._catalog_index_cache[norm] = (id(items), idx)
+        else:
+            idx = cached[1]
+        return idx.get(str(pid).strip())
+
+    def get_pet_thumb_png(
+        self, game_root: str, pid: str, prefer_live: bool = False
+    ) -> Optional[bytes]:
+        """Render & disk-cache a real-model standby frame-0 PNG thumbnail from local PetAnimPackage."""
+        pid_s = str(pid).strip()
+        if not pid_s.isdigit():
+            return None
+        norm = ge.normalize_game_root(game_root)
+        if not norm:
+            return None
+        try:
+            _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
+            _, pet_cdir = ym.package_dirs(norm, PET_PKG)
+            p_hit = pet_m.find_asset(PET_PREFAB_FMT % pid_s)
+            if not p_hit:
+                return None
+            _, pb = p_hit
+            _, pdp, _ = ym.bundle_cache_paths(pet_cdir, pb.fhash)
+            if not os.path.isfile(pdp):
+                return None
+        except Exception:
+            return None
+
+        os.makedirs(self.head_cache_dir, exist_ok=True)
+        cache_path = os.path.join(self.head_cache_dir, f"model_{pid_s}_{pb.fhash[:8]}.png")
+        if not prefer_live and os.path.isfile(cache_path):
+            with open(cache_path, "rb") as f:
+                return f.read()
+
+        lk = _get_thumb_pid_lock(pid_s)
+        with lk:
+            if not prefer_live and os.path.isfile(cache_path):
+                with open(cache_path, "rb") as f:
+                    return f.read()
+            from . import anim_preview as ap_mod
+
+            with _THUMB_RENDER_SEM:
+                png = ap_mod.render_pet_thumbnail_png(norm, pid_s, size=200)
+            if png and not prefer_live:
+                try:
+                    ge.atomic_write_bytes(cache_path, png)
+                except OSError:
+                    pass
+            return png
 
     # ------------------------------------------------------------------
     # PetAnimPackage bundle retargeting (works for normal swap & ANY custom .bundle!)
@@ -2169,12 +2382,14 @@ class SkinEngine:
 
                     src_prefix_lower = f"assets/skilltimeline/effects/{r_id}/"
                     alias_paths: List[str] = []
+                    matched_alias_paths: List[str] = []
                     for ar in head_m.asset_records:
                         if ar.bundle_id == src_eff_b.index and ar.asset_path.lower().startswith(src_prefix_lower):
                             fname = ar.asset_path.rsplit("/", 1)[1]
                             alias_path = f"Assets/SkillTimeline/Effects/{t_pid}/{fname}"
-                            alias_paths.append(alias_path)
+                            matched_alias_paths.append(alias_path)
                             if head_m.find_asset(alias_path) is None:
+                                alias_paths.append(alias_path)
                                 extra_effect_assets.append(
                                     ym.AssetRecord(
                                         address="",
@@ -2185,6 +2400,23 @@ class SkinEngine:
                                     )
                                 )
                     if alias_paths:
+                        # Only record aliases this software actually appended; never mark pre-existing
+                        # official/third-party aliases as removable (restore() would otherwise delete them).
+                        # Keep previously recorded aliases too, so an earlier partial run is still undone.
+                        prev_alias_paths: List[str] = []
+                        for old_r in records:
+                            if (
+                                old_r.get("version") == head_ver
+                                and old_r.get("package") == HEAD_PKG
+                                and old_r.get("bundle_name") == src_eff_b.name
+                                and str(old_r.get("target_pid")) == str(t_pid)
+                            ):
+                                prev_alias_paths = [
+                                    str(x)
+                                    for x in ((old_r.get("extra") or {}).get("alias_asset_paths") or [])
+                                ]
+                                break
+                        recorded_alias_paths = list(dict.fromkeys(prev_alias_paths + alias_paths))
                         self._upsert_swap_record(
                             records,
                             version=head_ver,
@@ -2195,10 +2427,13 @@ class SkinEngine:
                             orig_backup_path=orig_eff_bak,
                             kind="special_call",
                             new_fhash=eh,
-                            extra={"alias_asset_paths": alias_paths},
+                            extra={"alias_asset_paths": recorded_alias_paths},
                         )
-                        effect_aliases_added = len(extra_effect_assets) or len(alias_paths)
-                        log(f"[时间轴路由] 已为 #{t_pid} 注入 {len(alias_paths)} 条 SkillTimeline 演出入口 -> {src_eff_b.name}")
+                        log(
+                            f"[时间轴路由] 已为 #{t_pid} 新增 {len(alias_paths)} 条 SkillTimeline 演出入口"
+                            f"（共匹配 {len(matched_alias_paths)} 条）-> {src_eff_b.name}"
+                        )
+                    effect_aliases_added = len(matched_alias_paths)
 
             if head_updates or extra_effect_assets:
                 self._snapshot_manifest(f"special_head_{t_pid}", head_mp, head_hp)
@@ -2335,6 +2570,7 @@ class SkinEngine:
         skipped: List[str] = []
         resolved: Dict[str, str] = {}
         not_found: List[str] = []
+        not_found_reasons: Dict[str, str] = {}
 
         for pid in pids:
             eff_pid = pid
@@ -2393,7 +2629,25 @@ class SkinEngine:
 
             if not matched_any:
                 not_found.append(pid)
-                log(f"[云端拉取] 跳过 #{pid}：PetAnimPackage/DefaultPackage 清单中未找到任何资源")
+                flypet_hit = bool(
+                    head_m.find_asset(f"Assets/Art/Ui/assets/flypet/{pid}.png")
+                    or head_m.find_asset(f"Assets/Art/Ui/assets/flyPetAni/{pid}/skeleton_Data.asset")
+                )
+                if flypet_hit:
+                    not_found_reasons[pid] = "ui_flypet"
+                    log(
+                        f"[云端拉取] 跳过 #{pid}：该序号仅存在 UI 飞宠资源（DefaultPackage flypet/flyPetAni），"
+                        f"不属于 PetAnimPackage 精灵战斗模型，无法按精灵模型拉取"
+                    )
+                elif pid in real_id_map:
+                    not_found_reasons[pid] = "config_only"
+                    log(
+                        f"[云端拉取] 跳过 #{pid}（{real_id_map[pid][0]}）：monsters.bytes 有配置记录，"
+                        f"但官方资源清单中没有任何模型/头像资源（不是网络问题，也不是空壳模型包）"
+                    )
+                else:
+                    not_found_reasons[pid] = "unknown"
+                    log(f"[云端拉取] 跳过 #{pid}：PetAnimPackage/DefaultPackage 清单中未找到任何资源")
 
         # Refresh local catalog so newly cached pets immediately light up as cached!
         try:
@@ -2407,6 +2661,7 @@ class SkinEngine:
             "skipped": skipped,
             "resolved": resolved,
             "not_found": not_found,
+            "not_found_reasons": not_found_reasons,
         }
 
     def _fetch_official_manifest(self, package: str, version: str, timeout: float = 8.0) -> Optional[ym.ParsedManifest]:

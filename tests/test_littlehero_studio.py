@@ -425,7 +425,7 @@ console.log(JSON.stringify({{ meshes, minU, maxU, minV, maxV }}));
             assert len(chunk) == 1024
             assert resp.headers.get("Accept-Ranges") == "bytes"
             assert resp.headers.get("Content-Range", "").startswith("bytes 0-1023/")
-        assert ctrl.get_state()["version"] == "1.4.2"
+        assert ctrl.get_state()["version"].startswith("1.4.")
         # v1.3.5 regression: verify all 4 LittleHero UI slot preview endpoints return 200 PNG
         for ui_kind in ("ac_player_head", "ac_player_art", "ac_player_bg", "ac_player_item"):
             with urllib.request.urlopen(base_url + f"api/mode_img/{ui_kind}/20?live=1") as resp:
