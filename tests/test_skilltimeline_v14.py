@@ -252,7 +252,7 @@ def main() -> None:
         ctrl = ws.StudioController(data_root=data_root, game_root_override=sb)
         server, base_url = ws.start_local_server(ctrl, port=0)
         try:
-            assert ctrl.get_state()["version"].startswith("1.4.")
+            assert tuple(int(x) for x in str(ctrl.get_state()["version"]).split(".")[:2]) >= (1, 4)
             req_rng = urllib.request.Request(
                 base_url + "api/pet_video/1400871",
                 headers={"Range": "bytes=0-1023"},

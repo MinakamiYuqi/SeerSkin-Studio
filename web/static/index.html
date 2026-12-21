@@ -263,11 +263,36 @@ html, body {
 .pet-card-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 
 /* Workshop Subtabs */
-.subtabs { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+.subtabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
 .subtab {
   padding: 8px 14px; border-radius: 9px; font-size: 13px; font-weight: 600;
   border: 1px solid var(--border); background: var(--bg); color: var(--text-sec);
-  cursor: pointer;
+  cursor: pointer; white-space: nowrap;
+}
+.swf-progress-track {
+  width: 100%; height: 10px; border-radius: 999px;
+  background: var(--bg-hover); border: 1px solid var(--border);
+  overflow: hidden;
+}
+.swf-progress-fill {
+  height: 100%; width: 0%; border-radius: 999px;
+  background: var(--teal); transition: width 0.25s ease;
+}
+.swf-seq-table {
+  width: 100%; border-collapse: collapse; font-size: 12.5px;
+}
+.swf-seq-table th, .swf-seq-table td {
+  padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left;
+}
+.swf-seq-table th {
+  font-size: 11.5px; color: var(--text-sec); font-weight: 700;
+}
+.swf-lib-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: 12px;
+}
+.swf-lib-card {
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 12px; padding: 12px; display: flex; flex-direction: column;
 }
 .subtab.active { background: var(--teal-soft); color: var(--teal); border-color: rgba(20, 184, 166, 0.45); }
 .subpanel { display: none; }
@@ -335,6 +360,24 @@ html, body {
   position: absolute; right: 10px; top: 10px;
   font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px;
   background: rgba(12, 18, 30, 0.82); backdrop-filter: blur(4px);
+}
+.cswf-dual-badge {
+  position: absolute; left: 10px; top: 10px;
+  font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px;
+  background: rgba(124, 58, 237, 0.86); color: #f5f3ff;
+  border: 1px solid rgba(196, 181, 253, 0.45); backdrop-filter: blur(4px);
+}
+.cswf-form-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.cswf-form-tab {
+  flex: 1; min-width: 120px; padding: 5px 8px; border-radius: 8px;
+  font-size: 11.5px; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--border); background: var(--bg-card); color: var(--text-sec);
+  text-align: center; transition: all 0.15s;
+}
+.cswf-form-tab:hover { border-color: rgba(59, 130, 246, 0.45); color: var(--text-primary); }
+.cswf-form-tab.active {
+  background: var(--accent-soft); color: var(--accent);
+  border-color: rgba(59, 130, 246, 0.55);
 }
 .builtin-body {
   padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1;
@@ -781,6 +824,8 @@ html, body {
             <button class="subtab" data-sub="bundle">3. 导入自定义 .bundle 模型</button>
             <button class="subtab" data-sub="head">4. 自定义 PNG 头像注入</button>
             <button class="subtab" data-sub="petvideo" onclick="loadPetVideos()">5. 🎬 技能演出视频</button>
+            <button class="subtab" data-sub="swf" onclick="swfStudio.onTabOpen()">6. ⚡ Flash .swf 转换</button>
+            <button class="subtab" data-sub="community_swf" onclick="swfStudio.onCommunityTabOpen()">7. 🎭 玩家自制 SWF</button>
             <button class="subtab" data-sub="author">✨ 作者自制</button>
           </div>
 
@@ -861,6 +906,10 @@ html, body {
 
           <!-- Subpanel 2: Arbitrary Custom Bundle -->
           <div class="subpanel" id="sub-bundle">
+            <div class="row" style="justify-content:space-between;padding:9px 12px;margin-bottom:14px;border-radius:10px;background:var(--teal-soft);border:1px solid rgba(20,184,166,0.35);font-size:12.5px">
+              <span>💡 手头只有老版 Flash <code>.swf</code> 皮肤或玩家自制 <code>.swf</code> 文件？</span>
+              <button class="btn btn-sm btn-teal" onclick="swfStudio.switchToSwfTab()">⚡ 前往「Flash .swf 转换」一键编译</button>
+            </div>
             <div class="grid-2" style="margin-bottom:14px">
               <div>
                 <label class="field-label">目标精灵序号（装到哪只精灵身上）</label>
@@ -931,6 +980,196 @@ html, body {
               </div>
             </div>
             <div id="pet-video-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px"></div>
+          </div>
+
+          <!-- Subpanel 5B: Flash .swf -> UnityFS .bundle Compiler -->
+          <div class="subpanel" id="sub-swf">
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:11px;padding:11px 14px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+              <div style="display:flex;flex-direction:column;gap:5px;min-width:260px;flex:1">
+                <div style="display:flex;align-items:center;gap:8px;font-size:12.5px">
+                  <span class="dot warn" id="swf-ffdec-dot"></span>
+                  <span id="swf-ffdec-status">正在检测 JPEXS FFDec 渲染引擎...</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-sec)">
+                  <span class="dot warn" id="swf-tpl-dot"></span>
+                  <span id="swf-tpl-status">正在检查官方 FTRuntime 模型模板...</span>
+                </div>
+              </div>
+              <div class="row" style="gap:8px;flex-wrap:wrap">
+                <button class="btn btn-sm" onclick="swfStudio.pickFfdec()">📁 指定 ffdec-cli.exe</button>
+                <button class="btn btn-sm" onclick="swfStudio.refreshEnv()">🔄 重新检测</button>
+              </div>
+            </div>
+
+            <div class="card" style="background:var(--bg);box-shadow:none;margin-bottom:14px">
+              <div class="card-title" style="font-size:14px">
+                <span>① 选择 Flash <code>.swf</code> 皮肤文件并解析动作</span>
+                <span class="tag tag-teal">自动识别命中帧 · 补全 action_end</span>
+              </div>
+              <p class="card-desc" style="margin-bottom:10px">支持<b>官服 F 端按序号一键拉取</b>老精灵 / 绝版空壳进行 8K 重制与复活，也支持本地台服未和谐或玩家自制 <code>.swf</code> 直接编译为标准 UnityFS <code>.bundle</code>。</p>
+              <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:10px">
+                <div class="row" style="justify-content:space-between;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+                  <span style="font-size:12.5px;font-weight:700;color:var(--teal)">🌐 官服 F 端按序号一键拉取（老精灵 8K 重制 / 绝版复活）</span>
+                  <div class="row" style="gap:6px">
+                    <button class="btn btn-sm btn-teal" type="button" onclick="swfStudio.applyPreset('remaster')" title="切换为 2.0x + 部件超清引擎（推荐老精灵/废案 8K 重制）">💎 8K重制预设(2.0x)</button>
+                    <button class="btn btn-sm" type="button" onclick="swfStudio.applyPreset('revive')" title="切换为 1.5x + 部件超清引擎（推荐绝版空壳复活）">⚡ 标准超清(1.5x)</button>
+                  </div>
+                </div>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <select class="input" id="swf-official-kind" style="width:auto;min-width:142px">
+                    <option value="pet" selected>精灵 / 特殊序号</option>
+                    <option value="skin">皮肤（1400+序号）</option>
+                  </select>
+                  <input class="input" id="swf-official-pid" style="flex:1;min-width:200px" placeholder="例：5357（旧圣雷）或 5005（绝版空壳）" onkeydown="if(event.key==='Enter') swfStudio.fetchOfficialSwf()" />
+                  <button class="btn btn-primary" id="btn-swf-fetch-official" onclick="swfStudio.fetchOfficialSwf()">🌐 官服拉取并解析</button>
+                </div>
+              </div>
+              <div class="row" style="gap:8px;margin-bottom:10px">
+                <input class="input" id="swf-file-path" style="flex:1;min-width:240px" placeholder="选择本地或已拉取的 Flash .swf 精灵动画文件..." />
+                <button class="btn btn-teal" onclick="swfStudio.pickSwf()">📁 选择 .swf 文件</button>
+                <button class="btn" id="btn-swf-inspect" onclick="swfStudio.inspectCurrentSwf(true)">🔍 解析动作与命中帧</button>
+              </div>
+
+              <div id="swf-inspect-box" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
+                <div id="swf-inspect-summary" style="font-size:12.5px;margin-bottom:10px"></div>
+                <div style="overflow-x:auto;border:1px solid var(--border);border-radius:10px;background:var(--bg-card)">
+                  <table class="swf-seq-table">
+                    <thead>
+                      <tr>
+                        <th style="width:40px">包含</th>
+                        <th>动作名称</th>
+                        <th style="width:76px">Sprite</th>
+                        <th style="width:72px">帧数</th>
+                        <th style="width:86px">锚点参照</th>
+                        <th>命中帧 action_hit（0 起算，逗号分隔）</th>
+                      </tr>
+                    </thead>
+                    <tbody id="swf-seq-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div class="card" style="background:var(--bg);box-shadow:none;margin-bottom:14px">
+              <div class="card-title" style="font-size:14px">② 编译参数与实时进度</div>
+              <div class="grid-3" style="margin-top:10px;margin-bottom:12px">
+                <div style="grid-column:span 2">
+                  <label class="field-label">编译引擎模式（推荐使用部件级超清引擎）</label>
+                  <select class="input" id="swf-compile-mode" onchange="swfStudio.onCompileModeChange()">
+                    <option value="vector_parts" selected>⚡ 部件级超清引擎（推荐 · 约20秒极速 · 4K锐利画质 · 支持二次拆件）</option>
+                    <option value="frame_bake">🎬 逐帧整图烘焙（兼容兜底 · 耗时较长）</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label">成品名称（生成 .bundle）</label>
+                  <input class="input" id="swf-out-name" placeholder="自动使用 SWF 文件名" />
+                </div>
+                <div>
+                  <label class="field-label" id="swf-zoom-label">部件清晰度（部件引擎下 1.5x 也极快）</label>
+                  <select class="input" id="swf-zoom">
+                    <option value="1.0">1.0x 标准</option>
+                    <option value="1.25">1.25x 高清</option>
+                    <option value="1.5" selected>1.5x 超清（推荐）</option>
+                    <option value="2.0">2.0x 极致（仅部件模式推荐）</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label">纹理压缩格式</label>
+                  <select class="input" id="swf-tex-fmt">
+                    <option value="dxt5" selected>DXT5 硬件压缩（推荐 · 体积小 4 倍）</option>
+                    <option value="rgba32">RGBA32 无损原图</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label">帧率 FPS（0 = 沿用原 SWF）</label>
+                  <input class="input" id="swf-fps-override" type="number" step="1" min="0" max="60" value="0" />
+                </div>
+                <div>
+                  <label class="field-label">战局大小缩放（越大精灵越大）</label>
+                  <input class="input" id="swf-scale-adjust" type="number" step="0.05" min="0.4" max="2.5" value="1.0" />
+                </div>
+                <div class="grid-2" style="gap:8px">
+                  <div>
+                    <label class="field-label">X 偏移</label>
+                    <input class="input" id="swf-offset-x" type="number" step="0.05" value="0" />
+                  </div>
+                  <div>
+                    <label class="field-label">Y 偏移</label>
+                    <input class="input" id="swf-offset-y" type="number" step="0.05" value="0" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="row" style="justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <div class="row" style="gap:14px;flex-wrap:wrap">
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+                    <input type="checkbox" id="swf-chk-head" checked /> 🖼️ 自动裁切 200×200 专属头像
+                  </label>
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+                    <input type="checkbox" id="swf-chk-widescreen" checked /> 🖥️ 宽屏全屏幕布延展（修复老黑幕露蓝边）
+                  </label>
+                  <label id="swf-opt-align-wrap" style="display:none;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+                    <input type="checkbox" id="swf-chk-align-official" /> 📐 自动对齐官服 <b id="swf-align-pid-label"></b> 站位与体型
+                  </label>
+                  <label id="swf-opt-sounds-wrap" style="display:none;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+                    <input type="checkbox" id="swf-chk-sounds" /> 🔊 同时导出 SWF 内置语音
+                  </label>
+                </div>
+                <div class="row" style="gap:8px">
+                  <button class="btn btn-danger" id="btn-swf-cancel" style="display:none" onclick="swfStudio.cancelCompile()">⏹ 取消转换</button>
+                  <button class="btn btn-primary" id="btn-swf-start" onclick="swfStudio.startCompile()">⚡ 开始转换为 .bundle</button>
+                </div>
+              </div>
+
+              <div id="swf-progress-box" style="display:none;margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border)">
+                <div class="row" style="justify-content:space-between;font-size:12.5px;margin-bottom:7px">
+                  <span id="swf-progress-text" style="font-weight:600">准备中...</span>
+                  <span id="swf-progress-meta" style="color:var(--text-sec)">0%</span>
+                </div>
+                <div class="swf-progress-track">
+                  <div class="swf-progress-fill" id="swf-progress-fill"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card" style="background:var(--bg);box-shadow:none;margin-bottom:0">
+              <div class="card-title" style="font-size:14px">
+                <span>③ 📦 已转换的 SWF 皮肤库</span>
+                <div class="row" style="gap:8px">
+                  <span class="tag tag-teal" id="swf-lib-count">0 个成品</span>
+                  <button class="btn btn-sm" onclick="swfStudio.openOutDir()">📂 打开输出目录</button>
+                  <button class="btn btn-sm" onclick="swfStudio.refreshLibrary()">🔄 刷新列表</button>
+                </div>
+              </div>
+              <div id="swf-lib-grid" class="swf-lib-grid" style="margin-top:10px"></div>
+            </div>
+          </div>
+
+          <!-- Subpanel 5C: Cloud Player-made Flash .swf Showcase -->
+          <div class="subpanel" id="sub-community_swf">
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:11px;padding:11px 14px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+              <div style="min-width:240px;flex:1">
+                <div style="font-size:13.5px;font-weight:700;color:var(--text-primary)">🎭 玩家自制 SWF 云端皮肤库（含台服未和谐 · 从 Git 仓库按需下载）</div>
+                <div id="cswf-stats" style="font-size:12px;color:var(--text-sec);margin-top:4px">本体已内嵌全部立绘预览图（不占 EXE 体积），点击喜欢的皮肤即可从云端按需拉取并检验 SHA-256，一键转制入库！</div>
+              </div>
+              <div class="row" style="gap:8px;flex-wrap:wrap">
+                <button class="btn btn-sm btn-teal" id="btn-cswf-refresh-remote" onclick="swfStudio.loadCommunityList(true)">🔄 刷新云端目录</button>
+              </div>
+            </div>
+
+            <div class="catalog-toolbar" style="margin-bottom:12px">
+              <input class="input" id="cswf-search" style="max-width:300px" placeholder="搜索皮肤名、适应精灵、标签..." oninput="swfStudio.renderCommunityGrid()" />
+              <div class="filter-tabs" id="cswf-filter-tabs">
+                <button class="tab-chip active" data-cswf-cat="all" onclick="swfStudio.setCommunityFilter('all')">全部 (<span id="cnt-cswf-all">22</span>)</button>
+                <button class="tab-chip" data-cswf-cat="taiwan" onclick="swfStudio.setCommunityFilter('taiwan')">🌸 台服未和谐 (<span id="cnt-cswf-taiwan">2</span>)</button>
+                <button class="tab-chip" data-cswf-cat="fanmade_epic" onclick="swfStudio.setCommunityFilter('fanmade_epic')">🔥 整活特效大皮 (<span id="cnt-cswf-fanmade_epic">5</span>)</button>
+                <button class="tab-chip" data-cswf-cat="classic_team" onclick="swfStudio.setCommunityFilter('classic_team')">⚡ 战联与经典 (<span id="cnt-cswf-classic_team">10</span>)</button>
+                <button class="tab-chip" data-cswf-cat="puni_hamo" onclick="swfStudio.setCommunityFilter('puni_hamo')">✨ 圣谱与哈莫 (<span id="cnt-cswf-puni_hamo">5</span>)</button>
+                <button class="tab-chip" data-cswf-cat="downloaded" onclick="swfStudio.setCommunityFilter('downloaded')">💾 已下载 (<span id="cnt-cswf-downloaded">0</span>)</button>
+              </div>
+            </div>
+
+            <div class="builtin-grid" id="cswf-grid"></div>
           </div>
 
           <!-- Subpanel 5: Built-in Author-made Skins (placed last) -->
@@ -1962,7 +2201,7 @@ html, body {
           <div class="notice-banner-box" style="max-height:220px">
             <img src="/static/notice_banner.jpg" alt="SeerSkin Studio 公告配图" />
             <div class="notice-banner-overlay">
-              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.4.6</div>
+              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.5.0</div>
               <div style="font-size:20px;font-weight:800;color:#fff;margin-bottom:6px">公告与联合制作说明</div>
               <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">联合制作：<b style="color:#fde68a">Minakami佑栖</b> × <b style="color:#c4b5fd">哈基米（Gemini）</b></div>
               <div>
@@ -2019,7 +2258,7 @@ html, body {
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.4.6</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.5.0</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -2029,7 +2268,7 @@ html, body {
     </div>
     <div class="notice-body">
       <ul class="notice-list">
-        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.4.6 新增</b>全分类图鉴筛选（12 大分类：全部 / 已缓存 / 未缓存 / 🌟 特殊/隐藏 / Spine演出 / 精灵皮肤 / 含变形 / 活动/BOSS / 复用原模型 / UI飞宠 / 仅配置 / 无演出空壳，零遗漏覆盖全部精灵）、<b>25 条特殊建模备注与关键词搜索</b>（支持搜雷伊/奥菲/查尔顿/混元/黑猫惊魂等直达对应建模）、特殊建模一键批量拉取、以及自制皮肤二次替换继承修复；延续 <b>🌟 特殊/隐藏模型专属图鉴</b>（实机第 0 帧真身缩略图 + <code>15xxx</code> 实调冲突警示）与默认倒序展示！</li>
+        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.5.0 重磅上线「🌐 官服 F 端一键拉取 · 老精灵 8K 矢量高清重制 &amp; 绝版空壳复活」与「🎭 玩家自制 SWF 云端皮肤库」</b>：工坊新增 23 款台服未和谐与怀旧玩家自制 SWF 展板浏览器（按需从 Git 下载并校验 SHA-256），同时支持图鉴卡片直接发起复活（✨）、8K 高清重制（💎）或跳转已迁真身（↪），搭配匿名时间轴命中帧自动识别、官服站位自动对齐与宽屏全屏幕布延展！</li>
         <li><b>全玩法覆盖</b>：现已全面支持<b>精灵换肤与自制工坊（含次世代 SkillTimeline Spine 4.0 预览/拆件与 1080p 技能演出视频替换）</b>、<b>🍡 苏摩大作战总骨架 68 只全员自定义贴图与按部位拆件工坊（含全部 12 只新苏摩与多页贴图）</b>、<b>老版独立团子动态 Spine / 大作战立绘换肤</b>，以及<b>🃏 群星牌 3D 棋盘 / 24 位小小精灵 / 410 张卡面与异画 / 55 位赛尔换肤</b>！</li>
         <li><b>彩蛋皮肤合集</b>：「🎨 自制皮肤工坊 → ✨ 作者自制」内置 3 款自制奶龙联动皮肤（东辉 / 盖亚 / 嬴政），欢迎先试看动画再一键体验！</li>
         <li><b>使用提醒</b>：写入皮肤前请先关闭赛尔号客户端，替换完成后重启游戏生效；若游戏周更重置清单，可在「📦 已生效 &amp; 方案」一键重施。</li>
@@ -2488,6 +2727,9 @@ function renderCatalog() {
         statusHtml = `<span class="tag tag-teal" title="官方该序号归属 UI 飞宠资源（DefaultPackage 的 flypet/flyPetAni），不是 PetAnimPackage 精灵战斗模型">UI飞宠</span>`;
       } else if (p.is_empty_shell) {
         statusHtml = `<span class="tag tag-err" title="该模型包只是空壳（无贴图、无动画序列），游戏内与预览都不会有演出">无演出</span>`;
+        if (p.migrated_to) {
+          statusHtml += `<span class="tag tag-teal" title="官方已将该旧模型迁移至 #${esc(p.migrated_to)}">已迁 #${esc(p.migrated_to)}</span>`;
+        }
         if (p.has_real_id_conflict) {
           const ridTip = `游戏内该表项实际调用 #${esc(p.real_id)}${p.real_id_name ? " " + esc(p.real_id_name) : ""}；本地同名模型包为空壳无演出`;
           statusHtml += `<span class="tag tag-warn" title="${ridTip}">实调 #${esc(p.real_id)}</span>`;
@@ -2510,17 +2752,28 @@ function renderCatalog() {
       else if (p.kind_tag === "boss") kindHtml = `<span class="tag tag-boss">活动/BOSS</span>`;
       else if (p.kind_tag === "transform") kindHtml = `<span class="tag tag-teal">变形</span>`;
 
-      let actBtn = "";
+      const extraBtns = [];
       if (!p.is_empty_shell && ((p.has_model && p.has_anim) || p.model_kind === "skilltimeline")) {
-        actBtn = `<button class="btn btn-sm" style="justify-content:center;padding:5px 0" title="预览动画与演出" onclick="jumpToAnimPreview('${esc(p.id)}')">🎬</button>`;
+        extraBtns.push(`<button class="btn btn-sm" style="justify-content:center;padding:5px 0" title="预览动画与演出" onclick="jumpToAnimPreview('${esc(p.id)}')">🎬</button>`);
       } else if (p.model_kind === "real_id" && p.real_id && p.has_anim) {
-        actBtn = `<button class="btn btn-sm" style="justify-content:center;padding:5px 0" title="预览复用模型 #${esc(p.real_id)}" onclick="jumpToAnimPreview('${esc(p.real_id)}')">🎬</button>`;
+        extraBtns.push(`<button class="btn btn-sm" style="justify-content:center;padding:5px 0" title="预览复用模型 #${esc(p.real_id)}" onclick="jumpToAnimPreview('${esc(p.real_id)}')">🎬</button>`);
       } else if (p.model_kind === "uncached" && !p.is_config_only && !p.is_ui_flypet) {
-        actBtn = `<button class="btn btn-sm btn-teal" style="justify-content:center;padding:5px 0" title="从官服 CDN 拉取缓存" onclick="cacheOnePet('${esc(p.id)}')">📥</button>`;
+        extraBtns.push(`<button class="btn btn-sm btn-teal" style="justify-content:center;padding:5px 0" title="从官服 CDN 拉取缓存" onclick="cacheOnePet('${esc(p.id)}')">📥</button>`);
+      }
+      if (p.migrated_to) {
+        extraBtns.push(`<button class="btn btn-sm btn-teal" style="justify-content:center;padding:5px 0" title="跳转到已迁移的真身 #${esc(p.migrated_to)}" onclick="jumpToMigratedPet('${esc(p.migrated_to)}')">↪</button>`);
+      } else if (p.can_flash_revive) {
+        extraBtns.push(`<button class="btn btn-sm btn-teal" style="justify-content:center;padding:5px 0" title="从官服 F 端拉取 SWF 复活此绝版模型" onclick="jumpToSwfOfficial('${esc(p.id)}','revive')">✨</button>`);
+      } else if (p.can_flash_remaster) {
+        const rmTitle = p.remaster_recommended
+          ? "原包贴图较小，推荐从官服 F 端拉取矢量 SWF 做 8K 高清重制"
+          : "从官服 F 端拉取矢量 SWF 进行高清重制";
+        extraBtns.push(`<button class="btn btn-sm${p.remaster_recommended ? " btn-teal" : ""}" style="justify-content:center;padding:5px 0" title="${rmTitle}" onclick="jumpToSwfOfficial('${esc(p.id)}','remaster')">💎</button>`);
       }
       const noteHtml = p.special_note
         ? `<div style="font-size:11px;color:var(--teal);line-height:1.35;margin-top:3px" title="${esc(p.special_note)}">💡 ${esc(p.special_note)}</div>`
         : "";
+      const extraCols = extraBtns.map(() => "34px").join(" ");
       return `
       <div class="pet-card">
         <div class="pet-card-top">
@@ -2535,10 +2788,10 @@ function renderCatalog() {
             ${noteHtml}
           </div>
         </div>
-        <div class="pet-card-acts" style="grid-template-columns:1fr 1fr ${actBtn ? "36px" : ""}">
+        <div class="pet-card-acts" style="grid-template-columns:1fr 1fr${extraCols ? " " + extraCols : ""}">
           <button class="btn btn-sm" style="justify-content:center" onclick="pickForSlot('target','${esc(p.id)}','${esc(p.name)}')">设为目标</button>
           <button class="btn btn-sm btn-primary" style="justify-content:center" onclick="pickForSlot('skin','${esc(p.id)}','${esc(p.name)}')">设为皮肤</button>
-          ${actBtn}
+          ${extraBtns.join("")}
         </div>
       </div>`;
     }).join("");
@@ -3119,6 +3372,26 @@ function jumpToAnimPreview(pid) {
   loadPetAnim("live");
 }
 
+function jumpToMigratedPet(pid) {
+  CATALOG_FILTER = "all";
+  CATALOG_SUBFILTER = "all";
+  document.querySelectorAll("#filter-tabs .tab-chip").forEach(b => b.classList.toggle("active", b.dataset.filter === "all"));
+  const subBar = document.getElementById("special-subfilter-bar");
+  if (subBar) subBar.style.display = "none";
+  const inp = document.getElementById("in-search");
+  if (inp) inp.value = String(pid || "");
+  searchCatalog(true);
+  toast(`已定位已迁移模型 #${pid}`);
+}
+
+function jumpToSwfOfficial(pid, mode = "remaster") {
+  switchPage("workshop");
+  if (window.swfStudio) {
+    window.swfStudio.switchToSwfTab();
+    window.swfStudio.openFromCatalog(pid, mode);
+  }
+}
+
 function previewWorkshopPartsAnim() {
   const pid = (PARTS_META && PARTS_META.pid) || document.getElementById("pt-pid").value.trim();
   if (!pid) return;
@@ -3131,6 +3404,61 @@ function previewBuiltinSkinAnim(pid, skinId, title) {
   document.getElementById("anim-pid").value = pid;
   switchPage("preview");
   loadPetAnim("builtin", skinId, title);
+}
+
+async function loadCustomBundleAnim(bundleName, title = "") {
+  switchPage("preview");
+  const btn = document.getElementById("btn-load-anim");
+  if (btn) btn.disabled = true;
+  document.getElementById("anim-pid").value = title || bundleName;
+  document.getElementById("anim-hud").textContent = `正在加载自制模型 ${bundleName} 的动画与图集...`;
+  updateAnimVideoPanel("", null);
+  try {
+    const data = await api("swf_preview_data", { bundle_name: bundleName });
+    const ftCanvas = document.getElementById("anim-canvas");
+    const spCanvas = document.getElementById("anim-spine-canvas");
+    if (!data.supported) {
+      ANIM_STATE.data = null;
+      ANIM_STATE.atlasImg = null;
+      document.getElementById("anim-seq-tabs").innerHTML = "";
+      document.getElementById("anim-hud").textContent = data.message || "暂不支持该 .bundle 预览";
+      toast(data.message || "暂不支持", true);
+      return;
+    }
+    ANIM_STATE.data = data;
+    ANIM_STATE.kind = "FTRUNTIME";
+    ANIM_STATE.mode = "swf_bundle";
+    ANIM_STATE.seqIdx = 0;
+    ANIM_STATE.frameFloat = 0;
+    ANIM_STATE.playing = true;
+    ANIM_STATE.zoom = 1.0;
+    ANIM_STATE.panX = 0;
+    ANIM_STATE.panY = 0;
+    document.getElementById("btn-anim-play").textContent = "⏸ 暂停";
+    document.getElementById("anim-mode-badge").textContent =
+      `当前模式：SWF 转换成品预览（${title || bundleName}，尚未写入游戏）`;
+    renderAnimFormBar([], "");
+    resizeAnimCanvas();
+    spCanvas.style.display = "none";
+    ftCanvas.style.display = "block";
+    const img = new Image();
+    const atlasUrl = `/api/swf/bundle_atlas/${encodeURIComponent(bundleName)}?t=${Date.now()}`;
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = () => reject(new Error("自定义模型图集加载失败"));
+      img.src = atlasUrl;
+    });
+    ANIM_STATE.atlasImg = img;
+    renderAnimSeqTabs();
+    selectAnimSeq(0);
+    startAnimLoop();
+    toast(`已加载成品预览（${data.sequences.length} 个动作，${Math.round(data.fps)} FPS）`);
+  } catch (e) {
+    document.getElementById("anim-hud").textContent = "加载失败：" + e.message;
+    toast(e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function updateAnimVideoPanel(pid, videoInfo) {
@@ -3396,9 +3724,13 @@ function drawAnimFrame() {
 
   document.getElementById("anim-frame-slider").value = fi;
   document.getElementById("anim-frame-label").textContent = `${fi + 1} / ${seq.frame_count}`;
-  const pname = NAME_MAP[data.pid] || ("#" + data.pid);
+  const pname = ANIM_STATE.mode === "swf_bundle"
+    ? data.pid
+    : (NAME_MAP[data.pid] || ("#" + data.pid));
+  const hitMark = (seq.hit_frames || []).includes(fi) ? " · 💥命中帧" : "";
+  const endMark = (fi === seq.frame_count - 1 && seq.has_end_label) ? " · 🏁action_end" : "";
   document.getElementById("anim-hud").textContent =
-    `${pname} (#${data.pid}) · ${seq.label} · 第 ${fi + 1}/${seq.frame_count} 帧 · ${Math.round(data.fps)} FPS · 缩放 ${Math.round(ANIM_STATE.zoom * 100)}%`;
+    `${pname}${ANIM_STATE.mode === "swf_bundle" ? "" : " (#" + data.pid + ")"} · ${seq.label} · 第 ${fi + 1}/${seq.frame_count} 帧${hitMark}${endMark} · ${Math.round(data.fps)} FPS · 缩放 ${Math.round(ANIM_STATE.zoom * 100)}%`;
 
   // Compute world-to-canvas camera (auto-fit current action bounds or standby bounds)
   const fitSeq = document.getElementById("chk-anim-fit-seq") && document.getElementById("chk-anim-fit-seq").checked;
@@ -4676,7 +5008,38 @@ function closeNoticeModal() {
   </div>
 </div>
 
+<!-- Apply SWF Compiled Bundle Modal -->
+<div class="modal-backdrop" id="swf-apply-modal" onclick="if(event.target===this)swfStudio.closeApplyModal()">
+  <div class="modal-box" style="max-width:460px">
+    <div class="card-title" style="margin-bottom:12px">
+      <span>🚀 安装 SWF 转换皮肤到游戏精灵</span>
+      <button class="btn btn-sm" onclick="swfStudio.closeApplyModal()">✕</button>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:11px">
+      <div style="font-size:12.5px;color:var(--text-sec)">
+        所选成品：<b style="color:var(--text)" id="swf-apply-bundle-name"></b>
+      </div>
+      <div>
+        <label class="field-label">目标精灵序号（装到哪只精灵身上）</label>
+        <input class="input" id="swf-apply-pid" placeholder="例如 3311 / 4875 / 1400157" onkeydown="if(event.key==='Enter')swfStudio.confirmApplyBundle()" />
+      </div>
+      <div>
+        <label class="field-label">生效备注名（用于已生效列表展示）</label>
+        <input class="input" id="swf-apply-label" placeholder="例如 SWF自制皮肤" />
+      </div>
+      <label id="swf-apply-head-row" style="display:flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer">
+        <input type="checkbox" id="swf-apply-use-head" checked /> 同步注入配套 200×200 自定义头像
+      </label>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
+        <button class="btn" onclick="swfStudio.closeApplyModal()">取消</button>
+        <button class="btn btn-primary" id="btn-swf-apply-confirm" onclick="swfStudio.confirmApplyBundle()">⚡ 确认写入游戏</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="/static/sumo_studio.js"></script>
 <script src="/static/littlehero_studio.js"></script>
+<script src="/static/swf_studio.js"></script>
 </body>
 </html>

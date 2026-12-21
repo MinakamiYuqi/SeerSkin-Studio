@@ -1,0 +1,1367 @@
+{
+  "version": 1,
+  "repo": "MinakamiYuqi/SeerSkin-Studio",
+  "branch": "main",
+  "updated_at": "2026-12-21",
+  "categories": [
+    {
+      "id": "taiwan",
+      "label": "台服未和谐"
+    },
+    {
+      "id": "fanmade_epic",
+      "label": "整活特效大皮"
+    },
+    {
+      "id": "classic_team",
+      "label": "战联与经典"
+    },
+    {
+      "id": "puni_hamo",
+      "label": "圣谱与哈莫"
+    }
+  ],
+  "items": [
+    {
+      "id": "aolia_tw",
+      "title": "艾欧丽娅未和谐（台服）",
+      "original_filename": "艾欧丽娅未和谐（台服）.swf",
+      "filename": "aolia_tw.swf",
+      "preview": "aolia_tw.jpg",
+      "category": "taiwan",
+      "category_label": "台服未和谐",
+      "size_bytes": 315926,
+      "sha256": "eca209de77fc8e516696efcb657d95e1ab56f2cd09838c8e6c7120ee61e86693",
+      "target_pid": "3437",
+      "target_name": "艾欧丽娅",
+      "recommended_zoom": 1.5,
+      "total_frames": 345,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 27
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 152
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 89
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 69
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 330,
+      "morph_count": 6,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 1090,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "台服未和谐",
+        "纯矢量",
+        "高人气"
+      ],
+      "summary": "台服经典原版未和谐造型，纯矢量曲线清晰细腻，部件级 1.5x 编译直接 8K 满血锐度。"
+    },
+    {
+      "id": "haisewei_tw",
+      "title": "幻世·海瑟薇未和谐（台服）",
+      "original_filename": "幻世·海瑟薇未和谐（台服文件）.swf",
+      "filename": "haisewei_tw.swf",
+      "preview": "haisewei_tw.jpg",
+      "category": "taiwan",
+      "category_label": "台服未和谐",
+      "size_bytes": 8361980,
+      "sha256": "20d1e1947537932d050289540c12ff418eac206fe0fc4cd5d979343893239817",
+      "target_pid": "3529",
+      "target_name": "幻世·海瑟薇",
+      "recommended_zoom": 1.5,
+      "total_frames": 293,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 26
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 110
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 88
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 61
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 306,
+      "morph_count": 3,
+      "bitmap_count": 45,
+      "sound_count": 0,
+      "filter_hits": 1870,
+      "is_bitmap_heavy": true,
+      "tags": [
+        "台服未和谐",
+        "滤镜特效"
+      ],
+      "summary": "台服海瑟薇未和谐版本，含 1870 处发光滤镜，建议使用部件超清引擎 1.5x 编译。"
+    },
+    {
+      "id": "chongsheng_ziyi",
+      "title": "重生子翼（加特效·含语音）",
+      "original_filename": "重生子翼（加特效）.swf",
+      "filename": "chongsheng_ziyi.swf",
+      "preview": "chongsheng_ziyi.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 2109420,
+      "sha256": "0c0a5add4b9f229ef8c1fed036b249f69966f7b2555ddccb041e1d66ae415002",
+      "target_pid": "1400509",
+      "target_name": "重生之翼（翼娘）",
+      "recommended_zoom": 1.5,
+      "total_frames": 378,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 26
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 160
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 88
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 64
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 32
+        }
+      ],
+      "shape_count": 191,
+      "morph_count": 1,
+      "bitmap_count": 53,
+      "sound_count": 4,
+      "filter_hits": 1216,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "玩家自制",
+        "蒙塔翼娘",
+        "含4段语音",
+        "登场动画"
+      ],
+      "summary": "老牌整活神作蒙塔翼娘 + 特效增强版，自带登场动画与 4 段内置语音，已在实机验证流畅运行。"
+    },
+    {
+      "id": "hunyuan_ronghe",
+      "title": "混圆天尊（荒神融合）",
+      "original_filename": "混圆天尊（荒神融合）.swf",
+      "filename": "hunyuan_ronghe.swf",
+      "preview": "hunyuan_ronghe.jpg",
+      "group_id": "hunyuan_huangshen",
+      "group_title": "混圆天尊（荒神双形态）",
+      "form_label": "原形态·荒神融合",
+      "form_order": 0,
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 17354426,
+      "sha256": "006712ee28641229e79592dc8fd3f636f342063fbdbc2e18a06f863106c21545",
+      "target_pid": "3788",
+      "target_name": "混元天尊",
+      "recommended_zoom": 1.25,
+      "total_frames": 532,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 31
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 181
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 165
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 82
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "transform",
+          "label": "变形",
+          "frame_count": 65
+        }
+      ],
+      "shape_count": 436,
+      "morph_count": 2,
+      "bitmap_count": 71,
+      "sound_count": 0,
+      "filter_hits": 2518,
+      "is_bitmap_heavy": true,
+      "tags": [
+        "玩家自制",
+        "荒神联动",
+        "含变形"
+      ],
+      "summary": "混元天尊原形态（#3788）对应的荒神融合大皮，含 532 帧动画与变形序列，推荐 1.25x 防图集过载。"
+    },
+    {
+      "id": "hunyuan_fuxing",
+      "title": "混圆天尊（荒神赋形）",
+      "original_filename": "混圆天尊（荒神赋形）.swf",
+      "filename": "hunyuan_fuxing.swf",
+      "preview": "hunyuan_fuxing.jpg",
+      "group_id": "hunyuan_huangshen",
+      "group_title": "混圆天尊（荒神双形态）",
+      "form_label": "变形后·荒神赋形",
+      "form_order": 1,
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 4266787,
+      "sha256": "f20b042456f4cfc0789e798b72e1c952d05faed80de73efaaf4bb4da5883ee58",
+      "target_pid": "290003788",
+      "target_name": "混元天尊（变形后）",
+      "recommended_zoom": 1.5,
+      "total_frames": 450,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 31
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 160
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 115
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 78
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "transform",
+          "label": "变形",
+          "frame_count": 58
+        }
+      ],
+      "shape_count": 280,
+      "morph_count": 2,
+      "bitmap_count": 59,
+      "sound_count": 0,
+      "filter_hits": 4323,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "玩家自制",
+        "荒神联动",
+        "含变形"
+      ],
+      "summary": "混元天尊变形后（#290003788）对应的荒神赋形形态，含 4323 处光效滤镜与完整变形动画，部件引擎快速合成。"
+    },
+    {
+      "id": "shengdian_zhuzai",
+      "title": "圣殿主崽（蒙塔灵神）",
+      "original_filename": "圣殿主崽.swf",
+      "filename": "shengdian_zhuzai.swf",
+      "preview": "shengdian_zhuzai.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 4764696,
+      "sha256": "214e696157aaecd5b248fe555e464aeaa51d8c5384ee6c695b5e92e9e4658da0",
+      "target_pid": "1400359",
+      "target_name": "圣光灵神",
+      "recommended_zoom": 1.5,
+      "total_frames": 353,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 27
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 156
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 91
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 71
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 418,
+      "morph_count": 1,
+      "bitmap_count": 99,
+      "sound_count": 0,
+      "filter_hits": 2373,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "玩家自制",
+        "蒙塔系列",
+        "大特效"
+      ],
+      "summary": "经典蒙塔灵神魔改版，418 个精致部件与高密度滤镜光效，重现当年 F 端战局整活名场面。"
+    },
+    {
+      "id": "tianqi_dijun",
+      "title": "天启弟君（蒙塔帝君）",
+      "original_filename": "天启弟君.swf",
+      "filename": "tianqi_dijun.swf",
+      "preview": "tianqi_dijun.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 1108407,
+      "sha256": "9a102898f954d348cf98f41b871d888dbfe5faf8de88e31a5cb47439daa04cbf",
+      "target_pid": "1400279",
+      "target_name": "天启帝君",
+      "recommended_zoom": 1.5,
+      "total_frames": 450,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 26
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 133
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 154
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 99
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 30
+        }
+      ],
+      "shape_count": 316,
+      "morph_count": 3,
+      "bitmap_count": 27,
+      "sound_count": 0,
+      "filter_hits": 1378,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "玩家自制",
+        "蒙塔系列",
+        "登场动画"
+      ],
+      "summary": "蒙塔风格天启帝君，已自动将中文「出场」动作规范为标准 appear 登场演出。"
+    },
+    {
+      "id": "xinghuang",
+      "title": "星皇（蒙塔星皇）",
+      "original_filename": "星皇.swf",
+      "filename": "xinghuang.swf",
+      "preview": "xinghuang.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 1404651,
+      "sha256": "157bad34469136d7f64cbe402972599091d0b3b490afe22cf7f69017e3f8f9e7",
+      "target_pid": "1900184",
+      "target_name": "瀚宇星皇",
+      "recommended_zoom": 1.5,
+      "total_frames": 299,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 27
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 114
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 84
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 66
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 131,
+      "morph_count": 0,
+      "bitmap_count": 51,
+      "sound_count": 0,
+      "filter_hits": 61,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "玩家自制",
+        "蒙塔系列"
+      ],
+      "summary": "老玩家记忆里的蒙塔星皇改皮，轻量化贴图与矢量混合结构，编译速度飞快。"
+    },
+    {
+      "id": "huanying_leiyi",
+      "title": "幻影雷伊",
+      "original_filename": "幻影雷伊.swf",
+      "filename": "huanying_leiyi.swf",
+      "preview": "huanying_leiyi.jpg",
+      "category": "classic_team",
+      "category_label": "战联与经典",
+      "size_bytes": 50731,
+      "sha256": "07a14af787ffb35e69b007c041f6ef0e082a4e08bfc7181e9cfa1f59041557db",
+      "target_pid": "3406",
+      "target_name": "圣霆·雷伊",
+      "recommended_zoom": 2.0,
+      "total_frames": 213,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 17
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 43
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 45
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 44
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 56
+        }
+      ],
+      "shape_count": 113,
+      "morph_count": 0,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 109,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "战联",
+        "纯矢量",
+        "登场动画"
+      ],
+      "summary": "经典幻影雷伊造型，0 位图纯矢量曲线仅 50 KB，支持 2.0x 拉满至 8K 超清锐化。"
+    },
+    {
+      "id": "huanying_leiyi2",
+      "title": "幻影雷伊 2（帝王之羽版）",
+      "original_filename": "幻影雷伊2.swf",
+      "filename": "huanying_leiyi2.swf",
+      "preview": "huanying_leiyi2.jpg",
+      "category": "classic_team",
+      "category_label": "战联与经典",
+      "size_bytes": 104054,
+      "sha256": "675ceda1e7c15240f38303199c70d2cbe15e5e8f62944366c93cd1b8e0082f6c",
+      "target_pid": "1400335",
+      "target_name": "帝王之羽·圣霆雷伊",
+      "recommended_zoom": 2.0,
+      "total_frames": 326,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 17
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 156
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 45
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 44
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 56
+        }
+      ],
+      "shape_count": 164,
+      "morph_count": 0,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 134,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "战联",
+        "纯矢量",
+        "登场动画"
+      ],
+      "summary": "幻影雷伊进阶物攻强化版，326 帧纯矢量演出，完美适配帝王之羽/雷伊系替换。"
+    },
+    {
+      "id": "leike_yiya",
+      "title": "雷克伊亚（宝宝雷伊）",
+      "original_filename": "雷克伊亚.swf",
+      "filename": "leike_yiya.swf",
+      "preview": "leike_yiya.jpg",
+      "category": "classic_team",
+      "category_label": "战联与经典",
+      "size_bytes": 398854,
+      "sha256": "812a4da141e308fd3a1d208da9498e141725a66f75845511a43cc083ab6f85d5",
+      "target_pid": "1400301",
+      "target_name": "圣雷经典",
+      "recommended_zoom": 1.5,
+      "total_frames": 287,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 10
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 76
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 57
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 57
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 55
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 32
+        }
+      ],
+      "shape_count": 241,
+      "morph_count": 0,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 79,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "战联",
+        "纯矢量",
+        "登场动画"
+      ],
+      "summary": "怀旧萌系宝宝雷伊魔改皮肤，纯矢量 241 部件，含完整登场动画。"
+    },
+    {
+      "id": "rexue_gaiya",
+      "title": "热血盖亚（热血精灵派联动）",
+      "original_filename": "热血盖亚.swf",
+      "filename": "rexue_gaiya.swf",
+      "preview": "rexue_gaiya.jpg",
+      "category": "classic_team",
+      "category_label": "战联与经典",
+      "size_bytes": 211016,
+      "sha256": "858fdcc10d797335cab138c16f9be308a3a20c4dc516436da4df2fb5a0c02404",
+      "target_pid": "1400302",
+      "target_name": "圣盖经典",
+      "recommended_zoom": 1.5,
+      "total_frames": 238,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 15
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 61
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 57
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 65
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 32
+        }
+      ],
+      "shape_count": 169,
+      "morph_count": 0,
+      "bitmap_count": 2,
+      "sound_count": 0,
+      "filter_hits": 346,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "战联",
+        "联动整活",
+        "登场动画"
+      ],
+      "summary": "经典跨游戏热血精灵派盖亚外观，适合套用圣盖/战神盖亚系列回忆情怀。"
+    },
+    {
+      "id": "kaxiuluo",
+      "title": "卡修罗",
+      "original_filename": "卡修罗.swf",
+      "filename": "kaxiuluo.swf",
+      "preview": "kaxiuluo.jpg",
+      "category": "classic_team",
+      "category_label": "战联与经典",
+      "size_bytes": 76779,
+      "sha256": "316d4814559cbcc29bfd5587d1ac8a9e16670b1ac0d4d2685439adae0cda4044",
+      "target_pid": "1400305",
+      "target_name": "圣卡经典",
+      "recommended_zoom": 2.0,
+      "total_frames": 343,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 16
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 105
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 101
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 70
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 43
+        }
+      ],
+      "shape_count": 91,
+      "morph_count": 0,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 30,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "战联",
+        "纯矢量",
+        "登场动画"
+      ],
+      "summary": "纯矢量小巧精品卡修斯魔改皮肤，动作流畅干脆，带登场演出。"
+    },
+    {
+      "id": "bulaike0",
+      "title": "布莱克 0（伯恩·布莱克）",
+      "original_filename": "布莱克0.swf",
+      "filename": "bulaike0.swf",
+      "preview": "bulaike0.jpg",
+      "category": "classic_team",
+      "category_label": "战联与经典",
+      "size_bytes": 180637,
+      "sha256": "53417f98380e65d40970b6918f12a7839ad062397cad5e55d90791d4680ac88c",
+      "target_pid": "1400304",
+      "target_name": "混布经典",
+      "recommended_zoom": 1.5,
+      "total_frames": 307,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 25
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 120
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 53
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 69
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 32
+        }
+      ],
+      "shape_count": 148,
+      "morph_count": 0,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 510,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "战联",
+        "纯矢量",
+        "登场动画"
+      ],
+      "summary": "经典伯恩·布莱克造型，纯矢量曲线与暗影发光滤镜完整兼容。"
+    },
+    {
+      "id": "bulaike2",
+      "title": "布莱克 2",
+      "original_filename": "布莱克2.swf",
+      "filename": "bulaike2.swf",
+      "preview": "bulaike2.jpg",
+      "category": "classic_team",
+      "category_label": "战联与经典",
+      "size_bytes": 199526,
+      "sha256": "ed7534ca7e20a59359581314b4dce1d4da0a22855967914d2d7205e6244091a6",
+      "target_pid": "1400304",
+      "target_name": "混布经典",
+      "recommended_zoom": 1.5,
+      "total_frames": 307,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 25
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 120
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 53
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 69
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 32
+        }
+      ],
+      "shape_count": 162,
+      "morph_count": 0,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 498,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "战联",
+        "纯矢量",
+        "登场动画"
+      ],
+      "summary": "布莱克魔改二号样式，部件丰富度更高，支持任意战联精灵跨替。"
+    },
+    {
+      "id": "miusi",
+      "title": "黑衣缪斯",
+      "original_filename": "缪斯.swf",
+      "filename": "miusi.swf",
+      "preview": "miusi.jpg",
+      "category": "classic_team",
+      "category_label": "战联与经典",
+      "size_bytes": 743407,
+      "sha256": "7c1ed0ee53efb2f18658c8270c4de81b85f568b4dfbdd3145bfa502d977189f9",
+      "target_pid": "1400303",
+      "target_name": "圣缪经典",
+      "recommended_zoom": 1.5,
+      "total_frames": 279,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 16
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 106
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 42
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 70
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 13
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 32
+        }
+      ],
+      "shape_count": 146,
+      "morph_count": 11,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 498,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "战联",
+        "纯矢量",
+        "形变特效",
+        "登场动画"
+      ],
+      "summary": "高人气黑衣圣缪经典自制皮肤，含 11 组渐变形变曲线与完整登场演出。"
+    },
+    {
+      "id": "jiasiting",
+      "title": "站长贾斯汀（战之狂热）",
+      "original_filename": "贾斯汀.swf",
+      "filename": "jiasiting.swf",
+      "preview": "jiasiting.jpg",
+      "category": "classic_team",
+      "category_label": "战联与经典",
+      "size_bytes": 758973,
+      "sha256": "0a691172137755856a9027e2e4ce3ad2f4dde24d9836b2bdc338a0f75b53e7d6",
+      "target_pid": "3586",
+      "target_name": "战之狂热·英卡洛斯",
+      "recommended_zoom": 1.5,
+      "total_frames": 273,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 30
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 92
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 57
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 54
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 32
+        }
+      ],
+      "shape_count": 173,
+      "morph_count": 0,
+      "bitmap_count": 15,
+      "sound_count": 0,
+      "filter_hits": 432,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "Npc整活",
+        "站长之助",
+        "登场动画"
+      ],
+      "summary": "F 端玩家经典的「站长之助」整活皮肤，让贾斯汀站长亲自下场打对战。"
+    },
+    {
+      "id": "dien",
+      "title": "迪恩之援",
+      "original_filename": "迪恩.swf",
+      "filename": "dien.swf",
+      "preview": "dien.jpg",
+      "category": "classic_team",
+      "category_label": "战联与经典",
+      "size_bytes": 396372,
+      "sha256": "48aac1c0a4ba8f714583409f6502d72aeedf5a19478c3d9c0f2c6aaffe622ff4",
+      "target_pid": "3328",
+      "target_name": "圣灵谱尼·圣萨 / 迪恩",
+      "recommended_zoom": 1.5,
+      "total_frames": 280,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 34
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 94
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 58
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 54
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 32
+        }
+      ],
+      "shape_count": 127,
+      "morph_count": 0,
+      "bitmap_count": 2,
+      "sound_count": 0,
+      "filter_hits": 322,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "Npc整活",
+        "登场动画"
+      ],
+      "summary": "老牌萨格罗斯/NPC 联动「迪恩之援」皮肤，含登场与 5 套完整技能动作。"
+    },
+    {
+      "id": "yuansu",
+      "title": "元素（圣谱经典真身）",
+      "original_filename": "元素.swf",
+      "filename": "yuansu.swf",
+      "preview": "yuansu.jpg",
+      "category": "puni_hamo",
+      "category_label": "圣谱与哈莫",
+      "size_bytes": 134276,
+      "sha256": "153fe2a556858d12cf0cfc92d1f57ccef9805d302c13ac68c6a909027ccf9418",
+      "target_pid": "5000",
+      "target_name": "圣灵谱尼",
+      "recommended_zoom": 1.5,
+      "total_frames": 305,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 32
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 101
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 75
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 89
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 63,
+      "morph_count": 24,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 1072,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "圣谱系",
+        "纯矢量",
+        "24形变"
+      ],
+      "summary": "经典圣灵谱尼元素真身改版，纯矢量含 24 组渐变形变光效。"
+    },
+    {
+      "id": "puni_yuansu",
+      "title": "谱尼元素（高滤镜特效版）",
+      "original_filename": "谱尼元素.swf",
+      "filename": "puni_yuansu.swf",
+      "preview": "puni_yuansu.jpg",
+      "category": "puni_hamo",
+      "category_label": "圣谱与哈莫",
+      "size_bytes": 181727,
+      "sha256": "3a4e2107fa7184467d4558941af42c92582b76ed4413debb7b7a15e6d525cdce",
+      "target_pid": "5000",
+      "target_name": "圣灵谱尼",
+      "recommended_zoom": 1.5,
+      "total_frames": 305,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 32
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 101
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 75
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 89
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 113,
+      "morph_count": 24,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 1332,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "圣谱系",
+        "纯矢量",
+        "强光效"
+      ],
+      "summary": "增强滤镜版谱尼元素真身（1332 处滤镜），光效华丽但不失轻巧。"
+    },
+    {
+      "id": "pula",
+      "title": "谱拉（圣谱魔改版）",
+      "original_filename": "谱拉.swf",
+      "filename": "pula.swf",
+      "preview": "pula.jpg",
+      "category": "puni_hamo",
+      "category_label": "圣谱与哈莫",
+      "size_bytes": 113184,
+      "sha256": "c78d07db4ab1ee91849fa65cf8ae9246ce49c0bef92c101c0962ee3a4c871f2e",
+      "target_pid": "5000",
+      "target_name": "圣灵谱尼",
+      "recommended_zoom": 1.5,
+      "total_frames": 305,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 32
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 101
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 75
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 89
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 47,
+      "morph_count": 24,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 1076,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "圣谱系",
+        "纯矢量",
+        "24形变"
+      ],
+      "summary": "玩家魔改的极简高速谱拉皮肤，仅 111 KB 纯矢量与形变融合，实战出招干净利落。"
+    },
+    {
+      "id": "xiaohamo",
+      "title": "小哈莫",
+      "original_filename": "小哈莫.swf",
+      "filename": "xiaohamo.swf",
+      "preview": "xiaohamo.jpg",
+      "category": "puni_hamo",
+      "category_label": "圣谱与哈莫",
+      "size_bytes": 33007,
+      "sha256": "e36508831354d4377d1bce72ef133d944d963922e4b858051c1a06a0b0adb6fa",
+      "target_pid": "3809",
+      "target_name": "龙神·哈莫",
+      "recommended_zoom": 2.0,
+      "total_frames": 209,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 14
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 68
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 65
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 54
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 30,
+      "morph_count": 0,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 74,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "哈莫系",
+        "纯矢量",
+        "极速32KB"
+      ],
+      "summary": "经典小龙哈 32 KB 极速纯矢量整活皮，几秒完成编译，反差萌拉满。"
+    },
+    {
+      "id": "longwang_hamo",
+      "title": "龙王哈莫",
+      "original_filename": "龙王哈莫.swf",
+      "filename": "longwang_hamo.swf",
+      "preview": "longwang_hamo.jpg",
+      "category": "puni_hamo",
+      "category_label": "圣谱与哈莫",
+      "size_bytes": 202464,
+      "sha256": "3752243b67915453f8a29b93b5d64c357ee9438056c4bd7b26bcb89b7fb9160e",
+      "target_pid": "1400307",
+      "target_name": "龙哈经典",
+      "recommended_zoom": 2.0,
+      "total_frames": 258,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 16
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 104
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 70
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 60
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 68,
+      "morph_count": 0,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 18,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "哈莫系",
+        "纯矢量"
+      ],
+      "summary": "初代龙王哈莫怀旧造型，纯矢量曲线支持 2.0x 锐化重制。"
+    }
+  ]
+}

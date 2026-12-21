@@ -340,6 +340,33 @@ def extract_pet_animation_data(
     if tex_w <= 0 or tex_h <= 0:
         tex_w = tex_h = 2048
 
+    return _build_ft_animation_payload(
+        clip_tree,
+        tex_w,
+        tex_h,
+        tex_name,
+        mat_map,
+        pid=str(pid),
+        bundle_name=bundle.name,
+        fhash=bundle.fhash,
+        forms=forms,
+        video_info=video_info,
+    )
+
+
+def _build_ft_animation_payload(
+    clip_tree: Dict[str, Any],
+    tex_w: int,
+    tex_h: int,
+    tex_name: str,
+    mat_map: Dict[int, str],
+    *,
+    pid: str,
+    bundle_name: str,
+    fhash: str,
+    forms: List[Dict[str, str]],
+    video_info: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
     fps = float(clip_tree.get("FrameRate") or 24.0)
     sequences_out: List[Dict[str, Any]] = []
 
@@ -353,8 +380,16 @@ def extract_pet_animation_data(
         is_standby = sname.lower() in ("standby", "idle")
         seq_bounds = [1e9, 1e9, -1e9, -1e9]
         frames_out: List[List[List[Any]]] = []
+        hit_frames: List[int] = []
+        has_end_label = False
+        raw_frames = seq.get("Frames") or []
 
-        for fr in seq.get("Frames") or []:
+        for fi, fr in enumerate(raw_frames):
+            lbs = [str(lb) for lb in (fr.get("Labels") or [])]
+            if "action_hit" in lbs:
+                hit_frames.append(fi)
+            if fi == len(raw_frames) - 1 and "action_end" in lbs:
+                has_end_label = True
             md = fr.get("MeshData") or {}
             verts = md.get("Vertices") or []
             uvs = md.get("UVs") or []
@@ -449,6 +484,8 @@ def extract_pet_animation_data(
                 "name": sname,
                 "label": label,
                 "frame_count": len(frames_out),
+                "hit_frames": hit_frames,
+                "has_end_label": has_end_label,
                 "bounds": [round(v, 3) for v in seq_bounds] if seq_bounds[0] < seq_bounds[2] else None,
                 "frames": frames_out,
             }
@@ -463,8 +500,8 @@ def extract_pet_animation_data(
         "kind": "FTRUNTIME",
         "supported": True,
         "forms": forms,
-        "bundle_name": bundle.name,
-        "fhash": bundle.fhash,
+        "bundle_name": bundle_name,
+        "fhash": fhash,
         "tex_name": tex_name,
         "tex_width": tex_w,
         "tex_height": tex_h,
@@ -473,6 +510,97 @@ def extract_pet_animation_data(
         "sequences": sequences_out,
         "video": video_info,
     }
+
+
+def extract_bundle_animation_data(
+    bundle_path: str, game_root: str = ""
+) -> Dict[str, Any]:
+    """Extract FTRuntime SwfClipAsset animation data directly from any standalone .bundle file."""
+    if not bundle_path or not os.path.isfile(bundle_path):
+        raise RuntimeError(f"模型文件不存在：{bundle_path}")
+
+    mat_map = dict(DEFAULT_MAT_BLEND)
+    norm = ge.normalize_game_root(game_root) if game_root else None
+    if norm:
+        try:
+            _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
+            _, pet_cdir = ym.package_dirs(norm, PET_PKG)
+            mat_map = _load_material_blend_map(norm, pet_m, pet_cdir)
+        except Exception:
+            pass
+
+    with open(bundle_path, "rb") as f:
+        env = UnityPy.load(f.read())
+
+    tex_w = tex_h = 0
+    tex_name = ""
+    clip_tree = None
+    for obj in env.objects:
+        t = obj.type.name
+        if t == "Texture2D" and tex_w == 0:
+            d = obj.read()
+            tex_w, tex_h, tex_name = int(d.m_Width), int(d.m_Height), str(d.m_Name)
+        elif t == "MonoBehaviour" and clip_tree is None:
+            try:
+                tr = obj.read_typetree()
+                if isinstance(tr, dict) and "Sequences" in tr:
+                    clip_tree = tr
+            except Exception:
+                pass
+
+    if clip_tree is None:
+        return {
+            "pid": os.path.splitext(os.path.basename(bundle_path))[0],
+            "kind": "EMPTY",
+            "supported": False,
+            "forms": [],
+            "video": None,
+            "message": "该 .bundle 中未检测到 FTRuntime SwfClipAsset 动画序列。",
+        }
+
+    if tex_w <= 0 or tex_h <= 0:
+        tex_w = tex_h = 2048
+
+    bn = os.path.basename(bundle_path)
+    return _build_ft_animation_payload(
+        clip_tree,
+        tex_w,
+        tex_h,
+        tex_name,
+        mat_map,
+        pid=os.path.splitext(bn)[0],
+        bundle_name=bn,
+        fhash="",
+        forms=[],
+        video_info=None,
+    )
+
+
+def render_bundle_atlas_png_bytes(
+    bundle_path: str, max_dim: int = 2048
+) -> Tuple[bytes, float]:
+    """Read Texture2D from a local .bundle and return scaled PNG bytes + scale ratio."""
+    if not bundle_path or not os.path.isfile(bundle_path):
+        raise RuntimeError(f"模型文件不存在：{bundle_path}")
+    atlas_im: Optional[Image.Image] = None
+    with open(bundle_path, "rb") as f:
+        env = UnityPy.load(f.read())
+    for obj in env.objects:
+        if obj.type.name == "Texture2D":
+            atlas_im = obj.read().image.convert("RGBA")
+            break
+    if atlas_im is None:
+        raise RuntimeError(f"模型包中未找到 Texture2D 图集：{os.path.basename(bundle_path)}")
+    orig_w, orig_h = atlas_im.size
+    scale = 1.0
+    if max_dim and max(orig_w, orig_h) > max_dim:
+        scale = max_dim / float(max(orig_w, orig_h))
+        nw = max(1, int(round(orig_w * scale)))
+        nh = max(1, int(round(orig_h * scale)))
+        atlas_im = atlas_im.resize((nw, nh), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    atlas_im.save(buf, format="PNG", compress_level=3)
+    return buf.getvalue(), scale
 
 
 def render_pet_spine_tex_png(

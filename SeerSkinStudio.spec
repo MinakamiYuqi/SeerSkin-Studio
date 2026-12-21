@@ -4,6 +4,8 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_sub
 datas = [
     ("web/static", "web/static"),
     ("builtin_skins", "builtin_skins"),
+    ("community_swf/catalog.json", "community_swf"),
+    ("community_swf/previews", "community_swf/previews"),
 ]
 binaries = []
 # Bundle Win7 API shim DLLs (e.g. api-ms-win-core-path-l1-1-0.dll from PythonWin7) when present
@@ -15,6 +17,7 @@ hiddenimports = [
     "core.anim_preview",
     "core.atlas_parts",
     "core.builtin_skins",
+    "core.community_swf",
     "core.config_tables",
     "core.game_env",
     "core.head_service",
@@ -23,6 +26,8 @@ hiddenimports = [
     "core.modes_engine",
     "core.skin_engine",
     "core.sumo_studio",
+    "core.swf_compiler",
+    "core.swf_vector_compiler",
     "core.yoo_manifest",
     "web.server",
     "PIL._tkinter_finder",

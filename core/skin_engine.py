@@ -876,6 +876,12 @@ class SkinEngine:
             else:
                 has_anim = False
             is_empty_shell = bool(p_hit) and not has_anim
+            bundle_fsize = int(p_hit[1].fsize) if p_hit else 0
+            migrated_to = ""
+            if is_empty_shell and pid < 10000:
+                m10 = pet_m.find_asset(PET_PREFAB_FMT % str(pid + 10000))
+                if m10 and int(m10[1].fsize) > EMPTY_SHELL_MAX_BYTES:
+                    migrated_to = str(pid + 10000)
             if has_model:
                 model_kind = "ppets"
             elif pid_s in cached_tl_spine_ids:
@@ -985,6 +991,19 @@ class SkinEngine:
                     "avatar_kind": avatar_kind,
                     "has_anim": has_anim,
                     "is_empty_shell": is_empty_shell,
+                    "bundle_fsize": bundle_fsize,
+                    "migrated_to": migrated_to,
+                    "can_flash_revive": bool(is_empty_shell and not migrated_to and pid < 10000),
+                    "can_flash_remaster": bool(
+                        p_hit and has_anim and not is_empty_shell and model_kind != "skilltimeline"
+                    ),
+                    "remaster_recommended": bool(
+                        p_hit
+                        and has_anim
+                        and not is_empty_shell
+                        and model_kind != "skilltimeline"
+                        and 0 < bundle_fsize < 2_500_000
+                    ),
                     "is_config_only": is_config_only,
                     "is_ui_flypet": is_ui_flypet,
                 }

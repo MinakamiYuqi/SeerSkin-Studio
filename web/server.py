@@ -18,12 +18,15 @@ from urllib.parse import parse_qs, unquote, urlparse
 from core import anim_preview as anim_p
 from core import atlas_parts as ap
 from core import builtin_skins as bskins
+from core import community_swf as cswf
 from core import game_env as ge
 from core import littlehero_studio as lhs
 from core import modes_catalog as mc
 from core import modes_engine as me
 from core import skin_engine as se
 from core import sumo_studio as ss
+from core import swf_compiler as swfc
+from core import yoo_manifest as ym
 
 
 class StudioController:
@@ -39,6 +42,9 @@ class StudioController:
         self.browser_mode = False
         self.shutdown_event = threading.Event()
         self._busy_lock = threading.Lock()
+        self._swf_job_lock = threading.Lock()
+        self._swf_job: Optional[Dict[str, Any]] = None
+        self._swf_cancel_event = threading.Event()
         self._log_lock = threading.Lock()
         self._logs: deque[Tuple[int, str]] = deque(maxlen=500)
         self._log_seq = 0
@@ -154,7 +160,7 @@ class StudioController:
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.4.6",
+            "version": "1.5.0",
             "browser_mode": bool(self.browser_mode),
             "game_root": self.game_root,
             "game_root_valid": valid,
@@ -536,6 +542,12 @@ class StudioController:
         elif kind == "wav":
             ft = [("WAV 音频文件", "*.wav"), ("所有文件", "*.*")]
             title = "选择自定义语音文件 (.wav)"
+        elif kind == "swf":
+            ft = [("Flash SWF 精灵文件", "*.swf"), ("所有文件", "*.*")]
+            title = "选择要转换的 Flash .swf 文件"
+        elif kind == "ffdec":
+            ft = [("JPEXS FFDec CLI", "ffdec-cli.exe;ffdec.bat;ffdec.exe"), ("可执行文件", "*.exe;*.bat"), ("所有文件", "*.*")]
+            title = "定位 JPEXS FFDec (ffdec-cli.exe)"
         else:
             ft = [("所有文件", "*.*")]
             title = "选择文件"
@@ -1903,6 +1915,350 @@ class StudioController:
         self.log(f"[小小精灵PNG] 已导出 {res['filename']} ({res['width']}×{res['height']})")
         return res
 
+    # ------------------------------------------------------------------
+    # Flash .swf -> UnityFS .bundle compiler APIs
+    # ------------------------------------------------------------------
+    def _swf_job_snapshot(self) -> Optional[Dict[str, Any]]:
+        with self._swf_job_lock:
+            if not self._swf_job:
+                return None
+            snap = dict(self._swf_job)
+            if snap.get("status") == "running" and snap.get("started_at"):
+                snap["elapsed_sec"] = round(max(0.0, datetime.now().timestamp() - float(snap["started_at"])), 1)
+            return snap
+
+    def api_swf_env(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        cfg_ffdec = str(self._config.get("ffdec_cli", "") or "")
+        ffdec = swfc.find_ffdec_cli(cfg_ffdec, data_root=self.engine.data_root) or ""
+        tpl_ok = False
+        tpl_err = ""
+        if ge.is_valid_game_root(self.game_root):
+            try:
+                swfc.find_template_ppets_bundle(self.game_root)
+                tpl_ok = True
+            except Exception as e:
+                tpl_err = str(e)
+        else:
+            tpl_err = "请先选择有效的 NewSeer 游戏目录"
+        out_dir = swfc.swf_custom_dir(self.engine.data_root)
+        os.makedirs(out_dir, exist_ok=True)
+        return {
+            "ffdec_path": ffdec,
+            "ffdec_ok": bool(ffdec and os.path.isfile(ffdec)),
+            "ffdec_configured": cfg_ffdec,
+            "template_ok": tpl_ok,
+            "template_error": tpl_err,
+            "out_dir": out_dir,
+            "job": self._swf_job_snapshot(),
+            "bundles": swfc.list_compiled_swf_bundles(self.engine.data_root),
+        }
+
+    def api_swf_set_ffdec(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw = str(payload.get("path", "") or "").strip()
+        ok, norm = swfc.validate_ffdec_cli(raw)
+        if not ok:
+            raise swfc.SwfCompilerError(f"未找到有效的 ffdec-cli.exe：{raw}")
+        self._config["ffdec_cli"] = norm
+        self._save_config()
+        self.log(f"[SWF工具] 已配置 FFDec CLI：{norm}")
+        return self.api_swf_env({})
+
+    def api_swf_inspect(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        swf_path = str(payload.get("swf_path", "") or "").strip()
+        parse_scripts = bool(payload.get("parse_scripts", False))
+        ffdec = swfc.find_ffdec_cli(
+            str(self._config.get("ffdec_cli", "") or ""),
+            data_root=self.engine.data_root,
+        )
+        return swfc.inspect_swf(swf_path, ffdec_cli=ffdec, parse_scripts=parse_scripts, log=self.log)
+
+    def api_swf_fetch_official(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw_pid = str(payload.get("pid", "") or "").strip()
+        is_skin = bool(payload.get("is_skin", False))
+        force = bool(payload.get("force", False))
+        preset = str(payload.get("preset", "") or "").strip().lower()
+
+        dl = swfc.download_official_swf(
+            raw_pid,
+            self.engine.data_root,
+            is_skin=is_skin,
+            force=force,
+            log=self.log,
+        )
+        ffdec = swfc.find_ffdec_cli(
+            str(self._config.get("ffdec_cli", "") or ""),
+            data_root=self.engine.data_root,
+        )
+        info = swfc.inspect_swf(
+            dl["swf_path"],
+            ffdec_cli=ffdec,
+            parse_scripts=True,
+            log=self.log,
+        )
+
+        pet_name = ""
+        can_align_official = False
+        is_shell = False
+        if ge.is_valid_game_root(self.game_root):
+            try:
+                item = self.engine.get_catalog_item(self.game_root, dl["pid"])
+                if item:
+                    pet_name = str(item.get("name") or "")
+                    can_align_official = bool(
+                        item.get("has_model") and item.get("has_anim") and item.get("model_kind") == "ppets"
+                    )
+                    is_shell = bool(item.get("is_empty_shell"))
+            except Exception:
+                pass
+            if not can_align_official:
+                try:
+                    _, _, _, _, pet_m = ym.load_package_manifest(self.game_root, swfc.PET_PKG)
+                    _, pet_cdir = ym.package_dirs(self.game_root, swfc.PET_PKG)
+                    ob = pet_m.bundle_by_name.get(f"ppets_{dl['pid']}")
+                    if ob and int(ob.fsize) > se.EMPTY_SHELL_MAX_BYTES:
+                        _, dp, _ = ym.bundle_cache_paths(pet_cdir, ob.fhash)
+                        if os.path.isfile(dp):
+                            can_align_official = True
+                except Exception:
+                    pass
+
+        safe_pet = swfc._safe_filename_stem(pet_name) if pet_name else ""
+        if preset == "revive" or (is_shell and preset != "remaster"):
+            rec_name = f"{safe_pet}_{dl['pid']}_F端复活" if safe_pet else f"pet_{dl['pid']}_F端复活"
+        else:
+            rec_name = f"{safe_pet}_{dl['pid']}_8K重制" if safe_pet else f"pet_{dl['pid']}_8K重制"
+
+        return {
+            **info,
+            "official_pid": dl["pid"],
+            "official_url": dl["url"],
+            "from_cache": bool(dl["cached"]),
+            "pet_name": pet_name,
+            "recommended_output_name": rec_name,
+            "can_align_official": can_align_official,
+            "preset": preset,
+        }
+
+    def api_swf_list(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        out_dir = swfc.swf_custom_dir(self.engine.data_root)
+        os.makedirs(out_dir, exist_ok=True)
+        return {
+            "out_dir": out_dir,
+            "items": swfc.list_compiled_swf_bundles(self.engine.data_root),
+        }
+
+    def api_swf_delete(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bn = str(payload.get("bundle_name", "") or "").strip()
+        res = swfc.delete_compiled_swf_bundle(self.engine.data_root, bn)
+        self.log(f"[SWF成品库] 已删除 {bn}")
+        return {**res, "items": swfc.list_compiled_swf_bundles(self.engine.data_root)}
+
+    def api_swf_preview_data(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bn = os.path.basename(str(payload.get("bundle_name", "") or "").strip())
+        if not bn:
+            raise swfc.SwfCompilerError("请指定要预览的 bundle 文件名")
+        fp = os.path.join(swfc.swf_custom_dir(self.engine.data_root), bn)
+        return anim_p.extract_bundle_animation_data(fp, game_root=self.game_root)
+
+    def api_swf_apply_bundle(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_pid = str(payload.get("target_pid", "") or "").strip()
+        bn = os.path.basename(str(payload.get("bundle_name", "") or "").strip())
+        use_head = bool(payload.get("use_head", True))
+        if not bn:
+            raise swfc.SwfCompilerError("请指定要安装的成品 .bundle")
+        out_dir = swfc.swf_custom_dir(self.engine.data_root)
+        fp = os.path.join(out_dir, bn)
+        if not os.path.isfile(fp):
+            raise swfc.SwfCompilerError(f"成品文件不存在：{bn}")
+
+        stem = os.path.splitext(bn)[0]
+        source_label = str(payload.get("source_label", "") or "").strip() or f"SWF转换：{stem}"
+
+        head_bytes: Optional[bytes] = None
+        if use_head:
+            for item in swfc.list_compiled_swf_bundles(self.engine.data_root):
+                if item["bundle_filename"] == bn and item.get("head_filename"):
+                    hfp = os.path.join(out_dir, os.path.basename(str(item["head_filename"])))
+                    if os.path.isfile(hfp):
+                        with open(hfp, "rb") as f:
+                            head_bytes = f.read()
+                    break
+
+        return self._run_exclusive(
+            lambda: {
+                "result": self.engine.install_custom_bundle(
+                    self.game_root,
+                    target_pid,
+                    fp,
+                    custom_head_png=head_bytes,
+                    source_label=source_label,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_swf_compile_start(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        swf_path = str(payload.get("swf_path", "") or "").strip()
+        if not swf_path or not os.path.isfile(swf_path):
+            raise swfc.SwfCompilerError(f"请选择有效的 .swf 文件：{swf_path}")
+        if not ge.is_valid_game_root(self.game_root):
+            raise swfc.SwfCompilerError("请先在顶栏选择有效的 NewSeer 游戏目录")
+
+        ffdec = swfc.find_ffdec_cli(
+            str(self._config.get("ffdec_cli", "") or ""),
+            data_root=self.engine.data_root,
+        )
+        if not ffdec:
+            raise swfc.SwfCompilerError("未检测到 JPEXS FFDec (ffdec-cli.exe)，请先点击上方按钮指定路径")
+
+        with self._swf_job_lock:
+            if self._swf_job and self._swf_job.get("status") == "running":
+                raise swfc.SwfCompilerError("当前已有 SWF 转换任务在运行，请等待完成或先取消")
+            job_id = secrets.token_hex(6)
+            self._swf_cancel_event.clear()
+            self._swf_job = {
+                "id": job_id,
+                "status": "running",
+                "stage": "inspect",
+                "message": "正在启动 SWF 转换任务...",
+                "percent": 1,
+                "seq": "",
+                "seq_label": "",
+                "seq_done": 0,
+                "seq_total": 0,
+                "overall_done": 0,
+                "overall_total": 0,
+                "started_at": datetime.now().timestamp(),
+                "elapsed_sec": 0.0,
+                "result": None,
+                "error": "",
+            }
+
+        cfg_kwargs = {
+            "swf_path": swf_path,
+            "game_root": self.game_root,
+            "data_root": self.engine.data_root,
+            "ffdec_cli": ffdec,
+            "output_name": str(payload.get("output_name", "") or "").strip(),
+            "compile_mode": str(payload.get("compile_mode", "vector_parts") or "vector_parts").strip(),
+            "zoom": float(payload.get("zoom", 1.5) or 1.5),
+            "tex_format": str(payload.get("tex_format", "dxt5") or "dxt5"),
+            "fps_override": float(payload.get("fps_override", 0.0) or 0.0),
+            "scale_adjust": float(payload.get("scale_adjust", 1.0) or 1.0),
+            "offset_x": float(payload.get("offset_x", 0.0) or 0.0),
+            "offset_y": float(payload.get("offset_y", 0.0) or 0.0),
+            "export_head": bool(payload.get("export_head", True)),
+            "export_sounds": bool(payload.get("export_sounds", False)),
+            "hit_overrides": payload.get("hit_overrides") or None,
+            "selected_seqs": payload.get("selected_seqs") or None,
+            "widescreen_curtain": bool(payload.get("widescreen_curtain", True)),
+            "align_official_pid": str(payload.get("align_official_pid", "") or "").strip(),
+            "source_pid": str(payload.get("source_pid", "") or "").strip(),
+            "source_community_id": str(payload.get("source_community_id", "") or "").strip(),
+            "cancel_event": self._swf_cancel_event,
+            "log": self.log,
+        }
+
+        def _on_progress(prog: Dict[str, Any]) -> None:
+            with self._swf_job_lock:
+                if not self._swf_job or self._swf_job.get("id") != job_id:
+                    return
+                for k in (
+                    "stage",
+                    "message",
+                    "percent",
+                    "seq",
+                    "seq_label",
+                    "seq_done",
+                    "seq_total",
+                    "overall_done",
+                    "overall_total",
+                ):
+                    if k in prog:
+                        self._swf_job[k] = prog[k]
+
+        def _worker() -> None:
+            try:
+                res = swfc.compile_swf_to_bundle(**cfg_kwargs, progress_cb=_on_progress)
+                with self._swf_job_lock:
+                    if self._swf_job and self._swf_job.get("id") == job_id:
+                        self._swf_job["status"] = "done"
+                        self._swf_job["stage"] = "done"
+                        self._swf_job["percent"] = 100
+                        self._swf_job["message"] = f"转换完成：{res['bundle_filename']}"
+                        self._swf_job["elapsed_sec"] = res.get("elapsed_sec", 0.0)
+                        self._swf_job["result"] = res
+            except Exception as e:
+                cancelled = self._swf_cancel_event.is_set()
+                err_msg = str(e)
+                self.log(f"[SWF转换{'已取消' if cancelled else '失败'}] {err_msg}")
+                with self._swf_job_lock:
+                    if self._swf_job and self._swf_job.get("id") == job_id:
+                        self._swf_job["status"] = "cancelled" if cancelled else "error"
+                        self._swf_job["stage"] = self._swf_job["status"]
+                        self._swf_job["error"] = err_msg
+                        self._swf_job["message"] = err_msg
+                        self._swf_job["elapsed_sec"] = round(
+                            max(0.0, datetime.now().timestamp() - float(self._swf_job["started_at"])), 1
+                        )
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+        return {"job": self._swf_job_snapshot()}
+
+    def api_swf_compile_status(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return {"job": self._swf_job_snapshot()}
+
+    def api_swf_compile_cancel(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        self._swf_cancel_event.set()
+        return {"cancelling": True, "job": self._swf_job_snapshot()}
+
+    def api_community_swf_list(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        refresh_remote = bool(payload.get("refresh_remote", False))
+        return cswf.load_community_catalog(
+            self.engine.data_root,
+            refresh_remote=refresh_remote,
+            log=self.log,
+        )
+
+    def api_community_swf_download(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        item_id = str(payload.get("id", "") or "").strip()
+        force = bool(payload.get("force", False))
+        dl = cswf.download_community_swf(
+            item_id,
+            self.engine.data_root,
+            force=force,
+            log=self.log,
+        )
+        ffdec = swfc.find_ffdec_cli(
+            str(self._config.get("ffdec_cli", "") or ""),
+            data_root=self.engine.data_root,
+        )
+        info = swfc.inspect_swf(
+            dl["swf_path"],
+            ffdec_cli=ffdec,
+            parse_scripts=True,
+            log=self.log,
+        )
+        return {
+            "item": dl["item"],
+            "swf_path": dl["swf_path"],
+            "from_cache": bool(dl["from_cache"]),
+            "source": dl["source"],
+            "source_url": dl["url"],
+            "inspect": info,
+        }
+
+    def api_community_swf_delete_cache(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        item_id = str(payload.get("id", "") or "").strip()
+        res = cswf.delete_community_swf_cache(item_id, self.engine.data_root)
+        self.log(f"[玩家自制SWF] 已清理本地缓存：{res.get('filename')}")
+        return {
+            **res,
+            "catalog": cswf.load_community_catalog(self.engine.data_root, refresh_remote=False),
+        }
+
     def dispatch(self, method: str, payload: Dict[str, Any]) -> Any:
         fn = getattr(self, f"api_{method}", None)
         if fn is None or not callable(fn):
@@ -1961,6 +2317,7 @@ def start_local_server(
                 "/static/vendor/spine-webgl-4.0.js",
                 "/static/sumo_studio.js",
                 "/static/littlehero_studio.js",
+                "/static/swf_studio.js",
             ):
                 static_map = {
                     "/favicon.ico": ("icon.ico", "image/x-icon"),
@@ -1976,6 +2333,10 @@ def start_local_server(
                     ),
                     "/static/littlehero_studio.js": (
                         "littlehero_studio.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/swf_studio.js": (
+                        "swf_studio.js",
                         "application/javascript; charset=utf-8",
                     ),
                 }
@@ -1994,6 +2355,66 @@ def start_local_server(
                     self.end_headers()
                     self.wfile.write(data)
                     return
+
+            if path.startswith("/api/swf/bundle_atlas/"):
+                bn = os.path.basename(unquote(path[len("/api/swf/bundle_atlas/") :]).strip("/"))
+                fp = os.path.join(swfc.swf_custom_dir(ctrl.engine.data_root), bn)
+                if not bn or not os.path.isfile(fp):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                try:
+                    png_bytes, scale = anim_p.render_bundle_atlas_png_bytes(fp, max_dim=2048)
+                except Exception as e:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(str(e).encode("utf-8"))
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_bytes)))
+                self.send_header("X-Atlas-Scale", f"{scale:.6f}")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(png_bytes)
+                return
+
+            if path.startswith("/api/swf/head/"):
+                hn = os.path.basename(unquote(path[len("/api/swf/head/") :]).strip("/"))
+                fp = os.path.join(swfc.swf_custom_dir(ctrl.engine.data_root), hn)
+                if not hn or not os.path.isfile(fp):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                with open(fp, "rb") as f:
+                    data = f.read()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            if path.startswith("/api/community_swf/preview/"):
+                sid = os.path.basename(unquote(path[len("/api/community_swf/preview/") :]).strip("/"))
+                hit = cswf.get_community_preview_bytes(sid, ctrl.engine.data_root)
+                if not hit:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                img_b, mime = hit
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(img_b)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(img_b)
+                return
 
             if path.startswith("/api/lh/spine_tex/"):
                 rest = unquote(path[len("/api/lh/spine_tex/") :]).strip("/")
@@ -2543,7 +2964,14 @@ def start_local_server(
                 self._send_json(HTTPStatus.OK, {"ok": True, "result": res})
             except KeyError as e:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(e)})
-            except (se.SkinEngineError, me.ModesEngineError, ss.SumoStudioError, lhs.LittleHeroStudioError) as e:
+            except (
+                se.SkinEngineError,
+                me.ModesEngineError,
+                ss.SumoStudioError,
+                lhs.LittleHeroStudioError,
+                swfc.SwfCompilerError,
+                cswf.CommunitySwfError,
+            ) as e:
                 ctrl.log(f"[错误] {e}")
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": str(e)})
             except Exception as e:
