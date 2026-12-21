@@ -217,7 +217,7 @@ html, body {
 .catalog-toolbar {
   display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px;
 }
-.filter-tabs { display: flex; gap: 6px; }
+.filter-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 .tab-chip {
   padding: 6px 11px; border-radius: 8px; font-size: 12px;
   border: 1px solid var(--border); background: var(--bg);
@@ -669,7 +669,7 @@ html, body {
         <div class="card">
           <div class="card-title">
             <span>自由换肤</span>
-            <span class="tag tag-teal">支持原皮 / 皮肤 / 特殊形态自由互换</span>
+            <span class="tag tag-teal">支持原皮 / 皮肤 / 特殊建模自由互换</span>
           </div>
           <p class="card-desc">直接读取并修改本地 YooAsset 缓存，首次修改自动备份官方原包，随时可逐字节还原。</p>
 
@@ -730,13 +730,20 @@ html, body {
             <span style="font-size:12px;color:var(--text-sec)" id="catalog-count-tip">直接解析自本地 monsters.bytes，周更自动同步</span>
           </div>
           <div class="catalog-toolbar">
-            <input class="input" id="in-search" style="max-width:320px" placeholder="搜索精灵中文名或序号（如 圣光灵神 / 5357）" oninput="debouncedSearch()" />
+            <input class="input" id="in-search" style="max-width:340px" placeholder="搜索中文名、序号或备注（如 5357 / 雷伊 / 奥菲 / 废案）" oninput="debouncedSearch()" />
             <div class="filter-tabs" id="filter-tabs">
               <button class="tab-chip active" data-filter="all">全部</button>
-              <button class="tab-chip" data-filter="cached">仅已缓存模型</button>
-              <button class="tab-chip" data-filter="special">🌟 特殊/隐藏模型</button>
+              <button class="tab-chip" data-filter="cached">已缓存</button>
+              <button class="tab-chip" data-filter="uncached">未缓存</button>
+              <button class="tab-chip" data-filter="special">🌟 特殊/隐藏</button>
+              <button class="tab-chip" data-filter="spine">✨ Spine演出</button>
               <button class="tab-chip" data-filter="skin">精灵皮肤</button>
-              <button class="tab-chip" data-filter="transform">含变形形态</button>
+              <button class="tab-chip" data-filter="transform">含变形</button>
+              <button class="tab-chip" data-filter="boss">活动/BOSS</button>
+              <button class="tab-chip" data-filter="real_id">复用原模型</button>
+              <button class="tab-chip" data-filter="ui_flypet">UI飞宠</button>
+              <button class="tab-chip" data-filter="config_only">仅配置</button>
+              <button class="tab-chip" data-filter="noanim">无演出空壳</button>
             </div>
             <button class="tab-chip" id="btn-catalog-order" onclick="toggleCatalogOrder()" title="切换精灵序号排列顺序">⬇ 倒序</button>
           </div>
@@ -747,6 +754,10 @@ html, body {
             <button class="tab-chip" data-subfilter="duel">绝版对决·神裁 (<span id="cnt-sp-duel">0</span>)</button>
             <button class="tab-chip" data-subfilter="shadow">分身·幻影 (<span id="cnt-sp-shadow">0</span>)</button>
             <button class="tab-chip" data-subfilter="noanim">🚫 无演出空壳 (<span id="cnt-sp-noanim">0</span>)</button>
+          </div>
+          <div id="special-uncached-banner" style="display:none;margin:-4px 0 12px;padding:10px 14px;border-radius:10px;background:var(--teal-soft);border:1px solid rgba(20,184,166,0.35);justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <span id="special-uncached-text" style="font-size:12.5px;color:var(--text-primary)"></span>
+            <button class="btn btn-sm btn-teal" id="btn-pull-all-special" onclick="pullAllUncachedSpecial()">📥 一键全部拉取（仅模型，不含空壳）</button>
           </div>
           <div class="catalog-grid" id="catalog-grid"></div>
           <div class="row" style="margin-top:14px;justify-content:center">
@@ -1951,7 +1962,7 @@ html, body {
           <div class="notice-banner-box" style="max-height:220px">
             <img src="/static/notice_banner.jpg" alt="SeerSkin Studio 公告配图" />
             <div class="notice-banner-overlay">
-              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.4.5</div>
+              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.4.6</div>
               <div style="font-size:20px;font-weight:800;color:#fff;margin-bottom:6px">公告与联合制作说明</div>
               <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">联合制作：<b style="color:#fde68a">Minakami佑栖</b> × <b style="color:#c4b5fd">哈基米（Gemini）</b></div>
               <div>
@@ -2008,7 +2019,7 @@ html, body {
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.4.5</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.4.6</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -2018,7 +2029,7 @@ html, body {
     </div>
     <div class="notice-body">
       <ul class="notice-list">
-        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.4.5 新增</b>🌟 <b>特殊/隐藏模型专属图鉴</b>（自动反查中文名 + 实机第 0 帧真身缩略图渲染，一眼区分 <code>#5357</code> 废案雷伊与 <code>#15357</code>）及 <code>15xxx</code> 活动号 <code>RealId</code> 实调冲突警示，自动识别无演出空壳模型单独归类，图鉴支持正序/倒序切换（默认倒序）；补全 `#15823` 奥菲利娅、`#13311` 圣光灵神SP 等 32 只独立活动/剧情模型，共享贴图包的 4 只特殊模型也能正常出缩略图，并区分「仅配置无模型资源」与「UI 飞宠资源」条目！</li>
+        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.4.6 新增</b>全分类图鉴筛选（12 大分类：全部 / 已缓存 / 未缓存 / 🌟 特殊/隐藏 / Spine演出 / 精灵皮肤 / 含变形 / 活动/BOSS / 复用原模型 / UI飞宠 / 仅配置 / 无演出空壳，零遗漏覆盖全部精灵）、<b>25 条特殊建模备注与关键词搜索</b>（支持搜雷伊/奥菲/查尔顿/混元/黑猫惊魂等直达对应建模）、特殊建模一键批量拉取、以及自制皮肤二次替换继承修复；延续 <b>🌟 特殊/隐藏模型专属图鉴</b>（实机第 0 帧真身缩略图 + <code>15xxx</code> 实调冲突警示）与默认倒序展示！</li>
         <li><b>全玩法覆盖</b>：现已全面支持<b>精灵换肤与自制工坊（含次世代 SkillTimeline Spine 4.0 预览/拆件与 1080p 技能演出视频替换）</b>、<b>🍡 苏摩大作战总骨架 68 只全员自定义贴图与按部位拆件工坊（含全部 12 只新苏摩与多页贴图）</b>、<b>老版独立团子动态 Spine / 大作战立绘换肤</b>，以及<b>🃏 群星牌 3D 棋盘 / 24 位小小精灵 / 410 张卡面与异画 / 55 位赛尔换肤</b>！</li>
         <li><b>彩蛋皮肤合集</b>：「🎨 自制皮肤工坊 → ✨ 作者自制」内置 3 款自制奶龙联动皮肤（东辉 / 盖亚 / 嬴政），欢迎先试看动画再一键体验！</li>
         <li><b>使用提醒</b>：写入皮肤前请先关闭赛尔号客户端，替换完成后重启游戏生效；若游戏周更重置清单，可在「📦 已生效 &amp; 方案」一键重施。</li>
@@ -2044,6 +2055,7 @@ let CATALOG_ORDER = localStorage.getItem("catalog_order") || "desc";
 let CATALOG_OFFSET = 0;
 let CATALOG_TOTAL = 0;
 let CATALOG_ITEMS = [];
+let SPECIAL_UNCACHED_PIDS = [];
 let NAME_MAP = {};
 let TRANSFORM_MAP = {};
 let LOG_SEQ = 0;
@@ -2146,6 +2158,8 @@ document.querySelectorAll("#filter-tabs .tab-chip").forEach(btn => {
     document.querySelectorAll("#filter-tabs .tab-chip").forEach(b => b.classList.toggle("active", b === btn));
     const subBar = document.getElementById("special-subfilter-bar");
     if (subBar) subBar.style.display = CATALOG_FILTER === "special" ? "flex" : "none";
+    const spBanner = document.getElementById("special-uncached-banner");
+    if (spBanner && CATALOG_FILTER !== "special") spBanner.style.display = "none";
     searchCatalog(true);
   });
 });
@@ -2423,6 +2437,19 @@ async function searchCatalog(reset = true) {
       setTxt("cnt-sp-shadow", sc.shadow);
       setTxt("cnt-sp-noanim", sc.noanim);
     }
+    const su = res.special_uncached || {};
+    SPECIAL_UNCACHED_PIDS = su.pids || [];
+    const spBanner = document.getElementById("special-uncached-banner");
+    const spText = document.getElementById("special-uncached-text");
+    if (spBanner && spText) {
+      if (CATALOG_FILTER === "special" && SPECIAL_UNCACHED_PIDS.length > 0) {
+        const mb = ((su.bytes || 0) / 1048576).toFixed(1);
+        spText.textContent = `检测到 ${SPECIAL_UNCACHED_PIDS.length} 只包含完整演出的特殊建模尚未缓存（约 ${mb} MB），拉取后即可展示全部真身图并点 🎬 试看！`;
+        spBanner.style.display = "flex";
+      } else {
+        spBanner.style.display = "none";
+      }
+    }
     (res.items || []).forEach(x => {
       NAME_MAP[x.id] = x.name;
       if (x.transform) TRANSFORM_MAP[x.id] = x.transform;
@@ -2454,7 +2481,9 @@ function renderCatalog() {
       }
       let statusHtml = "";
       if (p.is_config_only) {
-        statusHtml = `<span class="tag tag-warn" title="monsters.bytes 仅存名称配置，官方资源清单中无任何模型/头像资源，不是未下载，也不是空壳包">无模型资源</span>`;
+        statusHtml = p.has_head
+          ? `<span class="tag tag-warn" title="monsters.bytes 仅存名称配置，DefaultPackage 仅含头像无战斗模型（不是未下载，也不是空壳包）">仅配置·含头像</span>`
+          : `<span class="tag tag-warn" title="monsters.bytes 仅存名称配置，官方资源清单中无任何模型/头像资源，不是未下载，也不是空壳包">仅配置</span>`;
       } else if (p.is_ui_flypet && !p.has_model) {
         statusHtml = `<span class="tag tag-teal" title="官方该序号归属 UI 飞宠资源（DefaultPackage 的 flypet/flyPetAni），不是 PetAnimPackage 精灵战斗模型">UI飞宠</span>`;
       } else if (p.is_empty_shell) {
@@ -2489,6 +2518,9 @@ function renderCatalog() {
       } else if (p.model_kind === "uncached" && !p.is_config_only && !p.is_ui_flypet) {
         actBtn = `<button class="btn btn-sm btn-teal" style="justify-content:center;padding:5px 0" title="从官服 CDN 拉取缓存" onclick="cacheOnePet('${esc(p.id)}')">📥</button>`;
       }
+      const noteHtml = p.special_note
+        ? `<div style="font-size:11px;color:var(--teal);line-height:1.35;margin-top:3px" title="${esc(p.special_note)}">💡 ${esc(p.special_note)}</div>`
+        : "";
       return `
       <div class="pet-card">
         <div class="pet-card-top">
@@ -2500,6 +2532,7 @@ function renderCatalog() {
               ${statusHtml}
               ${kindHtml}
             </div>
+            ${noteHtml}
           </div>
         </div>
         <div class="pet-card-acts" style="grid-template-columns:1fr 1fr ${actBtn ? "36px" : ""}">
@@ -2547,6 +2580,25 @@ async function cacheOnePet(pid) {
   const inp = document.getElementById("in-cache-pids");
   if (inp) inp.value = pid;
   await cachePetsManual();
+}
+
+async function pullAllUncachedSpecial() {
+  if (!SPECIAL_UNCACHED_PIDS.length) return toast("所有有演出的特殊建模均已缓存");
+  const btn = document.getElementById("btn-pull-all-special");
+  if (btn) btn.disabled = true;
+  try {
+    toast(`正在从官服批量拉取 ${SPECIAL_UNCACHED_PIDS.length} 只特殊建模，请稍候...`);
+    const res = await api("cache_pets", { pids: SPECIAL_UNCACHED_PIDS, include_head: false });
+    const r = res.result || {};
+    renderState(res.state);
+    await searchCatalog(true);
+    toast(`拉取完成：新下载 ${(r.downloaded || []).length} 包，已存在 ${(r.skipped || []).length} 包`);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+    pollLogs();
+  }
 }
 
 async function shutdownServer() {

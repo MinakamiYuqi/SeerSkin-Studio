@@ -154,7 +154,7 @@ class StudioController:
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.4.5",
+            "version": "1.4.6",
             "browser_mode": bool(self.browser_mode),
             "game_root": self.game_root,
             "game_root_valid": valid,
@@ -188,7 +188,7 @@ class StudioController:
                 "special_counts": {"all": 0, "5000": 0, "10000": 0, "duel": 0, "shadow": 0, "noanim": 0},
             }
         q = str(payload.get("query", "")).strip().lower()
-        filt = str(payload.get("filter", "all")).strip()  # all | cached | special | skin | transform
+        filt = str(payload.get("filter", "all")).strip()  # all | cached | uncached | special | spine | skin | transform | boss | real_id | ui_flypet | config_only | noanim
         subfilter = str(payload.get("subfilter", "all")).strip()  # all | 5000 | 10000 | duel | shadow | noanim
         order = str(payload.get("order", "desc")).strip()
         limit = min(max(int(payload.get("limit", 80) or 80), 10), 300)
@@ -219,6 +219,16 @@ class StudioController:
         for it in items:
             if filt == "cached" and not (it["has_model"] or it.get("model_kind") == "skilltimeline"):
                 continue
+            elif filt == "uncached":
+                if (
+                    it["has_model"]
+                    or it.get("model_kind") in ("skilltimeline", "real_id")
+                    or it.get("is_empty_shell")
+                    or it.get("is_config_only")
+                    or it.get("is_ui_flypet")
+                    or (int(it.get("real_id") or 0) > 0 and not it.get("is_special_model"))
+                ):
+                    continue
             elif filt == "special":
                 if not it.get("is_special_model"):
                     continue
@@ -234,18 +244,43 @@ class StudioController:
                     elif subfilter in ("10000", "duel", "shadow"):
                         if it.get("special_group") != subfilter:
                             continue
+            elif filt == "spine" and it.get("model_kind") != "skilltimeline":
+                continue
             elif filt == "skin" and it.get("kind_tag") != "skin":
                 continue
-            elif filt == "transform" and not it["transform"]:
+            elif filt == "transform" and not (it.get("transform") or it.get("base_form_id")):
+                continue
+            elif filt == "boss" and it.get("kind_tag") != "boss":
+                continue
+            elif filt == "real_id" and not (
+                it.get("model_kind") == "real_id"
+                or (int(it.get("real_id") or 0) > 0 and not it.get("has_model") and not it.get("is_special_model"))
+            ):
+                continue
+            elif filt == "ui_flypet" and not it.get("is_ui_flypet"):
+                continue
+            elif filt == "config_only" and not it.get("is_config_only"):
+                continue
+            elif filt == "noanim" and not it.get("is_empty_shell"):
                 continue
             if q:
                 rid_s = str(it.get("real_id") or "")
-                if q not in it["id"] and q not in it["name"].lower() and q != rid_s:
+                note_low = str(it.get("special_note") or "").lower()
+                if q not in it["id"] and q not in it["name"].lower() and q != rid_s and q not in note_low:
                     continue
             out.append(it)
         if order != "asc":
             out.reverse()
-        return {"total": len(out), "items": out[offset : offset + limit], "special_counts": special_counts}
+        try:
+            sp_uncached = self.engine.inspect_special_anim_cache_summary(self.game_root)
+        except Exception:
+            sp_uncached = {"total": 0, "cached": 0, "count": 0, "pids": [], "bytes": 0}
+        return {
+            "total": len(out),
+            "items": out[offset : offset + limit],
+            "special_counts": special_counts,
+            "special_uncached": sp_uncached,
+        }
 
     def api_set_theme(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         theme = "light" if payload.get("theme") == "light" else "dark"
@@ -944,8 +979,17 @@ class StudioController:
         reloaded_extra = 0
         errors: List[str] = []
 
-        # 1) Reload active pet swaps (inactive only, or all if force)
-        pids_to_reload = inactive_pets if only_inactive else list(pet_live.keys())
+        # 1) Reload active pet swaps (inactive only, or all if force); prioritize builtin/recolor before normal swap
+        records = self.engine.load_active_swaps()
+        def _reload_prio(pid_s: str) -> int:
+            recs = [r for r in records if str(r.get("target_pid")) == pid_s]
+            if any((r.get("extra") or {}).get("builtin_skin_id") or r.get("kind") in ("builtin_skin", "recolor", "custom_head") for r in recs):
+                return 0
+            if any(r.get("kind") == "special_call" for r in recs):
+                return 1
+            return 2
+
+        pids_to_reload = sorted(inactive_pets if only_inactive else list(pet_live.keys()), key=_reload_prio)
         for pid in pids_to_reload:
             try:
                 self.engine.reload_active_pet(self.game_root, pid, log=self.log)

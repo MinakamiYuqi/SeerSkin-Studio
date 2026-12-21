@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.util.LruCache
 import com.minakami.seerskin.storage.StorageBridge
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +19,10 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
 
 /**
@@ -48,6 +53,37 @@ class AndroidSkinEngine(
         private const val SHARE_SKILLTIMELINE_VIDEO_FMT = "defaultpackage_share_assets_skilltimeline_videos_%s.bundle"
         private const val CONFIG_MONSTERS_PATH = "assets/game/configs/bytes/monsters.bytes"
         private const val CONFIG_POLY_PATH = "assets/game/configs/bytes/pet_skin_poly.bytes"
+        const val EMPTY_SHELL_MAX_BYTES = 16384L
+
+        val SPECIAL_MODEL_NOTES: Map<String, String> = mapOf(
+            "2900500" to "疑似混元天尊废案（未实装变形皮肤建模）",
+            "15823" to "疑似奥菲利娅剧情立绘（独立活动包）",
+            "5357" to "旧圣雷（圣霆雷伊 / 雷伊废案）",
+            "5525" to "疑似卡修斯废案",
+            "5528" to "疑似布莱克废案",
+            "15003" to "疑似机械塔克林剧情废案（独立旧建模）",
+            "9999" to "初代经典雷伊 / 2009 原版纪念建模",
+            "13311" to "圣光灵神 SP（特殊形态）",
+            "5818" to "绝版剧情对决建模（怒雷神裁·雷伊）",
+            "5819" to "绝版剧情对决建模（灭战神决·盖亚）",
+            "5826" to "绝版剧情建模（至高真神）",
+            "5830" to "绝版剧情对决建模（宿命的对决·雷伊）",
+            "5831" to "绝版剧情对决建模（宿命的对决·盖亚）",
+            "15767" to "官服号段错位旧包（实为 #1400573 黑猫惊魂·佩特菲德皮肤动画，非帕斯裟帝）",
+            "15794" to "官服号段错位旧包（仅129帧待机展示建模；真正卡布达巨人在 #5794 / #11400768）",
+            "15795" to "官服号段错位旧包（实为 #1400390 墨影星魂皮肤动画，非神裁·雷伊）",
+            "15796" to "官服号段错位旧包（早年测试皮肤建模，非神决·盖亚）",
+            "15818" to "官服号段错位旧包（实为 #1400612 布蕾里克皮肤动画；真正怒雷神裁·雷伊在 #5818）",
+            "15819" to "官服号段错位旧包（早年测试皮肤建模；真正灭战神决·盖亚在 #5819）",
+            "15820" to "官服号段错位旧包（带专属技能序列的红袍BOSS建模，非星光·纳多雷）",
+            "15821" to "官服号段错位旧包（同批81帧蓝底座建模，疑似王之查尔顿，非巡航赛尔）",
+            "15822" to "81帧蓝底座迷你建模（超算鲁比克同批活动底座）",
+            "15824" to "81帧蓝底座迷你建模（对神兵器肯扎特同批活动底座）",
+            "15825" to "81帧蓝底座迷你建模（镇魂约凡撒同批活动底座；原版剧情建模在 #5825）",
+            "15827" to "81帧蓝底座迷你建模（命运玛酷索同批活动底座）",
+        )
+
+        fun shouldUseCleanBackupForSwapSource(existingKind: String?): Boolean = existingKind == "swap"
 
         fun statusKey(targetPid: String, isVideo: Boolean): String =
             if (isVideo) "$targetPid::video" else targetPid
@@ -62,7 +98,292 @@ class AndroidSkinEngine(
             }
             return out
         }
+
+        /**
+         * Build full v1.2.1 catalog items matching PC v1.4.5 rules 1:1 (reverse naming,
+         * empty-shell detection, UI flypet/config-only classification, real_id conflict, avatar rules).
+         */
+        fun buildCatalogItems(
+            monsters: Map<Int, ConfigTables.MonsterEntry>,
+            petManifest: YooManifest.ParsedManifest,
+            cachedPetHashes: Set<String>,
+            headManifest: YooManifest.ParsedManifest? = null,
+            cachedHeadHashes: Set<String> = emptySet(),
+        ): List<PetCatalogItem> {
+            val transformParent = HashMap<Int, ConfigTables.MonsterEntry>()
+            for (ent in monsters.values) {
+                if (ent.transform > 0) {
+                    transformParent[ent.transform] = ent
+                }
+            }
+
+            val petIdsInAnim = HashSet<Int>()
+            for ((apath, _) in petManifest.assets) {
+                val low = apath.lowercase()
+                if (low.startsWith("assets/pets/") && low.endsWith(".prefab")) {
+                    val stem = low.removePrefix("assets/pets/").removeSuffix(".prefab")
+                    val pidInt = stem.toIntOrNull()
+                    if (pidInt != null) petIdsInAnim.add(pidInt)
+                }
+            }
+
+            val cachedPpetsIds = HashSet<String>()
+            val cachedSpineIds = HashSet<String>()
+            for (b in petManifest.bundles) {
+                if (b.fhash !in cachedPetHashes) continue
+                if (b.name.startsWith("ppets_")) {
+                    cachedPpetsIds.add(b.name.removePrefix("ppets_"))
+                } else if (b.name.startsWith(SKILLTIMELINE_SPINE_PREFIX)) {
+                    cachedSpineIds.add(b.name.removePrefix(SKILLTIMELINE_SPINE_PREFIX))
+                }
+            }
+
+            val headExistsCache = HashMap<Int, Boolean>()
+            fun hasCachedHead(targetPid: Int): Boolean {
+                if (targetPid <= 0 || headManifest == null) return false
+                headExistsCache[targetPid]?.let { return it }
+                val hh = headManifest.findAsset(HEAD_ASSET_FMT.format(targetPid.toString()))
+                val ok = hh != null && hh.second.fhash in cachedHeadHashes
+                headExistsCache[targetPid] = ok
+                return ok
+            }
+
+            val allIds = (monsters.keys + petIdsInAnim).toSortedSet()
+            val items = ArrayList<PetCatalogItem>(allIds.size)
+
+            for (pid in allIds) {
+                val pidS = pid.toString()
+                val ent = monsters[pid]
+                val parentEnt = transformParent[pid] ?: when {
+                    pid in 290_000_000 until 300_000_000 -> monsters[pid - 290_000_000]
+                    else -> null
+                }
+
+                val displayName = when {
+                    ent != null -> ent.name
+                    parentEnt != null -> "${parentEnt.name}（变形后）"
+                    else -> {
+                        val basePlus = monsters[pid + 10000]
+                        val baseMinus = if (pid > 10000) monsters[pid - 10000] else null
+                        val baseAlt = when {
+                            pid in 11_400_000 until 11_500_000 -> monsters[pid - 10_000_000]
+                            pid in 1_900_000 until 2_000_000 -> monsters[pid - 500_000]
+                            pid in 2_900_000 until 3_000_000 -> monsters[pid - 1_500_000]?.takeIf { it.transform > 0 }
+                            pid in 190_000_000 until 200_000_000 -> monsters[pid - 190_000_000]
+                            pid in 14_000_000 until 15_000_000 -> monsters[pid / 10] ?: monsters[pid - 14_000_000]
+                            else -> null
+                        }
+                        when {
+                            basePlus != null -> basePlus.name
+                            baseMinus != null -> "${baseMinus.name}（特殊/SP）"
+                            baseAlt != null -> "${baseAlt.name}（特殊建模）"
+                            else -> "特殊模型 #$pidS"
+                        }
+                    }
+                }
+
+                val pHit = petManifest.findAsset(PET_PREFAB_FMT.format(pidS))
+                val hasModel = pHit != null && pHit.second.fhash in cachedPetHashes
+                val realId = ent?.realId ?: 0
+
+                val hasAnim = when {
+                    pHit != null -> pHit.second.fsize > EMPTY_SHELL_MAX_BYTES
+                    petManifest.bundleByName.containsKey("$SKILLTIMELINE_SPINE_PREFIX$pidS") -> true
+                    realId > 0 -> {
+                        val rHit = petManifest.findAsset(PET_PREFAB_FMT.format(realId.toString()))
+                        rHit != null && rHit.second.fsize > EMPTY_SHELL_MAX_BYTES
+                    }
+                    else -> false
+                }
+                val isEmptyShell = (pHit != null) && !hasAnim
+
+                val modelKind = when {
+                    hasModel -> "ppets"
+                    pidS in cachedSpineIds -> "skilltimeline"
+                    realId > 0 && realId.toString() in cachedPpetsIds -> "real_id"
+                    else -> "uncached"
+                }
+
+                val hasHead = hasCachedHead(pid)
+                val realIdName = if (realId > 0) (monsters[realId]?.name ?: "") else ""
+                val hasRealIdConflict = hasModel && realId > 0 && realId != pid
+
+                val isUiFlypet = headManifest != null && (
+                    headManifest.findAsset("assets/art/ui/assets/flypet/$pidS.png") != null ||
+                        headManifest.findAsset("assets/art/ui/assets/flypetani/$pidS/skeleton_data.asset") != null
+                    )
+
+                val isUnlistedAnim = (ent == null && parentEnt == null)
+                val isUniqueEventBoss = (pid in 10000 until 20000 && ent != null && pHit != null)
+                val isSpecialModel = (pid in 5001..6000) || isUnlistedAnim || isUniqueEventBoss
+
+                val hasTlBundle = listOf(
+                    SKILLTIMELINE_SPINE_PREFIX,
+                    SKILLTIMELINE_VIDEO_PREFIX,
+                    GAME_VIDEO_PREFIX,
+                ).any { pfx ->
+                    petManifest.bundleByName.containsKey("$pfx$pidS") ||
+                        petManifest.bundleByName.containsKey("$pfx$pidS.bundle")
+                }
+                val isConfigOnly = (ent != null) && !isSpecialModel && !isUiFlypet &&
+                    pHit == null && !hasTlBundle && realId == 0
+
+                val specialGroup = when {
+                    !isSpecialModel -> ""
+                    pid in 5001..6000 -> when {
+                        listOf("对决", "神裁", "神决", "至高真神").any { it in displayName } -> "duel"
+                        listOf("幻影", "分身", "真身", "暗黑", "倒影", "黑影", "之影").any { it in displayName } -> "shadow"
+                        else -> "5000"
+                    }
+                    else -> "10000"
+                }
+
+                val kindTag = when {
+                    pid in 1_400_000 until 1_500_000 && parentEnt == null -> "skin"
+                    parentEnt != null -> "transform"
+                    isSpecialModel -> "special"
+                    pid in 10000 until 20000 && ent != null -> "boss"
+                    else -> ""
+                }
+
+                val (avatarKind, avatarPid) = if (isSpecialModel) {
+                    when {
+                        hasAnim && hasModel -> "model_thumb" to pidS
+                        !hasAnim -> "no_anim" to ""
+                        else -> "uncached" to ""
+                    }
+                } else {
+                    when {
+                        hasHead -> "head" to pidS
+                        hasModel && hasAnim -> "model_thumb" to pidS
+                        realId > 0 && hasCachedHead(realId) -> "head_real" to realId.toString()
+                        parentEnt != null && hasCachedHead(parentEnt.petId) -> "head_real" to parentEnt.petId.toString()
+                        else -> "none" to ""
+                    }
+                }
+
+                items.add(
+                    PetCatalogItem(
+                        id = pidS,
+                        name = displayName,
+                        transform = ent?.transform ?: 0,
+                        isSkinRange = (kindTag == "skin"),
+                        cached = hasModel || modelKind == "skilltimeline",
+                        modelKind = modelKind,
+                        realId = realId,
+                        realIdName = realIdName,
+                        baseFormId = parentEnt?.petId?.toString() ?: "",
+                        hasHead = hasHead,
+                        hasAnim = hasAnim,
+                        isEmptyShell = isEmptyShell,
+                        isSpecialModel = isSpecialModel,
+                        specialGroup = specialGroup,
+                        kindTag = kindTag,
+                        hasRealIdConflict = hasRealIdConflict,
+                        isConfigOnly = isConfigOnly,
+                        isUiFlypet = isUiFlypet,
+                        avatarKind = avatarKind,
+                        avatarPid = avatarPid,
+                        specialNote = SPECIAL_MODEL_NOTES[pidS].orEmpty(),
+                    )
+                )
+            }
+
+            items.sortBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
+            return items
+        }
+
+        fun filterAndSortCatalog(
+            items: List<PetCatalogItem>,
+            query: String,
+            filterMode: String,
+            specialSubFilter: String = "all",
+            descOrder: Boolean = true,
+        ): Pair<List<PetCatalogItem>, SpecialCounts> {
+            var spAll = 0
+            var sp5000 = 0
+            var sp10000 = 0
+            var spDuel = 0
+            var spShadow = 0
+            var spNoAnim = 0
+            for (it in items) {
+                if (!it.isSpecialModel) continue
+                if (!it.hasAnim) {
+                    spNoAnim++
+                    continue
+                }
+                spAll++
+                val pidI = it.id.toIntOrNull() ?: 0
+                if (pidI in 5001..6000) sp5000++
+                when (it.specialGroup) {
+                    "10000" -> sp10000++
+                    "duel" -> spDuel++
+                    "shadow" -> spShadow++
+                }
+            }
+            val counts = SpecialCounts(spAll, sp5000, sp10000, spDuel, spShadow, spNoAnim)
+
+            val q = query.trim().lowercase()
+            val out = ArrayList<PetCatalogItem>()
+            for (it in items) {
+                val matchFilter = when (filterMode) {
+                    "cached" -> it.cached
+                    "uncached" -> !it.cached && it.modelKind != "real_id" &&
+                        !it.isEmptyShell && !it.isConfigOnly && !it.isUiFlypet &&
+                        !(it.realId > 0 && !it.isSpecialModel)
+                    "spine" -> it.modelKind == "skilltimeline"
+                    "skin" -> it.kindTag == "skin"
+                    "transform" -> it.transform > 0 || it.baseFormId.isNotEmpty()
+                    "boss" -> it.kindTag == "boss"
+                    "real_id" -> it.modelKind == "real_id" ||
+                        (it.realId > 0 && !it.cached && !it.isSpecialModel)
+                    "ui_flypet" -> it.isUiFlypet
+                    "config_only" -> it.isConfigOnly
+                    "noanim" -> it.isEmptyShell
+                    "special" -> {
+                        if (!it.isSpecialModel) {
+                            false
+                        } else if (specialSubFilter == "noanim") {
+                            !it.hasAnim
+                        } else if (!it.hasAnim) {
+                            false
+                        } else {
+                            when (specialSubFilter) {
+                                "5000" -> (it.id.toIntOrNull() ?: 0) in 5001..6000
+                                "10000", "duel", "shadow" -> it.specialGroup == specialSubFilter
+                                else -> true
+                            }
+                        }
+                    }
+                    else -> true
+                }
+                if (!matchFilter) continue
+                if (q.isNotEmpty()) {
+                    val ridStr = if (it.realId > 0) it.realId.toString() else ""
+                    if (
+                        q !in it.id &&
+                        q !in it.name.lowercase() &&
+                        q != ridStr &&
+                        q !in it.specialNote.lowercase()
+                    ) {
+                        continue
+                    }
+                }
+                out.add(it)
+            }
+            if (descOrder) out.reverse()
+            return out to counts
+        }
     }
+
+    data class SpecialCounts(
+        val all: Int = 0,
+        val range5000: Int = 0,
+        val range10000: Int = 0,
+        val duel: Int = 0,
+        val shadow: Int = 0,
+        val noanim: Int = 0,
+    )
 
     data class PetCatalogItem(
         val id: String,
@@ -72,6 +393,20 @@ class AndroidSkinEngine(
         val cached: Boolean,
         val modelKind: String = if (cached) "ppets" else "uncached", // ppets | skilltimeline | real_id | uncached
         val realId: Int = 0,
+        val realIdName: String = "",
+        val baseFormId: String = "",
+        val hasHead: Boolean = false,
+        val hasAnim: Boolean = true,
+        val isEmptyShell: Boolean = false,
+        val isSpecialModel: Boolean = false,
+        val specialGroup: String = "",
+        val kindTag: String = "",
+        val hasRealIdConflict: Boolean = false,
+        val isConfigOnly: Boolean = false,
+        val isUiFlypet: Boolean = false,
+        val avatarKind: String = "none",
+        val avatarPid: String = "",
+        val specialNote: String = "",
     )
 
     data class PetVideoItem(
@@ -90,6 +425,25 @@ class AndroidSkinEngine(
         val durationSec: Double,
         val sizeBytes: Long,
         val reencoded: Boolean = false,
+    )
+
+    data class PetVideoPreviewInfo(
+        val pid: String,
+        val kind: String, // skilltimeline | game_video
+        val cached: Boolean,
+        val sizeBytes: Long,
+        val mp4File: File? = null,
+        val width: Int = 0,
+        val height: Int = 0,
+        val durationSec: Double = 0.0,
+        val speed: Double = 1.0,
+    )
+
+    data class SpecialCacheSummary(
+        val totalAnimCount: Int,
+        val cachedCount: Int,
+        val uncachedPids: List<String>,
+        val uncachedBytes: Long,
     )
 
     data class BuiltinSkinItem(
@@ -132,9 +486,12 @@ class AndroidSkinEngine(
     private val lock = Any()
 
     private var cachedCatalog: List<PetCatalogItem> = emptyList()
+    private var cachedCatalogById: Map<String, PetCatalogItem> = emptyMap()
     private var cachedNameMap: Map<String, String> = emptyMap()
     private var cachedRealIdMap: Map<String, Int> = emptyMap()
     private val videoMetaCache = HashMap<String, SkillTimelinePatcher.VideoClipMeta>()
+    private val thumbRenderSemaphore = Semaphore(1)
+    private val avatarMemCache = LruCache<String, Bitmap>(64)
 
     private fun nowStr(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())
@@ -423,14 +780,40 @@ class AndroidSkinEngine(
         )
     }
 
+    private fun listApkYooBundleHashes(pkg: String): Set<String> {
+        val apkPath = findGameApkPath() ?: return emptySet()
+        val prefix = "assets/yoo/$pkg/"
+        val set = HashSet<String>()
+        try {
+            ZipFile(apkPath).use { zf ->
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    val nm = entries.nextElement().name
+                    if (nm.startsWith(prefix)) {
+                        val h = nm.removePrefix(prefix).removeSuffix(".bundle")
+                        if (h.isNotEmpty() && '/' !in h) set.add(h)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return set
+    }
+
     // ------------------------------------------------------------------
-    // 1. Live Local Catalog & Head Extraction
+    // 1. Live Local Catalog & Head / Frame-0 Thumbnail Extraction
     // ------------------------------------------------------------------
     fun loadCatalog(forceRefresh: Boolean = false, log: (String) -> Unit = {}): List<PetCatalogItem> {
         if (!forceRefresh && cachedCatalog.isNotEmpty()) return cachedCatalog
 
         val petLm = loadManifest(PET_PKG)
-        val cachedHashes = bridge.listCachedBundleHashes(PET_PKG)
+        val cachedPetHashes = bridge.listCachedBundleHashes(PET_PKG) + listApkYooBundleHashes(PET_PKG)
+        val headLm = try { loadManifest(HEAD_PKG) } catch (_: Throwable) { null }
+        val cachedHeadHashes = if (headLm != null) {
+            bridge.listCachedBundleHashes(HEAD_PKG) + listApkYooBundleHashes(HEAD_PKG)
+        } else {
+            emptySet()
+        }
         val cfgLm = loadManifest(CONFIG_PKG)
 
         val monHit = cfgLm.parsed.findAsset("assets/game/configs/bytes/monsters.bytes")
@@ -438,89 +821,39 @@ class AndroidSkinEngine(
                 ?.let { it.first to cfgLm.parsed.bundles[it.second] }
             ?: throw IllegalStateException("未在 ConfigPackage 清单中找到 monsters.bytes")
 
-        val cfgBytes = bridge.readBytes(remoteBundleDataPath(CONFIG_PKG, monHit.second.fhash))
+        val cfgBytes = readBundleBytesOrApk(CONFIG_PKG, monHit.second.fhash)
+            ?: bridge.readBytes(remoteBundleDataPath(CONFIG_PKG, monHit.second.fhash))
         val cfgBundle = UnityFsBundle.unpack(cfgBytes)
         val cfgSf = UnityFsBundle.parseSerializedFile(cfgBundle.mainSerializedNode().data)
         val (_, monRaw) = UnityFsBundle.findTextAsset(cfgSf, "monsters")
             ?: throw IllegalStateException("ConfigPackage 中未找到 monsters TextAsset")
         val monsters = ConfigTables.parseMonstersTextAssetRaw(monRaw)
 
-        // Build maps of petId -> cached boolean (ppets + SkillTimeline Spine 4.0)
-        val cachedPpetsPids = HashSet<String>()
-        for ((apath, bid) in petLm.parsed.assets) {
-            val b = petLm.parsed.bundles[bid]
-            if (b.fhash in cachedHashes && apath.lowercase().startsWith("assets/pets/")) {
-                val pid = apath.substringAfterLast('/').substringBefore('.')
-                cachedPpetsPids.add(pid)
-            }
-        }
-        val spinePids = HashSet<String>()
-        val cachedSpinePids = HashSet<String>()
-        for (b in petLm.parsed.bundles) {
-            if (!b.name.startsWith(SKILLTIMELINE_SPINE_PREFIX)) continue
-            val pid = b.name.removePrefix(SKILLTIMELINE_SPINE_PREFIX)
-            if (pid.isNotEmpty() && pid.all { it.isDigit() } && (pid.toIntOrNull() ?: 0) > 0) {
-                spinePids.add(pid)
-                if (b.fhash in cachedHashes) cachedSpinePids.add(pid)
-            }
+        val items = buildCatalogItems(
+            monsters = monsters,
+            petManifest = petLm.parsed,
+            cachedPetHashes = cachedPetHashes,
+            headManifest = headLm?.parsed,
+            cachedHeadHashes = cachedHeadHashes,
+        )
+
+        val names = HashMap<String, String>(items.size)
+        val realIds = HashMap<String, Int>(items.size)
+        val byId = HashMap<String, PetCatalogItem>(items.size)
+        for (it in items) {
+            names[it.id] = it.name
+            byId[it.id] = it
+            if (it.realId > 0) realIds[it.id] = it.realId
         }
 
-        val items = ArrayList<PetCatalogItem>(monsters.size)
-        val names = HashMap<String, String>(monsters.size)
-        val realIds = HashMap<String, Int>(monsters.size)
-        for (m in monsters.values) {
-            val pidStr = m.petId.toString()
-            names[pidStr] = m.name
-            if (m.realId > 0) realIds[pidStr] = m.realId
-            if (m.transform > 0) {
-                val tfStr = m.transform.toString()
-                if (tfStr !in names) names[tfStr] = "${m.name}（变形后）"
-            }
-            val modelKind = when {
-                pidStr in cachedPpetsPids -> "ppets"
-                pidStr in cachedSpinePids -> "skilltimeline"
-                m.realId > 0 -> "real_id"
-                else -> "uncached"
-            }
-            items.add(
-                PetCatalogItem(
-                    id = pidStr,
-                    name = m.name,
-                    transform = m.transform,
-                    isSkinRange = m.petId > 6000,
-                    cached = modelKind == "ppets" || modelKind == "skilltimeline",
-                    modelKind = modelKind,
-                    realId = m.realId,
-                )
-            )
-        }
-        // Also include any skin/special assets present in PetAnimPackage manifest not in monsters.bytes
-        for ((apath, bid) in petLm.parsed.assets) {
-            if (!apath.lowercase().startsWith("assets/pets/")) continue
-            val pid = apath.substringAfterLast('/').substringBefore('.')
-            if (pid.all { it.isDigit() } && pid !in names) {
-                val b = petLm.parsed.bundles[bid]
-                val nm = "精灵 #$pid"
-                names[pid] = nm
-                val isCached = b.fhash in cachedHashes
-                items.add(
-                    PetCatalogItem(
-                        id = pid,
-                        name = nm,
-                        transform = 0,
-                        isSkinRange = (pid.toIntOrNull() ?: 0) > 6000,
-                        cached = isCached,
-                        modelKind = if (isCached) "ppets" else "uncached",
-                    )
-                )
-            }
-        }
-
-        items.sortBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
         cachedCatalog = items
+        cachedCatalogById = byId
         cachedNameMap = names
         cachedRealIdMap = realIds
-        log("[图鉴] 已解析本地安卓图鉴 ${items.size} 只精灵（传统缓存 ${cachedPpetsPids.size}，Spine演出 ${cachedSpinePids.size}/${spinePids.size}）")
+
+        val spCount = items.count { it.isSpecialModel && it.hasAnim }
+        val noAnimCount = items.count { it.isSpecialModel && !it.hasAnim }
+        log("[图鉴] 已解析本地安卓图鉴 ${items.size} 只精灵（特殊有演出 $spCount / 无演出空壳 $noAnimCount）")
         return items
     }
 
@@ -568,7 +901,7 @@ class AndroidSkinEngine(
         if (pids.isEmpty()) throw IllegalArgumentException("请输入至少一个纯数字精灵序号（多个可用逗号或空格分隔）")
 
         val petLm = loadManifest(PET_PKG)
-        val headLm = if (includeHead) loadManifest(HEAD_PKG) else null
+        val headLm = loadManifest(HEAD_PKG)
         val realIdMap = ensureRealIdMapLoaded()
 
         var downloaded = 0
@@ -597,6 +930,15 @@ class AndroidSkinEngine(
             val petBundles = LinkedHashMap<String, YooManifest.BundleRecord>()
             if (hit != null) {
                 petBundles[hit.second.name] = hit.second
+                val rec = petLm.parsed.findAssetRecord(hit.first)
+                if (rec != null) {
+                    for (bid in rec.dependIds) {
+                        val depB = petLm.parsed.bundles.getOrNull(bid) ?: continue
+                        if ("share_assets_swf" in depB.name.lowercase()) {
+                            petBundles[depB.name] = depB
+                        }
+                    }
+                }
             }
             if (includeSkillTimeline) {
                 for (cid in listOf(pid, effPid).distinct()) {
@@ -621,7 +963,7 @@ class AndroidSkinEngine(
                 }
             }
 
-            if (headLm != null) {
+            if (includeHead) {
                 val seenHead = HashSet<String>()
                 for (cid in listOf(pid, effPid).distinct()) {
                     val hh = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(cid)) ?: continue
@@ -638,8 +980,22 @@ class AndroidSkinEngine(
             }
 
             if (!matchedAny) {
-                notFound.add("#$pid")
-                log("[云端拉取] 跳过 #$pid：PetAnimPackage/DefaultPackage 清单中未找到任何资源")
+                val isFlypet = headLm.parsed.findAsset("assets/art/ui/assets/flypet/$pid.png") != null ||
+                    headLm.parsed.findAsset("assets/art/ui/assets/flypetani/$pid/skeleton_data.asset") != null
+                when {
+                    isFlypet -> {
+                        notFound.add("#$pid(仅UI飞宠)")
+                        log("[云端拉取] 跳过 #$pid：该序号仅存在 UI 飞宠资源，不属于战斗精灵模型")
+                    }
+                    pid in cachedRealIdMap || (realIdMap[pid] ?: 0) == 0 && cachedCatalogById[pid]?.isConfigOnly == true -> {
+                        notFound.add("#$pid(仅配置无模型)")
+                        log("[云端拉取] 跳过 #$pid (${getPetName(pid)})：仅配置记录，清单中无模型/头像资源")
+                    }
+                    else -> {
+                        notFound.add("#$pid")
+                        log("[云端拉取] 跳过 #$pid：PetAnimPackage/DefaultPackage 清单中未找到任何资源")
+                    }
+                }
             }
         }
 
@@ -652,33 +1008,586 @@ class AndroidSkinEngine(
         if (downloaded > 0) parts.add("新下载 $downloaded 包")
         if (skipped > 0) parts.add("已存在 $skipped 包")
         if (resolved.isNotEmpty()) parts.add("复用解析 ${resolved.joinToString("/")}")
-        if (notFound.isNotEmpty()) parts.add("清单未找到 ${notFound.joinToString("、")}")
+        if (notFound.isNotEmpty()) parts.add("无法拉取 ${notFound.joinToString("、")}")
         return if (parts.isEmpty()) "处理完成" else parts.joinToString(" · ")
+    }
+
+    /**
+     * Inspect uncached playable special models (`isSpecialModel && hasAnim`) and exact download bytes.
+     */
+    fun inspectSpecialAnimCacheSummary(): SpecialCacheSummary {
+        val cat = if (cachedCatalog.isNotEmpty()) cachedCatalog else loadCatalog()
+        val petLm = loadManifest(PET_PKG)
+        val cachedPetHashes = bridge.listCachedBundleHashes(PET_PKG) + listApkYooBundleHashes(PET_PKG)
+        val spAnim = cat.filter { it.isSpecialModel && it.hasAnim }
+        val uncachedPids = ArrayList<String>()
+        var cachedCnt = 0
+        var totalBytes = 0L
+
+        for (item in spAnim) {
+            if (item.cached || item.modelKind == "real_id") {
+                cachedCnt++
+                continue
+            }
+            uncachedPids.add(item.id)
+            val hit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(item.id)) ?: continue
+            val pb = hit.second
+            if (pb.fhash !in cachedPetHashes) {
+                totalBytes += pb.fsize
+            }
+            val rec = petLm.parsed.findAssetRecord(hit.first)
+            if (rec != null) {
+                val seenDep = HashSet<String>()
+                for (bid in rec.dependIds) {
+                    val depB = petLm.parsed.bundles.getOrNull(bid) ?: continue
+                    if ("share_assets_swf" in depB.name.lowercase() && seenDep.add(depB.name)) {
+                        if (depB.fhash !in cachedPetHashes) {
+                            totalBytes += depB.fsize
+                        }
+                    }
+                }
+            }
+        }
+        return SpecialCacheSummary(
+            totalAnimCount = spAnim.size,
+            cachedCount = cachedCnt,
+            uncachedPids = uncachedPids,
+            uncachedBytes = totalBytes,
+        )
+    }
+
+    private fun downloadRawCdnBundleBytes(
+        pkg: String,
+        bundle: YooManifest.BundleRecord,
+    ): ByteArray {
+        val url = "$ANDROID_CDN_ROOT/$pkg/${bundle.fhash}"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = 30000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "UnityPlayer/2022.3")
+            setRequestProperty("Connection", "close")
+        }
+        val bytes = try {
+            val code = conn.responseCode
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw IllegalStateException("官服 CDN 返回 HTTP $code（${bundle.name}）")
+            }
+            val expectedLen = if (bundle.fsize > 0L && bundle.fsize < Int.MAX_VALUE) bundle.fsize.toInt() else 64 * 1024
+            val baos = ByteArrayOutputStream(expectedLen)
+            val buf = ByteArray(64 * 1024)
+            val deadlineNs = System.nanoTime() + 60_000_000_000L
+            conn.inputStream.use { ins ->
+                while (true) {
+                    if (System.nanoTime() > deadlineNs) {
+                        throw IllegalStateException("官服 CDN 下载超时（${bundle.name}）")
+                    }
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    baos.write(buf, 0, n)
+                }
+            }
+            baos.toByteArray()
+        } finally {
+            conn.disconnect()
+        }
+        val actualMd5 = YooManifest.computeMd5(bytes)
+        if (!actualMd5.equals(bundle.fhash, ignoreCase = true)) {
+            throw IllegalStateException("MD5 校验失败：${bundle.name}")
+        }
+        return bytes
+    }
+
+    /**
+     * Batch-pull all uncached special animation models (`ppets_*` + `share_assets_swf_*` deps only)
+     * using 3 concurrent HTTP workers and synchronized local StorageBridge writes, supporting cancel.
+     */
+    fun cacheSpecialAnimModels(
+        pids: List<String>,
+        cancelFlag: AtomicBoolean,
+        onProgress: (done: Int, total: Int, msg: String) -> Unit = { _, _, _ -> },
+        log: (String) -> Unit = {},
+    ): String {
+        val uniquePids = pids.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() && s.all(Char::isDigit) } }.distinct()
+        if (uniquePids.isEmpty()) return "所有有演出的特殊模型均已缓存！"
+
+        val petLm = loadManifest(PET_PKG)
+        val cachedHashes = (bridge.listCachedBundleHashes(PET_PKG) + listApkYooBundleHashes(PET_PKG)).toMutableSet()
+        val tasks = ArrayList<Pair<String, List<YooManifest.BundleRecord>>>()
+
+        for (pid in uniquePids) {
+            val hit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(pid)) ?: continue
+            val bundles = LinkedHashMap<String, YooManifest.BundleRecord>()
+            bundles[hit.second.name] = hit.second
+            val rec = petLm.parsed.findAssetRecord(hit.first)
+            if (rec != null) {
+                for (bid in rec.dependIds) {
+                    val depB = petLm.parsed.bundles.getOrNull(bid) ?: continue
+                    if ("share_assets_swf" in depB.name.lowercase()) {
+                        bundles[depB.name] = depB
+                    }
+                }
+            }
+            for (nm in listOf("petanimpackage_share_assets_swf_$pid.bundle", "petanimpackage_share_assets_swf_$pid")) {
+                petLm.parsed.bundleByName[nm]?.let { bundles[it.name] = it }
+            }
+            val missing = bundles.values.filter { it.fhash !in cachedHashes }
+            if (missing.isNotEmpty()) {
+                tasks.add(pid to missing)
+            }
+        }
+        if (tasks.isEmpty()) {
+            try { loadCatalog(forceRefresh = true, log = log) } catch (_: Throwable) {}
+            return "所有有演出的特殊模型均已缓存！"
+        }
+
+        val total = tasks.size
+        val doneCnt = AtomicInteger(0)
+        val okCnt = AtomicInteger(0)
+        val failCnt = AtomicInteger(0)
+        val pool = Executors.newFixedThreadPool(3)
+        val futures = try {
+            tasks.map { (pid, bundles) ->
+                pool.submit {
+                    if (cancelFlag.get()) return@submit
+                    try {
+                        for (b in bundles) {
+                            if (cancelFlag.get()) return@submit
+                            val needDownload = synchronized(lock) {
+                                b.fhash !in cachedHashes && readBundleBytesOrApk(PET_PKG, b.fhash) == null
+                            }
+                            if (!needDownload) continue
+                            val bytes = downloadRawCdnBundleBytes(PET_PKG, b)
+                            if (cancelFlag.get()) return@submit
+                            synchronized(lock) {
+                                if (b.fhash !in cachedHashes) {
+                                    bridge.writeBytes(remoteBundleDataPath(PET_PKG, b.fhash), bytes)
+                                    bridge.writeBytes(
+                                        remoteBundleInfoPath(PET_PKG, b.fhash),
+                                        YooManifest.buildCacheInfoBytes(b.fcrc, b.fsize),
+                                    )
+                                    val bak = File(backupDir, "$PET_PKG/${b.fhash.take(2)}/${b.fhash}/__data")
+                                    if (!bak.isFile) {
+                                        bak.parentFile?.mkdirs()
+                                        bak.writeBytes(bytes)
+                                    }
+                                    cachedHashes.add(b.fhash)
+                                }
+                            }
+                        }
+                        okCnt.incrementAndGet()
+                    } catch (e: Throwable) {
+                        failCnt.incrementAndGet()
+                        log("[特殊模型拉取] 跳过 #$pid (${getPetName(pid)})：${e.message}")
+                    } finally {
+                        val d = doneCnt.incrementAndGet()
+                        onProgress(d, total, "正在拉取特殊模型 ($d/$total) #${pid} ${getPetName(pid)}...")
+                    }
+                }
+            }
+        } finally {
+            pool.shutdown()
+        }
+        for (f in futures) {
+            try { f.get() } catch (_: Throwable) {}
+        }
+
+        synchronized(lock) {
+            try { loadCatalog(forceRefresh = true, log = log) } catch (_: Throwable) {}
+        }
+
+        val ok = okCnt.get()
+        val fail = failCnt.get()
+        return if (cancelFlag.get()) {
+            "已取消特殊模型拉取（已完成 $ok 只${if (fail > 0) "，跳过 $fail 只" else ""}）"
+        } else if (fail == 0) {
+            "已成功拉取全部 $ok 只特殊有演出模型！"
+        } else {
+            "特殊模型拉取完成：成功 $ok 只，跳过 $fail 只（详情见日志）"
+        }
     }
 
     fun getPetName(pid: String): String = cachedNameMap[pid] ?: "#$pid"
 
     fun getHeadBitmap(pid: String): Bitmap? {
         val pidS = pid.trim()
-        if (!pidS.all { it.isDigit() }) return null
+        if (pidS.isEmpty() || !pidS.all { it.isDigit() }) return null
+        val memKey = "h_$pidS"
+        avatarMemCache.get(memKey)?.takeIf { !it.isRecycled }?.let { return it }
+
         val cacheFile = File(headCacheDir, "$pidS.png")
         if (cacheFile.isFile) {
-            return BitmapFactory.decodeFile(cacheFile.absolutePath)
+            BitmapFactory.decodeFile(cacheFile.absolutePath)?.let {
+                avatarMemCache.put(memKey, it)
+                return it
+            }
         }
         return try {
             val headLm = loadManifest(HEAD_PKG)
             val hit = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(pidS)) ?: return null
-            val dp = remoteBundleDataPath(HEAD_PKG, hit.second.fhash)
-            if (!bridge.exists(dp)) return null
-            val bundle = UnityFsBundle.unpack(bridge.readBytes(dp))
+            val bytes = readBundleBytesOrApk(HEAD_PKG, hit.second.fhash) ?: return null
+            val bundle = UnityFsBundle.unpack(bytes)
             val sf = UnityFsBundle.parseSerializedFile(bundle.mainSerializedNode().data)
-            val tex = UnityFsBundle.listTexture2Ds(sf).firstOrNull { it.name == pidS } ?: return null
-            val bmp = UnityFsBundle.decodeTexture2D(bundle, tex)
+            val tex = UnityFsBundle.listTexture2Ds(sf).firstOrNull { it.name == pidS }
+                ?: UnityFsBundle.listTexture2Ds(sf).firstOrNull { it.name.equals(pidS, ignoreCase = true) }
+                ?: return null
+            val bmp = UnityFsBundle.decodeTexture2D(bundle, tex, premultiplyAlpha = true)
             FileOutputStream(cacheFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
+            avatarMemCache.put(memKey, bmp)
             bmp
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /**
+     * Render & disk-cache a real-model standby frame-0 PNG thumbnail from local PetAnimPackage
+     * (with shared-swf dependency fallback for split-atlas pets like #13291 / #11400184).
+     */
+    fun getPetThumbBitmap(pid: String): Bitmap? {
+        val pidS = pid.trim()
+        if (pidS.isEmpty() || !pidS.all { it.isDigit() }) return null
+        val memKey = "t_$pidS"
+        avatarMemCache.get(memKey)?.takeIf { !it.isRecycled }?.let { return it }
+
+        val petLm = try { loadManifest(PET_PKG) } catch (_: Throwable) { return null }
+        val hit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(pidS)) ?: return null
+        val pb = hit.second
+        if (pb.fsize <= EMPTY_SHELL_MAX_BYTES) return null
+
+        val cacheFile = File(headCacheDir, "model_v2_${pidS}_${pb.fhash.take(8)}.png")
+        if (cacheFile.isFile) {
+            BitmapFactory.decodeFile(cacheFile.absolutePath)?.let {
+                avatarMemCache.put(memKey, it)
+                return it
+            }
+        }
+        // Clean up any legacy straight-alpha v1 thumbnail files for this PID
+        headCacheDir.listFiles { _, name ->
+            name.startsWith("model_${pidS}_") && name.endsWith(".png")
+        }?.forEach { it.delete() }
+
+        val bundleBytes = readBundleBytesOrApk(PET_PKG, pb.fhash) ?: return null
+        thumbRenderSemaphore.acquire()
+        return try {
+            if (cacheFile.isFile) {
+                BitmapFactory.decodeFile(cacheFile.absolutePath)?.let {
+                    avatarMemCache.put(memKey, it)
+                    return it
+                }
+            }
+            val bundle = UnityFsBundle.unpack(bundleBytes)
+            val sf = UnityFsBundle.parseSerializedFile(bundle.mainSerializedNode().data)
+            var atlasTex = UnityFsBundle.listTexture2Ds(sf).firstOrNull()
+            var atlasOwner = bundle
+
+            if (atlasTex == null) {
+                // Split-atlas fallback: look in share_assets_swf dependency bundle
+                val depCands = ArrayList<YooManifest.BundleRecord>()
+                val rec = petLm.parsed.findAssetRecord(hit.first)
+                if (rec != null) {
+                    for (bid in rec.dependIds) {
+                        val depB = petLm.parsed.bundles.getOrNull(bid) ?: continue
+                        if ("share_assets_swf" in depB.name.lowercase()) depCands.add(depB)
+                    }
+                }
+                for (nm in listOf(
+                    "petanimpackage_share_assets_swf_$pidS.bundle",
+                    "petanimpackage_share_assets_swf_$pidS",
+                )) {
+                    petLm.parsed.bundleByName[nm]?.let { b ->
+                        if (depCands.none { it.index == b.index }) depCands.add(b)
+                    }
+                }
+                for (depB in depCands) {
+                    val depBytes = readBundleBytesOrApk(PET_PKG, depB.fhash) ?: continue
+                    val depBundle = UnityFsBundle.unpack(depBytes)
+                    val depSf = UnityFsBundle.parseSerializedFile(depBundle.mainSerializedNode().data)
+                    val depTex = UnityFsBundle.listTexture2Ds(depSf).firstOrNull()
+                    if (depTex != null && depTex.width > 0 && depTex.height > 0) {
+                        atlasTex = depTex
+                        atlasOwner = depBundle
+                        break
+                    }
+                }
+            }
+            if (atlasTex == null) return null
+
+            val frame0 = PetThumbnailRenderer.extractStandbyFrame0(
+                bundle = bundle,
+                texWidthOverride = atlasTex.width,
+                texHeightOverride = atlasTex.height,
+            ) ?: return null
+
+            val atlasBmp = UnityFsBundle.decodeTexture2D(atlasOwner, atlasTex, premultiplyAlpha = true, maxDim = 2048)
+            val thumb = try {
+                PetThumbnailRenderer.renderFrame0Bitmap(atlasBmp, frame0, size = 320)
+            } finally {
+                atlasBmp.recycle()
+            } ?: return null
+
+            try {
+                FileOutputStream(cacheFile).use { thumb.compress(Bitmap.CompressFormat.PNG, 95, it) }
+            } catch (_: Throwable) {
+            }
+            avatarMemCache.put(memKey, thumb)
+            thumb
+        } catch (_: Throwable) {
+            null
+        } finally {
+            thumbRenderSemaphore.release()
+        }
+    }
+
+    fun getCatalogAvatarBitmap(item: PetCatalogItem): Bitmap? = when (item.avatarKind) {
+        "model_thumb" -> getPetThumbBitmap(item.avatarPid.ifEmpty { item.id })
+        "head", "head_real" -> getHeadBitmap(item.avatarPid.ifEmpty { item.id })
+        else -> null
+    }
+
+    fun getAvatarBitmapByPid(pid: String): Bitmap? {
+        val pidS = pid.trim()
+        if (pidS.isEmpty() || !pidS.all { it.isDigit() }) return null
+        val item = cachedCatalogById[pidS]
+        if (item != null) return getCatalogAvatarBitmap(item)
+        return getHeadBitmap(pidS) ?: getPetThumbBitmap(pidS)
+    }
+
+    /**
+     * Load playable FTRuntime or Spine 4.0 animation data for in-app showcase (`🎬 演出`).
+     */
+    fun loadPetAnimation(pid: String): PetAnimationEngine.LoadedPetAnimation {
+        val pidS = cleanPid(pid)
+        if (cachedCatalog.isEmpty()) {
+            try { loadCatalog() } catch (_: Throwable) {}
+        }
+        val item = cachedCatalogById[pidS]
+        val petName = item?.name ?: getPetName(pidS)
+
+        val forms = ArrayList<PetAnimationEngine.FormSwitchItem>()
+        if (item != null) {
+            if (item.transform > 0) {
+                val tPid = item.transform.toString()
+                val tName = cachedCatalogById[tPid]?.name ?: "${item.name}（变形后）"
+                forms.add(PetAnimationEngine.FormSwitchItem(pidS, "变形前", item.name))
+                forms.add(PetAnimationEngine.FormSwitchItem(tPid, "变形后", tName))
+            } else if (item.baseFormId.isNotEmpty()) {
+                val bPid = item.baseFormId
+                val bName = cachedCatalogById[bPid]?.name ?: item.name.removeSuffix("（变形后）")
+                forms.add(PetAnimationEngine.FormSwitchItem(bPid, "变形前", bName))
+                forms.add(PetAnimationEngine.FormSwitchItem(pidS, "变形后", item.name))
+            }
+        }
+
+        val petLm = loadManifest(PET_PKG)
+        var effPid = pidS
+        var hit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(effPid))
+        var bundleRec: YooManifest.BundleRecord? = hit?.second
+        var note = ""
+
+        if (bundleRec == null) {
+            val spineB = petLm.parsed.bundleByName["$SKILLTIMELINE_SPINE_PREFIX$effPid"]
+            if (spineB != null) {
+                bundleRec = spineB
+            } else {
+                val rid = cachedRealIdMap[pidS] ?: item?.realId ?: 0
+                if (rid > 0) {
+                    val rHit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(rid.toString()))
+                    val rSpine = petLm.parsed.bundleByName["$SKILLTIMELINE_SPINE_PREFIX$rid"]
+                    if (rHit != null) {
+                        hit = rHit
+                        bundleRec = rHit.second
+                        effPid = rid.toString()
+                        note = "复用 #$effPid（${getPetName(effPid)}）演出模型"
+                    } else if (rSpine != null) {
+                        bundleRec = rSpine
+                        effPid = rid.toString()
+                        note = "复用 #$effPid（${getPetName(effPid)}）Spine 演出"
+                    }
+                }
+            }
+        }
+
+        if (bundleRec == null) {
+            return PetAnimationEngine.LoadedPetAnimation.Unsupported(
+                pid = pidS,
+                name = petName,
+                forms = forms,
+                message = "PetAnimPackage 清单中未找到 #$pidS 的模型或动画资源。",
+            )
+        }
+
+        val bundleBytes = readBundleBytesOrApk(PET_PKG, bundleRec.fhash)
+            ?: return PetAnimationEngine.LoadedPetAnimation.Uncached(
+                pid = pidS,
+                name = petName,
+                forms = forms,
+                resolvedPid = effPid,
+            )
+
+        val bundle = UnityFsBundle.unpack(bundleBytes)
+        val sfRaw = bundle.mainSerializedNode().data
+        val sf = UnityFsBundle.parseSerializedFile(sfRaw)
+        val texList = UnityFsBundle.listTexture2Ds(sf)
+
+        // Resolve atlas owner for split-atlas FTRuntime pets if needed
+        var atlasTex = texList.firstOrNull()
+        var atlasOwner = bundle
+        if (atlasTex == null && hit != null) {
+            val depCands = ArrayList<YooManifest.BundleRecord>()
+            val rec = petLm.parsed.findAssetRecord(hit.first)
+            if (rec != null) {
+                for (bid in rec.dependIds) {
+                    val depB = petLm.parsed.bundles.getOrNull(bid) ?: continue
+                    if ("share_assets_swf" in depB.name.lowercase()) depCands.add(depB)
+                }
+            }
+            for (nm in listOf("petanimpackage_share_assets_swf_$effPid.bundle", "petanimpackage_share_assets_swf_$effPid")) {
+                petLm.parsed.bundleByName[nm]?.let { b ->
+                    if (depCands.none { it.index == b.index }) depCands.add(b)
+                }
+            }
+            for (depB in depCands) {
+                val depBytes = readBundleBytesOrApk(PET_PKG, depB.fhash) ?: continue
+                val depBundle = UnityFsBundle.unpack(depBytes)
+                val depSf = UnityFsBundle.parseSerializedFile(depBundle.mainSerializedNode().data)
+                val depTex = UnityFsBundle.listTexture2Ds(depSf).firstOrNull()
+                if (depTex != null && depTex.width > 0 && depTex.height > 0) {
+                    atlasTex = depTex
+                    atlasOwner = depBundle
+                    break
+                }
+            }
+        }
+
+        // 1. Try FTRuntime SwfClipAsset first
+        val clip = PetAnimationEngine.extractFullFTRuntime(
+            bundle = bundle,
+            texWidthOverride = atlasTex?.width ?: 0,
+            texHeightOverride = atlasTex?.height ?: 0,
+        )
+        if (clip != null && atlasTex != null) {
+            val atlasBmp = UnityFsBundle.decodeTexture2D(atlasOwner, atlasTex, premultiplyAlpha = true, maxDim = 2048)
+            return PetAnimationEngine.LoadedPetAnimation.FTRuntime(
+                pid = pidS,
+                name = petName,
+                forms = forms,
+                clip = clip,
+                atlasBitmap = atlasBmp,
+                note = note,
+            )
+        }
+
+        // 2. Try Spine 4.0 (.skel + .atlas + Texture2D pages)
+        var skelBytes: ByteArray? = null
+        var atlasText = ""
+        for (obj in sf.objects) {
+            if (obj.classId != 49) continue // TextAsset
+            val ob = sf.objectBytes(obj)
+            val (tName, apos) = UnityFsBundle.readAlignedString(ob, 0)
+            if (apos + 4 > ob.size) continue
+            val len = java.nio.ByteBuffer.wrap(ob).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(apos)
+            if (len <= 0 || apos + 4 + len > ob.size) continue
+            val raw = ob.copyOfRange(apos + 4, apos + 4 + len)
+            val low = tName.lowercase()
+            when {
+                low.endsWith(".skel") || "skel" in low -> if (skelBytes == null) skelBytes = raw
+                low.endsWith(".atlas") || "atlas" in low -> if (atlasText.isEmpty()) atlasText = raw.toString(Charsets.UTF_8)
+            }
+        }
+        if (skelBytes != null && atlasText.isNotEmpty()) {
+            val pageNames = PetAnimationEngine.parseSpineAtlasPageNames(atlasText)
+            val pagePngs = LinkedHashMap<String, ByteArray>()
+            for (pn in pageNames) {
+                val stem = pn.substringAfterLast('/').substringBeforeLast('.').lowercase()
+                val matchTex = texList.firstOrNull { it.name.lowercase() == stem } ?: continue
+                val bmp = UnityFsBundle.decodeTexture2D(bundle, matchTex, premultiplyAlpha = false, maxDim = 2048)
+                val pngBytes = try {
+                    ByteArrayOutputStream().use { bos ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 95, bos)
+                        bos.toByteArray()
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+                pagePngs[pn] = pngBytes
+            }
+            return PetAnimationEngine.LoadedPetAnimation.Spine4(
+                pid = pidS,
+                name = petName,
+                forms = forms,
+                skelBytes = skelBytes,
+                atlasText = atlasText,
+                pagePngs = pagePngs,
+                note = note,
+            )
+        }
+
+        return PetAnimationEngine.LoadedPetAnimation.Unsupported(
+            pid = pidS,
+            name = petName,
+            forms = forms,
+            message = "该精灵包中未检测到可播放的 FTRuntime 或 Spine 4.0 动画序列（可能为空壳占位包）。",
+        )
+    }
+
+    /**
+     * Locate and extract the pet's skill/entrance MP4 video for in-app preview (mirrors PC `updateAnimVideoPanel`).
+     */
+    fun loadPetVideoForPreview(pid: String): PetVideoPreviewInfo? {
+        val pidS = cleanPid(pid)
+        val petLm = loadManifest(PET_PKG)
+        val (vb, vKind) = findPetVideoBundle(petLm, pidS) ?: return null
+        val records = loadActiveSwaps()
+        val curSpeed = readVideoSpeedFromRecords(records, pidS)
+
+        val defLm = try { loadManifest(HEAD_PKG) } catch (_: Throwable) { null }
+        val shareB = defLm?.parsed?.bundleByName?.get(SHARE_SKILLTIMELINE_VIDEO_FMT.format(pidS))
+
+        val (pkgForRead, targetBundle) = when {
+            readBundleBytesOrApk(PET_PKG, vb.fhash) != null -> PET_PKG to vb
+            shareB != null && readBundleBytesOrApk(HEAD_PKG, shareB.fhash) != null -> HEAD_PKG to shareB
+            else -> return PetVideoPreviewInfo(
+                pid = pidS,
+                kind = vKind,
+                cached = false,
+                sizeBytes = vb.fsize,
+                speed = curSpeed,
+            )
+        }
+
+        val bundleBytes = readBundleBytesOrApk(pkgForRead, targetBundle.fhash) ?: return PetVideoPreviewInfo(
+            pid = pidS,
+            kind = vKind,
+            cached = false,
+            sizeBytes = vb.fsize,
+            speed = curSpeed,
+        )
+        val bundle = UnityFsBundle.unpack(bundleBytes)
+        val (meta, mp4Bytes) = SkillTimelinePatcher.extractFirstVideoMp4(bundle) ?: return PetVideoPreviewInfo(
+            pid = pidS,
+            kind = vKind,
+            cached = false,
+            sizeBytes = targetBundle.fsize,
+            speed = curSpeed,
+        )
+        val dir = File(context.cacheDir, "video_preview").apply { mkdirs() }
+        val mp4File = File(dir, "vid_${pidS}_${targetBundle.fhash.take(8)}.mp4")
+        if (!mp4File.isFile || mp4File.length() != mp4Bytes.size.toLong()) {
+            mp4File.writeBytes(mp4Bytes)
+        }
+        return PetVideoPreviewInfo(
+            pid = pidS,
+            kind = vKind,
+            cached = true,
+            sizeBytes = mp4Bytes.size.toLong(),
+            mp4File = mp4File,
+            width = meta.width,
+            height = meta.height,
+            durationSec = meta.durationSec,
+            speed = curSpeed,
+        )
     }
 
     // ------------------------------------------------------------------
@@ -745,9 +1654,18 @@ class AndroidSkinEngine(
             // Preserve pristine original target bundle before modifying
             val origBak = preserveOriginalBundle(PET_PKG, tBundle.fhash, tRemote)
 
-            // Read source skin bundle (prefer clean backup if source itself was previously modded; auto-download if uncached)
-            val cleanSkinSrc = records.firstOrNull { it.pkg == PET_PKG && it.bundleName == sBundle.name }
-                ?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+            // Read source skin bundle: if the source itself was replaced via `swap`, read its clean
+            // original backup to prevent cyclic overwrite; if it carries a `builtin` / `recolor` custom
+            // look (e.g. Nailong), inherit its live custom bundle directly!
+            val srcRec = records.firstOrNull { it.pkg == PET_PKG && it.bundleName == sBundle.name }
+            val cleanSkinSrc = if (shouldUseCleanBackupForSwapSource(srcRec?.kind)) {
+                srcRec?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+            } else {
+                if (srcRec != null && srcRec.kind in listOf("builtin", "recolor")) {
+                    log("[模型] 皮肤 #$effSkinPid 已启用自制外观（${srcRec.skinLabel}），将直接继承该自制模型")
+                }
+                null
+            }
             val skinBytes = cleanSkinSrc?.readBytes() ?: ensureBundleCached(PET_PKG, sBundle, log)
 
             val bundle = UnityFsBundle.unpack(skinBytes)
@@ -792,10 +1710,23 @@ class AndroidSkinEngine(
                             val shB = shHit.second
                             val thRemote = remoteBundleDataPath(HEAD_PKG, thB.fhash)
 
-                            val srcHeadBytes = try {
-                                ensureBundleCached(HEAD_PKG, shB, log)
-                            } catch (_: Throwable) {
+                            val srcHeadRec = records.firstOrNull {
+                                it.pkg == HEAD_PKG && it.targetPid == shPidResolved
+                            }
+                            val cleanHeadSrc = if (shouldUseCleanBackupForSwapSource(srcHeadRec?.kind)) {
+                                srcHeadRec?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+                            } else {
                                 null
+                            }
+                            val srcHeadBytes = when {
+                                cleanHeadSrc != null -> cleanHeadSrc.readBytes()
+                                shB.name in headBundleCache && thB.name == shB.name ->
+                                    UnityFsBundle.pack(headBundleCache[shB.name]!!.second)
+                                else -> try {
+                                    ensureBundleCached(HEAD_PKG, shB, log)
+                                } catch (_: Throwable) {
+                                    null
+                                }
                             }
                             val tgtHeadBytes = if (thB.name in headBundleCache) null else try {
                                 ensureBundleCached(HEAD_PKG, thB, log)
@@ -1707,13 +2638,15 @@ class AndroidSkinEngine(
                 }
 
                 val srcPrefixLower = "assets/skilltimeline/effects/$rId/"
+                val matchedAliasPaths = ArrayList<String>()
                 val aliasPaths = ArrayList<String>()
                 for (ar in headLm.parsed.assetRecords) {
                     if (ar.bundleId == srcEffB.index && ar.assetPath.lowercase().startsWith(srcPrefixLower)) {
                         val fname = ar.assetPath.substringAfterLast('/')
                         val aliasPath = "Assets/SkillTimeline/Effects/$tPid/$fname"
-                        aliasPaths.add(aliasPath)
+                        matchedAliasPaths.add(aliasPath)
                         if (headLm.parsed.findAsset(aliasPath) == null) {
+                            aliasPaths.add(aliasPath)
                             extraEffectAssets.add(
                                 YooManifest.AssetRecord(
                                     address = "",
@@ -1727,13 +2660,20 @@ class AndroidSkinEngine(
                     }
                 }
                 if (aliasPaths.isNotEmpty()) {
+                    val prevAliases = records.firstOrNull {
+                        it.pkg == HEAD_PKG && it.bundleName == srcEffB.name && it.targetPid == tPid.toString()
+                    }?.let { old ->
+                        val arr = parseExtraJson(old.extraJson).optJSONArray("aliasAssetPaths")
+                        (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optString(it)?.takeIf { s -> s.isNotEmpty() } }
+                    }.orEmpty()
+                    val mergedAliases = (prevAliases + aliasPaths).distinct()
                     val effExtra = JSONObject().apply {
-                        put("aliasAssetPaths", JSONArray(aliasPaths))
+                        put("aliasAssetPaths", JSONArray(mergedAliases))
                     }.toString()
                     upsertRecord(records, HEAD_PKG, tPid.toString(), cfgLabel, "special_call", srcEffB, effNewHash, origEffBak, effExtra)
-                    effectAliasCount = aliasPaths.size
-                    log("[时间轴路由] 已为 #$tPid 注入 ${aliasPaths.size} 条 SkillTimeline 演出入口 -> $srcEffName")
+                    log("[时间轴路由] 已为 #$tPid 新增 ${aliasPaths.size} 条 SkillTimeline 演出入口（共匹配 ${matchedAliasPaths.size} 条）-> $srcEffName")
                 }
+                effectAliasCount = matchedAliasPaths.size
             } else {
                 log("[时间轴路由] 提示：本地未缓存 $srcEffName，跳过变形前演出路由注入（请先在游戏内查看一次 #$rId）")
             }
@@ -1983,7 +2923,17 @@ class AndroidSkinEngine(
 
     fun reloadAllInactive(log: (String) -> Unit = {}): String {
         val status = inspectActiveLiveStatus()
-        val inactive = status.filterValues { !it.live }.keys.toList()
+        val records = loadActiveSwaps()
+        fun keyPriority(key: String): Int {
+            if (key.endsWith("::video")) return 3
+            val recs = records.filter { it.targetPid == key && it.kind != "pet_video" }
+            return when {
+                recs.any { it.kind in listOf("builtin", "recolor", "custom_head") } -> 0
+                recs.any { it.kind == "special_call" } -> 1
+                else -> 2
+            }
+        }
+        val inactive = status.filterValues { !it.live }.keys.sortedBy { keyPriority(it) }
         if (inactive.isEmpty()) return "全部活跃项均已生效，无需重载！"
         var count = 0
         for (k in inactive) {

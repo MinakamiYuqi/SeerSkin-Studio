@@ -426,9 +426,46 @@ object UnityFsBundle {
         return out
     }
 
-    fun decodeTexture2D(bundle: Bundle, tex: Texture2DInfo): Bitmap {
+    /**
+     * Convert straight-alpha RGBA bytes to premultiplied alpha in-place so Android Skia Canvas
+     * blending never leaks RGB bleed from A=0 ASTC transparent texels.
+     */
+    fun premultiplyRgbaInPlace(rgba: ByteArray) {
+        var i = 0
+        val n = rgba.size - 3
+        while (i <= n) {
+            val a = rgba[i + 3].toInt() and 0xFF
+            if (a == 0) {
+                rgba[i] = 0
+                rgba[i + 1] = 0
+                rgba[i + 2] = 0
+            } else if (a < 255) {
+                val r = rgba[i].toInt() and 0xFF
+                val g = rgba[i + 1].toInt() and 0xFF
+                val b = rgba[i + 2].toInt() and 0xFF
+                rgba[i] = ((r * a + 127) / 255).toByte()
+                rgba[i + 1] = ((g * a + 127) / 255).toByte()
+                rgba[i + 2] = ((b * a + 127) / 255).toByte()
+            }
+            i += 4
+        }
+    }
+
+    fun decodeTexture2D(
+        bundle: Bundle,
+        tex: Texture2DInfo,
+        premultiplyAlpha: Boolean = false,
+        maxDim: Int = 0,
+    ): Bitmap {
         val rawTexBytes = readTextureRawBytes(bundle, tex)
-        return NativeCodec.decodeTextureToBitmap(rawTexBytes, tex.width, tex.height, tex.textureFormat)
+        return NativeCodec.decodeTextureToBitmap(
+            rawBytes = rawTexBytes,
+            width = tex.width,
+            height = tex.height,
+            unityTexFormat = tex.textureFormat,
+            premultiplyAlpha = premultiplyAlpha,
+            maxDim = maxDim,
+        )
     }
 
     private fun readTextureRawBytes(bundle: Bundle, tex: Texture2DInfo): ByteArray {
@@ -684,7 +721,7 @@ object UnityFsBundle {
     // ------------------------------------------------------------------
     // Low-level binary helpers
     // ------------------------------------------------------------------
-    private fun readAlignedString(buf: ByteArray, offset: Int): Pair<String, Int> {
+    fun readAlignedString(buf: ByteArray, offset: Int): Pair<String, Int> {
         val le = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
         val len = le.getInt(offset)
         val s = String(buf, offset + 4, len, Charsets.UTF_8)

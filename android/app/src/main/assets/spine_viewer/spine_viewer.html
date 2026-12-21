@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>SeerSkin Spine 4.0 Viewer</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #090d18;
+    touch-action: none;
+    font-family: sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #hud {
+    position: fixed;
+    left: 8px;
+    bottom: 6px;
+    font-size: 10.5px;
+    color: rgba(148, 163, 184, 0.85);
+    pointer-events: none;
+    user-select: none;
+  }
+</style>
+<script src="/spine-webgl-4.0.js"></script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">正在初始化渲染器...</div>
+<script>
+(function () {
+  const canvas = document.getElementById("c");
+  const hud = document.getElementById("hud");
+  let gl = null;
+  let ctx2d = null;
+  let use2DFallback = false;
+  let renderer = null;
+  let batcher = null;
+  let shader = null;
+  let mvp = null;
+  let placeholderTex = null;
+  let atlas = null;
+  let skeletonData = null;
+  let skeleton = null;
+  let state = null;
+  let curAnim = "";
+  let curDuration = 1.0;
+  let playing = true;
+  let speed = 1.0;
+  let zoom = 1.0;
+  let panX = 0;
+  let panY = 0;
+  let isDarkBg = true;
+  let texOk = 0;
+  let texTotal = 0;
+  const pageImgs = new Map();
+  let bounds = { x: 0, y: 120, w: 300, h: 300 };
+  let lastTs = 0;
+  let rafId = 0;
+  let glErrorReported = false;
+
+  function setHud(text) {
+    if (hud) {
+      hud.textContent = text;
+      hud.style.color = isDarkBg ? "rgba(148,163,184,0.88)" : "rgba(51,65,85,0.88)";
+    }
+  }
+
+  function reportError(msg) {
+    console.error("[SpineViewer]", msg);
+    if (window.AndroidBridge && typeof window.AndroidBridge.onError === "function") {
+      window.AndroidBridge.onError(String(msg));
+    }
+  }
+
+  function initRenderer() {
+    if (gl || use2DFallback) return true;
+    if (!window.spine) {
+      reportError("未加载 spine-webgl-4.0.js");
+      return false;
+    }
+    const opts = { alpha: false, antialias: true, preserveDrawingBuffer: true, depth: false, stencil: false };
+    gl = canvas.getContext("webgl", opts) || canvas.getContext("experimental-webgl", opts);
+    if (gl) {
+      try {
+        shader = spine.Shader.newTwoColoredTextured(gl);
+        batcher = new spine.PolygonBatcher(gl);
+        mvp = new spine.Matrix4();
+        renderer = new spine.SkeletonRenderer(gl);
+        renderer.premultipliedAlpha = true;
+        spine.GLTexture.DISABLE_UNPACK_PREMULTIPLIED_ALPHA_WEBGL = true;
+        const tiny = document.createElement("canvas");
+        tiny.width = 2;
+        tiny.height = 2;
+        placeholderTex = new spine.GLTexture(gl, tiny, false);
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.CULL_FACE);
+        gl.enable(gl.BLEND);
+        return true;
+      } catch (e) {
+        console.warn("[SpineViewer] WebGL init failed, switching to 2D fallback:", e);
+        gl = null;
+      }
+    }
+    ctx2d = canvas.getContext("2d");
+    if (!ctx2d) {
+      reportError("WebGL 与 Canvas 2D 均不可用");
+      return false;
+    }
+    use2DFallback = true;
+    return true;
+  }
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+    const cw = Math.max(canvas.clientWidth || 0, window.innerWidth || 0, 320);
+    const ch = Math.max(canvas.clientHeight || 0, window.innerHeight || 0, 280);
+    const w = Math.max(1, Math.floor(cw * dpr));
+    const h = Math.max(1, Math.floor(ch * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  }
+
+  function disposeAtlas() {
+    if (!atlas) return;
+    for (const p of atlas.pages) {
+      if (p.texture && p.texture !== placeholderTex && !p.texture.__isPlaceholder) {
+        try { if (typeof p.texture.dispose === "function") p.texture.dispose(); } catch (_) {}
+      }
+    }
+    pageImgs.clear();
+    atlas = null;
+    skeleton = null;
+    skeletonData = null;
+    state = null;
+  }
+
+  function makeSizedPlaceholder(page) {
+    const w = page.width || 256, h = page.height || 256;
+    if (use2DFallback || !placeholderTex) {
+      return {
+        getImage: () => ({ width: w, height: h }),
+        setFilters: () => {},
+        setWraps: () => {},
+        bind: () => {},
+        unbind: () => {},
+        dispose: () => {},
+        __isPlaceholder: true,
+      };
+    }
+    const base = placeholderTex;
+    return {
+      getImage: () => ({ width: w, height: h }),
+      setFilters: () => {},
+      setWraps: () => {},
+      bind: (u) => base.bind(u),
+      unbind: () => base.unbind(),
+      dispose: () => {},
+      __isPlaceholder: true,
+    };
+  }
+
+  function refreshMeshUVsForPage(pageName) {
+    if (!skeletonData) return;
+    for (const skin of skeletonData.skins) {
+      for (const entry of skin.getAttachments()) {
+        const att = entry.attachment;
+        if (att && att instanceof spine.MeshAttachment && att.region && att.region.page && att.region.page.name === pageName) {
+          att.updateUVs();
+        }
+      }
+    }
+  }
+
+  function recomputeBounds() {
+    if (!skeleton) return;
+    const tmp = new Float32Array(2048);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const slot of skeleton.drawOrder) {
+      if (!slot.bone.active || slot.color.a <= 0.01) continue;
+      const att = slot.getAttachment();
+      if (!att) continue;
+      if (att instanceof spine.RegionAttachment) {
+        att.computeWorldVertices(slot.bone, tmp, 0, 2);
+        for (let i = 0; i < 8; i += 2) {
+          const x = tmp[i], y = tmp[i + 1];
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      } else if (att instanceof spine.MeshAttachment) {
+        const need = att.worldVerticesLength;
+        const buf = need > tmp.length ? new Float32Array(need) : tmp;
+        att.computeWorldVertices(slot, 0, need, buf, 0, 2);
+        for (let i = 0; i < need; i += 2) {
+          const x = buf[i], y = buf[i + 1];
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (isFinite(minX) && maxX > minX + 1 && maxY > minY + 1) {
+      bounds = {
+        x: (minX + maxX) * 0.5,
+        y: (minY + maxY) * 0.5,
+        w: Math.max(maxX - minX, 60),
+        h: Math.max(maxY - minY, 60),
+      };
+    } else {
+      bounds = { x: 0, y: 200, w: 400, h: 400 };
+    }
+  }
+
+  function render2DFallback() {
+    if (!ctx2d || !skeleton) return;
+    resize();
+    const W = canvas.width, H = canvas.height;
+    ctx2d.setTransform(1, 0, 0, 1, 0, 0);
+    ctx2d.fillStyle = isDarkBg ? "#090d18" : "#e2e8f0";
+    ctx2d.fillRect(0, 0, W, H);
+    const { x, y, w, h } = bounds;
+    const scale = Math.min((W * 0.80) / Math.max(60, w), (H * 0.80) / Math.max(60, h)) * Math.max(0.2, zoom);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+    const cx = W * 0.5 + panX * dpr;
+    const cy = H * 0.5 + panY * dpr;
+    const tmp = new Float32Array(8);
+    for (const slot of skeleton.drawOrder) {
+      if (!slot.bone.active || slot.color.a <= 0.01) continue;
+      const att = slot.getAttachment();
+      if (!(att instanceof spine.RegionAttachment) || !att.region || !att.region.page) continue;
+      const img = pageImgs.get(att.region.page.name);
+      if (!img) continue;
+      att.computeWorldVertices(slot.bone, tmp, 0, 2);
+      // Spine vertices: 0=BL, 1=UL, 2=UR, 3=BR (wait: region.offset/uvs map in world space)
+      const p0x = cx + (tmp[0] - x) * scale, p0y = cy - (tmp[1] - y) * scale;
+      const p1x = cx + (tmp[2] - x) * scale, p1y = cy - (tmp[3] - y) * scale;
+      const p2x = cx + (tmp[4] - x) * scale, p2y = cy - (tmp[5] - y) * scale;
+      const reg = att.region;
+      const sw = (reg.degrees === 90 || reg.degrees === 270) ? reg.height : reg.width;
+      const sh = (reg.degrees === 90 || reg.degrees === 270) ? reg.width : reg.height;
+      if (sw <= 0 || sh <= 0) continue;
+      ctx2d.save();
+      ctx2d.globalAlpha = Math.max(0, Math.min(1, slot.color.a * att.color.a));
+      const dx1 = p2x - p1x, dy1 = p2y - p1y;
+      const dx2 = p0x - p1x, dy2 = p0y - p1y;
+      ctx2d.transform(dx1 / sw, dy1 / sw, dx2 / sh, dy2 / sh, p1x, p1y);
+      ctx2d.drawImage(img, reg.x, reg.y, sw, sh, 0, 0, sw, sh);
+      ctx2d.restore();
+    }
+    setHud(`Canvas2D · ${curAnim} · 图集 ${texOk}/${texTotal}`);
+  }
+
+  function render() {
+    if (!skeleton) return;
+    if (use2DFallback) {
+      render2DFallback();
+      return;
+    }
+    if (!gl) return;
+    resize();
+    const W = canvas.width, H = canvas.height;
+    gl.viewport(0, 0, W, H);
+    if (isDarkBg) {
+      gl.clearColor(9 / 255, 13 / 255, 24 / 255, 1.0);
+    } else {
+      gl.clearColor(226 / 255, 232 / 255, 240 / 255, 1.0);
+    }
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const { x, y, w, h } = bounds;
+    const aspect = W / Math.max(1, H);
+    const pad = 1.24;
+    const viewH = Math.max(h * pad, (w * pad) / aspect) / Math.max(0.2, zoom);
+    const viewW = viewH * aspect;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+    const panWorldX = (panX * dpr / Math.max(1, W)) * viewW;
+    const panWorldY = (panY * dpr / Math.max(1, H)) * viewH;
+    mvp.ortho2d(x - panWorldX - viewW * 0.5, y + panWorldY - viewH * 0.5, viewW, viewH);
+
+    shader.bind();
+    shader.setUniformi(spine.Shader.SAMPLER, 0);
+    shader.setUniform4x4f(spine.Shader.MVP_MATRIX, mvp.values);
+    batcher.begin(shader);
+    renderer.draw(batcher, skeleton);
+    batcher.end();
+    shader.unbind();
+
+    if (!glErrorReported) {
+      const err = gl.getError();
+      if (err !== 0) {
+        glErrorReported = true;
+        console.warn("[SpineViewer] gl.getError() =", err);
+      }
+    }
+    setHud(`WebGL · ${curAnim} · 图集 ${texOk}/${texTotal} · 双指缩放/拖拽`);
+  }
+
+  function tick(ts) {
+    rafId = requestAnimationFrame(tick);
+    if (!state || !skeleton) return;
+    const dt = lastTs ? Math.min(0.05, Math.max(0, (ts - lastTs) / 1000.0)) : 0.016;
+    lastTs = ts;
+    if (playing) {
+      state.update(dt * speed);
+      state.apply(skeleton);
+      skeleton.updateWorldTransform();
+    }
+    render();
+  }
+
+  async function boot() {
+    try {
+      if (!initRenderer()) return;
+      setHud("正在读取骨骼与图集...");
+      const [skelResp, atlasResp] = await Promise.all([
+        fetch("https://seerskin.local/skel"),
+        fetch("https://seerskin.local/atlas"),
+      ]);
+      if (!skelResp.ok || !atlasResp.ok) {
+        throw new Error("读取 Spine 资源失败 (" + skelResp.status + "/" + atlasResp.status + ")");
+      }
+      const skelBuf = await skelResp.arrayBuffer();
+      const atlasText = await atlasResp.text();
+      disposeAtlas();
+
+      atlas = new spine.TextureAtlas(atlasText);
+      for (const reg of atlas.regions) {
+        if (reg.degrees === 270 && reg.page && reg.page.width > 0 && reg.page.height > 0) {
+          reg.u2 = (reg.x + reg.height) / reg.page.width;
+          reg.v2 = (reg.y + reg.width) / reg.page.height;
+        }
+      }
+      for (const page of atlas.pages) page.setTexture(makeSizedPlaceholder(page));
+
+      const bin = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(atlas));
+      skeletonData = bin.readSkeletonData(new Uint8Array(skelBuf));
+      skeleton = new spine.Skeleton(skeletonData);
+      const sd = new spine.AnimationStateData(skeletonData);
+      sd.defaultMix = 0.1;
+      state = new spine.AnimationState(sd);
+
+      const anims = skeletonData.animations.map(a => a.name);
+      const pick = anims.includes("await") ? "await" : (anims.includes("standby") ? "standby" : (anims.includes("idle") ? "idle" : (anims[0] || "")));
+      curAnim = pick;
+      if (pick) {
+        const animObj = skeletonData.findAnimation(pick);
+        if (animObj) {
+          curDuration = Math.max(0.05, animObj.duration || 1.0);
+          state.setAnimation(0, pick, true);
+          state.apply(skeleton);
+          skeleton.updateWorldTransform();
+        }
+      }
+
+      texOk = 0;
+      texTotal = atlas.pages.length;
+      const texErrors = [];
+      await Promise.all(atlas.pages.map(page => new Promise(resolve => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+          try {
+            if (atlas) {
+              pageImgs.set(page.name, img);
+              if (!use2DFallback && gl) {
+                const tex = new spine.GLTexture(gl, img, false);
+                if (page.width > 0 && page.height > 0) {
+                  const pw = page.width, ph = page.height;
+                  tex.getImage = () => ({ width: pw, height: ph });
+                }
+                page.setTexture(tex);
+              }
+              refreshMeshUVsForPage(page.name);
+              texOk++;
+            }
+          } catch (e) {
+            texErrors.push(page.name + ": " + (e && e.message ? e.message : e));
+          }
+          resolve();
+        };
+        img.onerror = () => {
+          texErrors.push("加载失败: " + page.name);
+          resolve();
+        };
+        img.src = "https://seerskin.local/tex/" + encodeURIComponent(page.name);
+      })));
+
+      console.log("[SpineViewer] loaded pages:", texOk + "/" + texTotal, "anims:", anims.length, "use2D:", use2DFallback);
+      if (texOk === 0 && texTotal > 0) {
+        reportError("所有 Spine 贴图页加载失败: " + texErrors.join("; "));
+      }
+
+      recomputeBounds();
+      render();
+      if (window.AndroidBridge && typeof window.AndroidBridge.onLoaded === "function") {
+        window.AndroidBridge.onLoaded(JSON.stringify(anims), pick);
+      }
+      lastTs = 0;
+      if (!rafId) rafId = requestAnimationFrame(tick);
+    } catch (err) {
+      reportError(err && err.message ? err.message : err);
+    }
+  }
+
+  // Touch pan & pinch-zoom
+  const pointers = new Map();
+  let lastPinchDist = 0;
+  let lastCenter = null;
+  canvas.addEventListener("pointerdown", (e) => {
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    canvas.setPointerCapture(e.pointerId);
+    if (pointers.size === 2) {
+      const pts = Array.from(pointers.values());
+      lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      lastCenter = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+    }
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 1) {
+      panX += e.clientX - prev.x;
+      panY += e.clientY - prev.y;
+      render();
+    } else if (pointers.size === 2) {
+      const pts = Array.from(pointers.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const center = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+      if (lastPinchDist > 5) {
+        zoom = Math.max(0.25, Math.min(4.5, zoom * (dist / lastPinchDist)));
+      }
+      if (lastCenter) {
+        panX += center.x - lastCenter.x;
+        panY += center.y - lastCenter.y;
+      }
+      lastPinchDist = dist;
+      lastCenter = center;
+      render();
+    }
+  });
+  const endPtr = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) {
+      lastPinchDist = 0;
+      lastCenter = null;
+    }
+  };
+  canvas.addEventListener("pointerup", endPtr);
+  canvas.addEventListener("pointercancel", endPtr);
+
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => render()).observe(document.body);
+  }
+  window.addEventListener("resize", render);
+
+  window.SeerSpine = {
+    setAnim(name) {
+      if (!state || !skeletonData || !name) return;
+      const animObj = skeletonData.findAnimation(name);
+      if (!animObj) return;
+      curAnim = name;
+      curDuration = Math.max(0.05, animObj.duration || 1.0);
+      state.setAnimation(0, name, true);
+      state.apply(skeleton);
+      skeleton.updateWorldTransform();
+      recomputeBounds();
+      render();
+    },
+    setPlaying(p) {
+      playing = !!p;
+    },
+    setSpeed(s) {
+      speed = Math.max(0.1, Number(s) || 1.0);
+    },
+    setBg(dark) {
+      isDarkBg = !!dark;
+      document.documentElement.style.background = isDarkBg ? "#090d18" : "#e2e8f0";
+      document.body.style.background = isDarkBg ? "#090d18" : "#e2e8f0";
+      render();
+    },
+    seekRatio(r) {
+      if (!state) return;
+      const tr = state.getCurrent(0);
+      if (!tr) return;
+      tr.trackTime = Math.max(0, Math.min(1, Number(r) || 0)) * curDuration;
+      state.apply(skeleton);
+      skeleton.updateWorldTransform();
+      render();
+    },
+    resetView() {
+      zoom = 1.0;
+      panX = 0;
+      panY = 0;
+      render();
+    },
+  };
+
+  window.addEventListener("DOMContentLoaded", boot);
+})();
+</script>
+</body>
+</html>

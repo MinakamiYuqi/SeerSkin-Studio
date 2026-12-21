@@ -38,6 +38,34 @@ GAME_VIDEO_PREFIX = "pgame_videos_"
 # PetAnimPackage ppets_<id> bundles at/below this manifest size are empty shells (no texture / no clip sequences)
 EMPTY_SHELL_MAX_BYTES = 16384
 
+SPECIAL_MODEL_NOTES: Dict[str, str] = {
+    "2900500": "疑似混元天尊废案（未实装变形皮肤建模）",
+    "15823": "疑似奥菲利娅剧情立绘（独立活动包）",
+    "5357": "旧圣雷（圣霆雷伊 / 雷伊废案）",
+    "5525": "疑似卡修斯废案",
+    "5528": "疑似布莱克废案",
+    "15003": "疑似机械塔克林剧情废案（独立旧建模）",
+    "9999": "初代经典雷伊 / 2009 原版纪念建模",
+    "13311": "圣光灵神 SP（特殊形态）",
+    "5818": "绝版剧情对决建模（怒雷神裁·雷伊）",
+    "5819": "绝版剧情对决建模（灭战神决·盖亚）",
+    "5826": "绝版剧情建模（至高真神）",
+    "5830": "绝版剧情对决建模（宿命的对决·雷伊）",
+    "5831": "绝版剧情对决建模（宿命的对决·盖亚）",
+    "15767": "官服号段错位旧包（实为 #1400573 黑猫惊魂·佩特菲德皮肤动画，非帕斯裟帝）",
+    "15794": "官服号段错位旧包（仅129帧待机展示建模；真正卡布达巨人在 #5794 / #11400768）",
+    "15795": "官服号段错位旧包（实为 #1400390 墨影星魂皮肤动画，非神裁·雷伊）",
+    "15796": "官服号段错位旧包（早年测试皮肤建模，非神决·盖亚）",
+    "15818": "官服号段错位旧包（实为 #1400612 布蕾里克皮肤动画；真正怒雷神裁·雷伊在 #5818）",
+    "15819": "官服号段错位旧包（早年测试皮肤建模；真正灭战神决·盖亚在 #5819）",
+    "15820": "官服号段错位旧包（带专属技能序列的红袍BOSS建模，非星光·纳多雷）",
+    "15821": "官服号段错位旧包（同批81帧蓝底座建模，疑似王之查尔顿，非巡航赛尔）",
+    "15822": "81帧蓝底座迷你建模（超算鲁比克同批活动底座）",
+    "15824": "81帧蓝底座迷你建模（对神兵器肯扎特同批活动底座）",
+    "15825": "81帧蓝底座迷你建模（镇魂约凡撒同批活动底座；原版剧情建模在 #5825）",
+    "15827": "81帧蓝底座迷你建模（命运玛酷索同批活动底座）",
+}
+
 _THUMB_RENDER_SEM = threading.Semaphore(2)
 _THUMB_LOCKS_GUARD = threading.Lock()
 _THUMB_PID_LOCKS: Dict[str, threading.Lock] = {}
@@ -796,6 +824,8 @@ class SkinEngine:
             pid_s = str(pid)
             ent = monsters.get(pid)
             parent_ent = transform_parent.get(pid)
+            if parent_ent is None and 290_000_000 <= pid < 300_000_000:
+                parent_ent = monsters.get(pid - 290_000_000)
             if ent:
                 display_name = ent.name
             elif parent_ent:
@@ -810,7 +840,9 @@ class SkinEngine:
                 elif 1_900_000 <= pid < 2_000_000:
                     base_alt = monsters.get(pid - 500_000)
                 elif 2_900_000 <= pid < 3_000_000:
-                    base_alt = monsters.get(pid - 1_500_000)
+                    _cand = monsters.get(pid - 1_500_000)
+                    if _cand is not None and _cand.transform > 0:
+                        base_alt = _cand
                 elif 190_000_000 <= pid < 200_000_000:
                     base_alt = monsters.get(pid - 190_000_000)
                 elif 14_000_000 <= pid < 15_000_000:
@@ -823,7 +855,7 @@ class SkinEngine:
                 elif base_minus:
                     display_name = f"{base_minus.name}（特殊/SP）"
                 elif base_alt:
-                    display_name = f"{base_alt.name}（特殊形态）"
+                    display_name = f"{base_alt.name}（特殊建模）"
                 else:
                     display_name = f"特殊模型 #{pid_s}"
 
@@ -868,7 +900,6 @@ class SkinEngine:
             is_unique_event_boss = (10000 <= pid < 20000 and ent is not None and bool(p_hit))
             is_special_model = (5001 <= pid <= 6000) or is_unlisted_anim or is_unique_event_boss
 
-            has_head_asset = bool(head_m.find_asset(hs.HEAD_ASSET_FMT % pid_s))
             has_tl_bundle = any(
                 pet_m.bundle_by_name.get(f"{pfx}{pid_s}") or pet_m.bundle_by_name.get(f"{pfx}{pid_s}.bundle")
                 for pfx in ("pskilltimeline_spines_", "pskilltimeline_videos_", "pgame_videos_")
@@ -878,7 +909,6 @@ class SkinEngine:
                 and not is_special_model
                 and not is_ui_flypet
                 and not p_hit
-                and not has_head_asset
                 and not has_tl_bundle
                 and real_id == 0
             )
@@ -927,6 +957,9 @@ class SkinEngine:
             elif real_id > 0 and _has_cached_head(real_id):
                 avatar_src = f"/api/head/{real_id}"
                 avatar_kind = "head_real"
+            elif parent_ent is not None and _has_cached_head(parent_ent.pet_id):
+                avatar_src = f"/api/head/{parent_ent.pet_id}"
+                avatar_kind = "head_real"
             else:
                 avatar_src = ""
                 avatar_kind = "none"
@@ -935,6 +968,7 @@ class SkinEngine:
                 {
                     "id": pid_s,
                     "name": display_name,
+                    "special_note": SPECIAL_MODEL_NOTES.get(pid_s, ""),
                     "real_id": real_id,
                     "real_id_name": real_id_name,
                     "has_real_id_conflict": has_real_id_conflict,
@@ -1183,8 +1217,23 @@ class SkinEngine:
                 # Preserve original target bundle before first modification
                 orig_pet_bak = ge.preserve_original_bundle(self.data_root, PET_PKG, t_bundle.fhash, t_dpath)
 
+                # If source skin itself was replaced via normal `swap`, read clean original backup to prevent cyclic bugs;
+                # if it carries `builtin_skin` / `recolor`, inherit its live custom bundle directly!
+                src_read_path = s_dpath
+                prev_src_rec = next(
+                    (r for r in records if r.get("package") == PET_PKG and r.get("bundle_name") == s_bundle.name),
+                    None,
+                )
+                if prev_src_rec and prev_src_rec.get("kind") == "swap":
+                    bak_rel = prev_src_rec.get("orig_bundle") or ""
+                    bak_abs = os.path.join(self.data_root, "backup", bak_rel) if bak_rel else ""
+                    if bak_abs and os.path.isfile(bak_abs):
+                        src_read_path = bak_abs
+                elif prev_src_rec and prev_src_rec.get("kind") in ("builtin_skin", "recolor"):
+                    log(f"[模型] 皮肤 #{eff_skin_pid} 已启用自制外观，将直接继承该自制模型")
+
                 log(f"[模型] 目标 #{target_pid} ({t_bundle.name}) <- 皮肤 #{eff_skin_pid} ({s_bundle.name})")
-                with open(s_dpath, "rb") as f:
+                with open(src_read_path, "rb") as f:
                     src_bytes = f.read()
 
                 new_pet_bytes = self.retarget_pet_bundle_bytes(
@@ -1231,6 +1280,16 @@ class SkinEngine:
                                     head_live_bytes[th_bundle.name] = f.read()
                             with open(sh_dpath, "rb") as f:
                                 sh_bytes = f.read()
+                            prev_src_head_rec = next(
+                                (r for r in records if r.get("package") == HEAD_PKG and str(r.get("target_pid")) == str(sh_pid_eff)),
+                                None,
+                            )
+                            if prev_src_head_rec and prev_src_head_rec.get("kind") == "swap":
+                                hbak_rel = prev_src_head_rec.get("orig_bundle") or ""
+                                hbak_abs = os.path.join(self.data_root, "backup", hbak_rel) if hbak_rel else ""
+                                if hbak_abs and os.path.isfile(hbak_abs):
+                                    with open(hbak_abs, "rb") as f:
+                                        sh_bytes = f.read()
                             # If target and skin share the same head bundle, read from current live bytes
                             if sh_bundle.name == th_bundle.name:
                                 sh_bytes = head_live_bytes[th_bundle.name]
@@ -2589,6 +2648,21 @@ class SkinEngine:
             if hit:
                 candidate_pet_bundles.append(hit[1])
                 seen_bn.add(hit[1].name)
+                try:
+                    rec = pet_m.find_asset_record(hit[0])
+                    if rec:
+                        for bid in rec.depend_ids:
+                            dep_b = pet_m.bundles[bid] if 0 <= bid < len(pet_m.bundles) else None
+                            if dep_b and "share_assets_swf" in dep_b.name.lower() and dep_b.name not in seen_bn:
+                                candidate_pet_bundles.append(dep_b)
+                                seen_bn.add(dep_b.name)
+                except Exception:
+                    pass
+                for dep_nm in (f"petanimpackage_share_assets_swf_{eff_pid}.bundle", f"petanimpackage_share_assets_swf_{eff_pid}"):
+                    dep_b = pet_m.bundle_by_name.get(dep_nm)
+                    if dep_b and dep_b.name not in seen_bn:
+                        candidate_pet_bundles.append(dep_b)
+                        seen_bn.add(dep_b.name)
 
             if include_skilltimeline:
                 for check_id in dict.fromkeys((pid, eff_pid)):
@@ -2662,6 +2736,50 @@ class SkinEngine:
             "resolved": resolved,
             "not_found": not_found,
             "not_found_reasons": not_found_reasons,
+        }
+
+    def inspect_special_anim_cache_summary(self, game_root: str) -> Dict[str, Any]:
+        """Count uncached playable special models (`is_special_model && has_anim`) & download bytes."""
+        norm = ge.normalize_game_root(game_root)
+        if not norm:
+            return {"total": 0, "cached": 0, "count": 0, "pids": [], "bytes": 0}
+        cat = self.get_monster_catalog(norm)
+        _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
+        _, pet_cdir = ym.package_dirs(norm, PET_PKG)
+        sp_anim = [it for it in cat if it.get("is_special_model") and it.get("has_anim")]
+        uncached_pids: List[str] = []
+        total_bytes = 0
+        cached_cnt = 0
+        for it in sp_anim:
+            if it.get("has_model") or it.get("model_kind") in ("skilltimeline", "real_id"):
+                cached_cnt += 1
+                continue
+            pid_s = str(it["id"])
+            uncached_pids.append(pid_s)
+            hit = pet_m.find_asset(PET_PREFAB_FMT % pid_s)
+            if not hit:
+                continue
+            pb = hit[1]
+            _, dp, _ = ym.bundle_cache_paths(pet_cdir, pb.fhash)
+            if not os.path.isfile(dp):
+                total_bytes += int(pb.fsize)
+            rec = pet_m.find_asset_record(hit[0])
+            if rec:
+                seen_dep: set[str] = set()
+                for bid in rec.depend_ids:
+                    if 0 <= bid < len(pet_m.bundles):
+                        db = pet_m.bundles[bid]
+                        if "share_assets_swf" in db.name.lower() and db.name not in seen_dep:
+                            seen_dep.add(db.name)
+                            _, ddp, _ = ym.bundle_cache_paths(pet_cdir, db.fhash)
+                            if not os.path.isfile(ddp):
+                                total_bytes += int(db.fsize)
+        return {
+            "total": len(sp_anim),
+            "cached": cached_cnt,
+            "count": len(uncached_pids),
+            "pids": uncached_pids,
+            "bytes": total_bytes,
         }
 
     def _fetch_official_manifest(self, package: str, version: str, timeout: float = 8.0) -> Optional[ym.ParsedManifest]:

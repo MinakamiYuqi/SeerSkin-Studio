@@ -28,6 +28,17 @@ object NativeCodec {
     ): ByteArray
 
     @JvmStatic
+    external fun astcDecodeDownsampled(
+        astcBytes: ByteArray,
+        width: Int,
+        height: Int,
+        blockW: Int,
+        blockH: Int,
+        flipVertical: Boolean,
+        downsampleFactor: Int,
+    ): ByteArray
+
+    @JvmStatic
     external fun astcEncode(
         rgbaBytes: ByteArray,
         width: Int,
@@ -59,11 +70,32 @@ object NativeCodec {
         width: Int,
         height: Int,
         unityTexFormat: Int,
+        premultiplyAlpha: Boolean = false,
+        maxDim: Int = 0,
     ): Bitmap {
+        var factor = 1
+        if (maxDim > 0 && maxOf(width, height) > maxDim) {
+            while (factor < 8 && maxOf(width / factor, height / factor) > maxDim) {
+                val next = factor * 2
+                if (width >= next && height >= next && (width % next) == 0 && (height % next) == 0) {
+                    factor = next
+                } else {
+                    break
+                }
+            }
+        }
+        val astc = astcBlockSize(unityTexFormat)
+        var outW = width
+        var outH = height
         val rgba: ByteArray = when {
-            astcBlockSize(unityTexFormat) != null -> {
-                val (bw, bh) = astcBlockSize(unityTexFormat)!!
-                astcDecode(rawBytes, width, height, bw, bh, true)
+            astc != null -> {
+                if (factor > 1) {
+                    outW = width / factor
+                    outH = height / factor
+                    astcDecodeDownsampled(rawBytes, width, height, astc.first, astc.second, true, factor)
+                } else {
+                    astcDecode(rawBytes, width, height, astc.first, astc.second, true)
+                }
             }
             unityTexFormat == 4 -> { // RGBA32
                 flipVerticalRgba(rawBytes, width, height)
@@ -86,8 +118,22 @@ object NativeCodec {
             }
             else -> throw IllegalArgumentException("暂不支持的 Unity 纹理格式 ID=$unityTexFormat")
         }
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        if (premultiplyAlpha) {
+            UnityFsBundle.premultiplyRgbaInPlace(rgba)
+        }
+        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        if (!premultiplyAlpha) {
+            bmp.isPremultiplied = false
+        }
         bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+        if (astc == null && maxDim > 0 && maxOf(outW, outH) > maxDim) {
+            val scale = maxDim.toFloat() / maxOf(outW, outH).toFloat()
+            val nw = maxOf(1, (outW * scale).toInt())
+            val nh = maxOf(1, (outH * scale).toInt())
+            val scaled = Bitmap.createScaledBitmap(bmp, nw, nh, true)
+            if (scaled !== bmp) bmp.recycle()
+            return scaled
+        }
         return bmp
     }
 

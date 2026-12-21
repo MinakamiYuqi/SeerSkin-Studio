@@ -610,7 +610,7 @@ def get_sumo_catalog(game_root: str) -> Dict[str, Any]:
         else:
             name = d_row["name"] if d_row else f"特殊团子 ({key})"
             stage = "sp"
-            stage_label = "特殊形态"
+            stage_label = "特殊建模"
             portrait_id = ""
             tag = "特殊"
 

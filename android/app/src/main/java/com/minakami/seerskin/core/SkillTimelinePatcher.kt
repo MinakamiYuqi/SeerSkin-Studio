@@ -81,6 +81,43 @@ object SkillTimelinePatcher {
     }
 
     @Suppress("UNCHECKED_CAST")
+    fun extractFirstVideoMp4(bundle: UnityFsBundle.Bundle): Pair<VideoClipMeta, ByteArray>? {
+        val resNode = bundle.findNodeBySuffix(".resource") ?: return null
+        val resData = resNode.data
+        val sfRaw = bundle.mainSerializedNode().data
+        val sf = UnityFsBundle.parseSerializedFile(sfRaw)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(sfRaw)
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_VIDEO_CLIP) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            val tt = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            val er = (tt["m_ExternalResources"] as? Map<String, Any?>) ?: continue
+            val off = ((er["m_Offset"] as? Number)?.toLong() ?: 0L).toInt()
+            val sz = ((er["m_Size"] as? Number)?.toLong() ?: 0L).toInt()
+            if (sz <= 0 || off < 0 || off + sz > resData.size) continue
+            val chunk = resData.copyOfRange(off, off + sz)
+            if (!Mp4SpeedPatcher.isValidMp4(chunk)) continue
+            val fps = ((tt["m_FrameRate"] as? Number)?.toDouble() ?: 29.97).let { if (it > 0) it else 29.97 }
+            val frames = (tt["m_FrameCount"] as? Number)?.toInt() ?: 0
+            val w = ((tt["Width"] as? Number)?.toInt() ?: (tt["m_ProxyWidth"] as? Number)?.toInt() ?: 1920)
+            val h = ((tt["Height"] as? Number)?.toInt() ?: (tt["m_ProxyHeight"] as? Number)?.toInt() ?: 1080)
+            val dur = if (frames > 0 && fps > 0) round((frames / fps) * 100.0) / 100.0 else 0.0
+            val meta = VideoClipMeta(
+                clipName = tt["m_Name"] as? String ?: "",
+                width = w,
+                height = h,
+                fps = round(fps * 100.0) / 100.0,
+                frames = frames,
+                durationSec = dur,
+                sizeBytes = sz.toLong(),
+                offset = off.toLong(),
+            )
+            return meta to chunk
+        }
+        return null
+    }
+
+    @Suppress("UNCHECKED_CAST")
     fun patchVideoBundleSpeed(
         origBundleBytes: ByteArray,
         speed: Double,

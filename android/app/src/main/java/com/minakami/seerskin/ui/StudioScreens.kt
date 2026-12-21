@@ -22,6 +22,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.minakami.seerskin.BuildConfig
 import com.minakami.seerskin.core.AndroidSkinEngine
 import com.minakami.seerskin.storage.StorageBridge
 import com.minakami.seerskin.storage.WirelessPairingService
@@ -216,9 +218,10 @@ fun StudioMainScreen(vm: StudioViewModel) {
                         colors = CardDefaults.cardColors(containerColor = BgCard),
                         border = BorderStroke(1.dp, BorderBlue),
                         shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.widthIn(min = 260.dp, max = 340.dp),
                     ) {
                         Column(
-                            modifier = Modifier.padding(24.dp),
+                            modifier = Modifier.padding(22.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             CircularProgressIndicator(color = AccentBlue)
@@ -226,8 +229,27 @@ fun StudioMainScreen(vm: StudioViewModel) {
                             Text(
                                 vm.busyMessage.ifEmpty { "处理中，请稍候..." },
                                 color = TextPrimary,
-                                fontSize = 13.5.sp,
+                                fontSize = 13.sp,
                             )
+                            val prog = vm.specialPullProgress
+                            if (prog != null && prog.second > 0) {
+                                Spacer(Modifier.height(10.dp))
+                                LinearProgressIndicator(
+                                    progress = { (prog.first.toFloat() / prog.second.toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = AccentTeal,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "已完成 ${prog.first} / ${prog.second} 只",
+                                    fontSize = 11.5.sp,
+                                    color = TextSec,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(onClick = { vm.cancelCurrentBatch() }) {
+                                    Text("取消拉取", color = AccentDanger, fontSize = 12.sp)
+                                }
+                            }
                         }
                     }
                 }
@@ -237,6 +259,66 @@ fun StudioMainScreen(vm: StudioViewModel) {
 
     if (vm.showNoticeDialog) {
         NoticeModalDialog(vm)
+    }
+
+    if (vm.showSpecialPullPrompt) {
+        val summary = vm.specialSummary
+        if (summary != null && summary.uncachedPids.isNotEmpty()) {
+            SpecialPullPromptDialog(summary = summary, vm = vm)
+        }
+    }
+}
+
+@Composable
+private fun SpecialPullPromptDialog(
+    summary: AndroidSkinEngine.SpecialCacheSummary,
+    vm: StudioViewModel,
+) {
+    var dontAskAgain by remember { mutableStateOf(false) }
+    val sizeMb = summary.uncachedBytes / (1024.0 * 1024.0)
+    val sizeText = if (sizeMb >= 1.0) "%.1f MB".format(sizeMb) else "${summary.uncachedBytes / 1024} KB"
+
+    Dialog(onDismissRequest = { vm.dismissSpecialPullPrompt(dontAskAgain) }) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = BgCard),
+            border = BorderStroke(1.dp, AccentTeal),
+            shape = RoundedCornerShape(18.dp),
+        ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "🌟 一键拉取有演出的特殊模型？",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.5.sp,
+                    color = TextPrimary,
+                )
+                Text(
+                    "检测到本地共有 ${summary.uncachedPids.size} 只包含完整演出的特殊/隐藏模型尚未缓存（约 $sizeText，已自动剔除无演出空壳）。\n拉取后即可在图鉴直接显示全部真身图并点开「🎬 演出」试看动作！",
+                    fontSize = 12.5.sp,
+                    color = TextSec,
+                    lineHeight = 18.sp,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { dontAskAgain = !dontAskAgain },
+                ) {
+                    Checkbox(checked = dontAskAgain, onCheckedChange = { dontAskAgain = it })
+                    Text("不再自动询问（可随时在「特殊/隐藏」页手动拉取）", fontSize = 11.5.sp, color = TextSec)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { vm.dismissSpecialPullPrompt(dontAskAgain) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("暂不拉取", fontSize = 12.5.sp) }
+                    Button(
+                        onClick = { vm.pullAllUncachedSpecialModels() },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("一键全部拉取", fontSize = 12.5.sp) }
+                }
+            }
+        }
     }
 }
 
@@ -292,7 +374,7 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                                 shape = RoundedCornerShape(6.dp),
                             ) {
                                 Text(
-                                    "SeerSkin Studio Android v1.2.0",
+                                    "SeerSkin Studio Android v${BuildConfig.VERSION_NAME}",
                                     color = Color(0xFF5EEAD4),
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
@@ -338,9 +420,21 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                         lineHeight = 18.sp,
                     )
                     Text(
-                        "• 手动/自动拉取缓存（v1.2.0 新增）：「自由换肤」新增官服 CDN 手动拉取缓存（支持隐藏/测试序号批量拉取），换肤遇到未缓存精灵自动从官服下载并自动解析复用本体 real_id！",
+                        "• 演出实时预览与全分类图鉴（v1.2.2 新增）：支持图鉴内直接点击「🎬 演出」观看 FTRuntime 60FPS、Spine 4.0 与技能视频演出；补齐全部 12 项图鉴筛选（含仅配置 / UI飞宠 / 活动BOSS / 复用原模型 / 无演出空壳 / 未缓存）、25 条特殊建模备注与关键词搜索、特殊建模一键批量拉取，并修复 #290004950 头像显示与自制皮肤二次替换继承问题！",
                         fontSize = 12.5.sp,
                         color = AccentTeal,
+                        lineHeight = 18.sp,
+                    )
+                    Text(
+                        "• 特殊/隐藏图鉴与真身截图（v1.2.1）：新增「🌟 特殊/隐藏」专属筛选与 6 大子标签，自动反查中文名、原生渲染第 0 帧真身缩略图、识别 43 个无演出空壳模型及活动号实调冲突，图鉴默认倒序查看并支持正/倒序切换！",
+                        fontSize = 12.5.sp,
+                        color = TextSec,
+                        lineHeight = 18.sp,
+                    )
+                    Text(
+                        "• 手动/自动拉取缓存（v1.2.0）：「自由换肤」新增官服 CDN 手动拉取缓存（支持隐藏/测试序号批量拉取），换肤遇到未缓存精灵自动从官服下载并自动解析复用本体 real_id！",
+                        fontSize = 12.5.sp,
+                        color = TextSec,
                         lineHeight = 18.sp,
                     )
                     Text(
@@ -378,6 +472,7 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SwapCatalogTab(vm: StudioViewModel) {
     var targetPid by remember { mutableStateOf("") }
@@ -387,27 +482,25 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
     var syncHead by remember { mutableStateOf(true) }
     var pairTransform by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf("cached") } // cached | all | skin | transform
+    var filterMode by remember { mutableStateOf("cached") } // cached | special | spine | skin | transform | all
+    var specialSubFilter by remember { mutableStateOf("all") } // all | 5000 | 10000 | duel | shadow | noanim
+    var displayLimit by remember { mutableIntStateOf(120) }
+    var previewDialogPet by remember { mutableStateOf<Pair<String, AndroidSkinEngine.PetCatalogItem?>?>(null) }
+    var animPreviewPid by remember { mutableStateOf<String?>(null) }
 
     val targetItem = remember(targetPid, vm.catalog) { vm.catalog.firstOrNull { it.id == targetPid.trim() } }
     val skinItem = remember(skinPid, vm.catalog) { vm.catalog.firstOrNull { it.id == skinPid.trim() } }
 
-    val filtered = remember(vm.catalog, searchQuery, filterMode) {
-        val q = searchQuery.trim().lowercase()
-        vm.catalog.asSequence()
-            .filter {
-                when (filterMode) {
-                    "cached" -> it.cached
-                    "spine" -> it.modelKind == "skilltimeline"
-                    "skin" -> it.isSkinRange
-                    "transform" -> it.transform > 0
-                    else -> true
-                }
-            }
-            .filter { q.isEmpty() || it.id.contains(q) || it.name.lowercase().contains(q) }
-            .take(120)
-            .toList()
+    val (filteredAll, specialCounts) = remember(vm.catalog, searchQuery, filterMode, specialSubFilter, vm.catalogOrderDesc) {
+        AndroidSkinEngine.filterAndSortCatalog(
+            items = vm.catalog,
+            query = searchQuery,
+            filterMode = filterMode,
+            specialSubFilter = specialSubFilter,
+            descOrder = vm.catalogOrderDesc,
+        )
     }
+    val filtered = remember(filteredAll, displayLimit) { filteredAll.take(displayLimit) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -423,46 +516,90 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("自由换肤", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = targetPid,
-                            onValueChange = { targetPid = it },
-                            label = { Text("目标精灵 ID") },
-                            placeholder = { Text("如 4422") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            supportingText = {
-                                Text(
-                                    targetItem?.let {
-                                        when {
-                                            it.modelKind == "real_id" -> "${it.name} · 复用 #${it.realId}"
-                                            it.cached -> "${it.name} · 已缓存"
-                                            else -> "${it.name} · 未缓存(换肤自动拉取)"
-                                        }
-                                    } ?: "输入或下方点选"
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                PetAvatarBox(
+                                    pid = targetPid.trim(),
+                                    item = targetItem,
+                                    vm = vm,
+                                    boxSize = 40.dp,
+                                    onClick = if (targetPid.trim().isNotEmpty()) {
+                                        { previewDialogPet = targetPid.trim() to targetItem }
+                                    } else {
+                                        null
+                                    },
                                 )
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = skinPid,
-                            onValueChange = { skinPid = it },
-                            label = { Text("皮肤外观 ID") },
-                            placeholder = { Text("如 4468") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            supportingText = {
                                 Text(
-                                    skinItem?.let {
-                                        when {
-                                            it.modelKind == "real_id" -> "${it.name} · 复用 #${it.realId}(自动解析)"
-                                            it.cached -> "${it.name} · 已缓存"
-                                            else -> "${it.name} · 未缓存(换肤自动拉取)"
-                                        }
-                                    } ?: "未缓存也可自动拉取"
+                                    text = targetItem?.name ?: "目标预览",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextSec,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
+                            }
+                            OutlinedTextField(
+                                value = targetPid,
+                                onValueChange = { targetPid = it },
+                                label = { Text("目标精灵 ID") },
+                                placeholder = { Text("如 4422") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                supportingText = {
+                                    Text(
+                                        targetItem?.let { describeItemShort(it) } ?: "输入或下方点选",
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                PetAvatarBox(
+                                    pid = skinPid.trim(),
+                                    item = skinItem,
+                                    vm = vm,
+                                    boxSize = 40.dp,
+                                    onClick = if (skinPid.trim().isNotEmpty()) {
+                                        { previewDialogPet = skinPid.trim() to skinItem }
+                                    } else {
+                                        null
+                                    },
+                                )
+                                Text(
+                                    text = skinItem?.name ?: "皮肤预览",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextSec,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            OutlinedTextField(
+                                value = skinPid,
+                                onValueChange = { skinPid = it },
+                                label = { Text("皮肤外观 ID") },
+                                placeholder = { Text("如 4468") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                supportingText = {
+                                    Text(
+                                        skinItem?.let { describeItemShort(it, forSkin = true) } ?: "未缓存也可自动拉取",
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
 
                     if (targetItem != null && targetItem.transform > 0) {
@@ -522,7 +659,7 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                         value = cachePidsInput,
                         onValueChange = { cachePidsInput = it },
                         label = { Text("输入精灵序号（逗号或空格分隔）") },
-                        placeholder = { Text("如 15003, 4946") },
+                        placeholder = { Text("如 15003, 5357, 15823") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -553,27 +690,124 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索本地实时图鉴（共 ${vm.catalog.size} 只，输入中文名或序号）") },
+                    onValueChange = {
+                        searchQuery = it
+                        displayLimit = 120
+                    },
+                    placeholder = { Text("搜索本地图鉴（中文名/序号/备注，如 雷伊 / 废案 / 5357）") },
                     leadingIcon = { Icon(Icons.Default.Search, null) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        "cached" to "已缓存",
-                        "spine" to "Spine演出",
-                        "all" to "全部",
-                        "skin" to "皮肤",
-                        "transform" to "含变形",
-                    ).forEach { (key, lbl) ->
-                        FilterChip(
-                            selected = filterMode == key,
-                            onClick = { filterMode = key },
-                            label = { Text(lbl, fontSize = 11.5.sp) },
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val tabs = listOf(
+                            "cached" to "已缓存",
+                            "uncached" to "未缓存",
+                            "special" to "🌟 特殊/隐藏",
+                            "spine" to "✨ Spine演出",
+                            "skin" to "精灵皮肤",
+                            "transform" to "含变形",
+                            "boss" to "活动/BOSS",
+                            "real_id" to "复用原模型",
+                            "ui_flypet" to "UI飞宠",
+                            "config_only" to "仅配置",
+                            "noanim" to "无演出空壳",
+                            "all" to "全部",
                         )
+                        items(tabs, key = { it.first }) { (key, lbl) ->
+                            FilterChip(
+                                selected = filterMode == key,
+                                onClick = {
+                                    filterMode = key
+                                    displayLimit = 120
+                                },
+                                label = { Text(lbl, fontSize = 11.5.sp, maxLines = 1) },
+                            )
+                        }
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            vm.toggleCatalogOrder()
+                            displayLimit = 120
+                        },
+                        label = {
+                            Text(
+                                if (vm.catalogOrderDesc) "⬇ 倒序" else "⬆ 正序",
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                            )
+                        },
+                    )
+                }
+
+                if (filterMode == "special") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val subTabs = listOf(
+                            "all" to "全部有演出 (${specialCounts.all})",
+                            "5000" to "5001~6000 绝版隐藏 (${specialCounts.range5000})",
+                            "10000" to "10000+ 特殊BOSS·联动 (${specialCounts.range10000})",
+                            "duel" to "绝版对决·神裁 (${specialCounts.duel})",
+                            "shadow" to "分身·幻影 (${specialCounts.shadow})",
+                            "noanim" to "🚫 无演出空壳 (${specialCounts.noanim})",
+                        )
+                        items(subTabs, key = { it.first }) { (key, lbl) ->
+                            FilterChip(
+                                selected = specialSubFilter == key,
+                                onClick = {
+                                    specialSubFilter = key
+                                    displayLimit = 120
+                                },
+                                label = { Text(lbl, fontSize = 11.sp, maxLines = 1) },
+                            )
+                        }
+                    }
+
+                    val spSummary = vm.specialSummary
+                    if (spSummary != null && spSummary.uncachedPids.isNotEmpty() && vm.gameValid) {
+                        val mb = spSummary.uncachedBytes / (1024.0 * 1024.0)
+                        val szStr = if (mb >= 1.0) "%.1f MB".format(mb) else "${spSummary.uncachedBytes / 1024} KB"
+                        Surface(
+                            color = Color(0xFF132238),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "有 ${spSummary.uncachedPids.size} 只特殊模型未缓存（约 $szStr），拉取后可预览全部真身图与演出",
+                                    fontSize = 11.5.sp,
+                                    color = Color(0xFFCCFBF1),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                FilledTonalButton(
+                                    onClick = { vm.pullAllUncachedSpecialModels() },
+                                    enabled = !vm.isBusy,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) { Text("📥 一键全部拉取", fontSize = 11.5.sp, maxLines = 1) }
+                            }
+                        }
                     }
                 }
+
+                Text(
+                    "共匹配 ${filteredAll.size} 只（当前显示 ${filtered.size}）",
+                    fontSize = 11.5.sp,
+                    color = TextSec,
+                )
             }
         }
 
@@ -581,7 +815,7 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
             item {
                 Text(
                     if (!vm.gameValid) "请先在右下角「权限设置」完成授权以读取本地图鉴。"
-                    else "没有匹配的精灵（可切换到「全部」或先在游戏图鉴中查看精灵以生成本地缓存）。",
+                    else "没有匹配的精灵（可切换到「全部」或输入序号手动拉取缓存）。",
                     color = TextSec,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(16.dp),
@@ -589,61 +823,298 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
             }
         } else {
             items(filtered, key = { it.id }) { pet ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = BgCard),
-                    border = BorderStroke(1.dp, BorderBlue),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                PetCatalogCard(
+                    pet = pet,
+                    vm = vm,
+                    onPickTarget = { targetPid = pet.id },
+                    onPickSkin = { skinPid = pet.id },
+                    onPullCache = { vm.cachePetsFromCdn(pet.id, true) },
+                    onPreviewAvatar = { previewDialogPet = pet.id to pet },
+                    onPreviewAnim = { animPreviewPid = pet.id },
+                )
+            }
+            if (filtered.size < filteredAll.size) {
+                item {
+                    OutlinedButton(
+                        onClick = { displayLimit += 120 },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    pet.name,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("#${pet.id}", fontSize = 12.sp, color = TextSec, fontFamily = FontFamily.Monospace)
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                when (pet.modelKind) {
-                                    "skilltimeline" -> SmallBadge("Spine已缓存", Color(0xFF38BDF8), Color(0x2238BDF8))
-                                    "ppets" -> SmallBadge("已缓存", Color(0xFF4ADE80), Color(0x224ADE80))
-                                    "real_id" -> SmallBadge("复用 #${pet.realId}", AccentAmber, Color(0x22F59E0B))
-                                }
-                                if (pet.transform > 0) {
-                                    SmallBadge("变形 #${pet.transform}", AccentTeal, Color(0x2214B8A6))
-                                }
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (!pet.cached && pet.modelKind != "real_id") {
-                                OutlinedButton(
-                                    onClick = { vm.cachePetsFromCdn(pet.id, true) },
-                                    enabled = vm.gameValid && !vm.isBusy,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                ) { Text("拉取", fontSize = 11.5.sp) }
-                            }
-                            OutlinedButton(
-                                onClick = { targetPid = pet.id },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            ) { Text("设为目标", fontSize = 12.sp) }
-                            FilledTonalButton(
-                                onClick = { skinPid = pet.id },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            ) { Text("设为皮肤", fontSize = 12.sp) }
+                        Text("加载更多（还有 ${filteredAll.size - filtered.size} 只）", fontSize = 12.5.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    val activePreview = previewDialogPet
+    if (activePreview != null) {
+        val (pPid, pItem) = activePreview
+        Dialog(onDismissRequest = { previewDialogPet = null }) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, BorderBlue),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PetAvatarBox(pid = pPid, item = pItem, vm = vm, boxSize = 240.dp)
+                    Text(
+                        text = "${pItem?.name ?: "精灵 #$pPid"}  #$pPid",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = TextPrimary,
+                    )
+                    pItem?.let {
+                        Text(
+                            text = describeItemShort(it),
+                            fontSize = 12.sp,
+                            color = TextSec,
+                        )
+                        if (it.specialNote.isNotEmpty()) {
+                            Text(
+                                text = "💡 ${it.specialNote}",
+                                fontSize = 12.sp,
+                                color = AccentTeal,
+                                lineHeight = 17.sp,
+                            )
                         }
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                targetPid = pPid
+                                previewDialogPet = null
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("设为目标", fontSize = 12.5.sp) }
+                        FilledTonalButton(
+                            onClick = {
+                                skinPid = pPid
+                                previewDialogPet = null
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("设为皮肤", fontSize = 12.5.sp) }
+                    }
+                    if (pItem == null || (!pItem.isEmptyShell && !pItem.isConfigOnly && !pItem.isUiFlypet)) {
+                        OutlinedButton(
+                            onClick = {
+                                previewDialogPet = null
+                                animPreviewPid = pPid
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("🎬 观看全部演出动画", fontSize = 12.5.sp) }
+                    }
+                }
+            }
+        }
+    }
+
+    val activeAnimPid = animPreviewPid
+    if (activeAnimPid != null) {
+        PetAnimationPreviewDialog(
+            initialPid = activeAnimPid,
+            vm = vm,
+            onPickTarget = { targetPid = it },
+            onPickSkin = { skinPid = it },
+            onDismiss = { animPreviewPid = null },
+        )
+    }
+}
+
+private fun describeItemShort(it: AndroidSkinEngine.PetCatalogItem, forSkin: Boolean = false): String = when {
+    it.isEmptyShell -> "${it.name} · 无演出空壳"
+    it.isUiFlypet -> "${it.name} · 仅UI飞宠(无战斗模型)"
+    it.isConfigOnly -> "${it.name} · 仅配置(无资源)"
+    it.hasRealIdConflict -> "${it.name} · 独立包/实调 #${it.realId}"
+    it.modelKind == "real_id" -> if (forSkin) "${it.name} · 复用 #${it.realId}(自动解析)" else "${it.name} · 复用 #${it.realId}"
+    it.cached -> "${it.name} · 已缓存"
+    else -> "${it.name} · 未缓存(换肤自动拉取)"
+}
+
+@Composable
+private fun PetAvatarBox(
+    pid: String,
+    item: AndroidSkinEngine.PetCatalogItem?,
+    vm: StudioViewModel,
+    boxSize: androidx.compose.ui.unit.Dp = 48.dp,
+    onClick: (() -> Unit)? = null,
+) {
+    val bmp by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = pid,
+        key2 = item?.avatarKind,
+        key3 = item?.avatarPid,
+    ) {
+        value = when {
+            pid.isEmpty() || !pid.all { it.isDigit() } -> null
+            item != null -> vm.loadAvatarBitmap(item)
+            else -> vm.loadAvatarBitmapByPid(pid)
+        }
+    }
+
+    val shape = RoundedCornerShape(10.dp)
+    val isThumb = item?.avatarKind == "model_thumb"
+    Box(
+        modifier = Modifier
+            .size(boxSize)
+            .clip(shape)
+            .background(if (isThumb) Color(0xFF151E32) else Color(0xFF111827))
+            .border(1.dp, BorderBlue, shape)
+            .let { mod -> if (onClick != null) mod.clickable(onClick = onClick) else mod },
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            item?.avatarKind == "no_anim" -> Text(
+                "无演出",
+                fontSize = 10.sp,
+                color = TextSec,
+                maxLines = 1,
+            )
+            bmp != null -> Image(
+                bitmap = bmp!!.asImageBitmap(),
+                contentDescription = item?.name ?: pid,
+                contentScale = if (isThumb) ContentScale.Fit else ContentScale.Crop,
+                modifier = if (isThumb) Modifier.fillMaxSize().padding(2.dp) else Modifier.fillMaxSize(),
+            )
+            else -> Text(
+                if (pid.isNotEmpty()) "#$pid" else "—",
+                fontSize = 10.sp,
+                color = TextSec,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PetCatalogCard(
+    pet: AndroidSkinEngine.PetCatalogItem,
+    vm: StudioViewModel,
+    onPickTarget: () -> Unit,
+    onPickSkin: () -> Unit,
+    onPullCache: () -> Unit,
+    onPreviewAvatar: () -> Unit,
+    onPreviewAnim: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = BgCard),
+        border = BorderStroke(1.dp, BorderBlue),
+        shape = RoundedCornerShape(12.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PetAvatarBox(pid = pet.id, item = pet, vm = vm, boxSize = 48.dp, onClick = onPreviewAvatar)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            pet.name,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "#${pet.id}",
+                            fontSize = 11.5.sp,
+                            color = TextSec,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        when {
+                            pet.isEmptyShell -> {
+                                SmallBadge("无演出", AccentDanger, Color(0x22EF4444))
+                                if (pet.hasRealIdConflict) {
+                                    SmallBadge("实调 #${pet.realId}", AccentAmber, Color(0x22F59E0B))
+                                }
+                            }
+                            pet.hasRealIdConflict -> {
+                                SmallBadge("独立包", Color(0xFF4ADE80), Color(0x224ADE80))
+                                SmallBadge("实调 #${pet.realId}", AccentAmber, Color(0x22F59E0B))
+                            }
+                            pet.isUiFlypet -> SmallBadge("仅UI飞宠", Color(0xFF60A5FA), Color(0x2260A5FA))
+                            pet.isConfigOnly -> SmallBadge(
+                                if (pet.hasHead) "仅配置·含头像" else "仅配置",
+                                Color(0xFF94A3B8),
+                                Color(0x2294A3B8),
+                            )
+                            pet.modelKind == "skilltimeline" -> SmallBadge("Spine已缓存", Color(0xFF38BDF8), Color(0x2238BDF8))
+                            pet.modelKind == "ppets" -> SmallBadge("已缓存", Color(0xFF4ADE80), Color(0x224ADE80))
+                            pet.modelKind == "real_id" -> SmallBadge("复用 #${pet.realId}", AccentTeal, Color(0x2214B8A6))
+                            else -> SmallBadge("未缓存", TextSec, Color(0x1A94A3B8))
+                        }
+                        when (pet.kindTag) {
+                            "skin" -> SmallBadge("皮肤", AccentAmber, Color(0x22F59E0B))
+                            "special" -> SmallBadge("特殊模型", Color(0xFFA78BFA), Color(0x268B5CF6))
+                            "boss" -> SmallBadge("活动/BOSS", Color(0xFF94A3B8), Color(0x2464748B))
+                            "transform" -> SmallBadge("变形形态", AccentTeal, Color(0x2214B8A6))
+                        }
+                        if (pet.transform > 0) {
+                            SmallBadge("变形 #${pet.transform}", AccentTeal, Color(0x2214B8A6))
+                        }
+                    }
+                    if (pet.specialNote.isNotEmpty()) {
+                        Text(
+                            text = "💡 ${pet.specialNote}",
+                            fontSize = 11.sp,
+                            color = AccentTeal,
+                            lineHeight = 15.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onPickTarget,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f),
+                ) { Text("设为目标", fontSize = 12.sp) }
+                FilledTonalButton(
+                    onClick = onPickSkin,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f),
+                ) { Text("设为皮肤", fontSize = 12.sp) }
+                if (!pet.isEmptyShell && !pet.isConfigOnly && !pet.isUiFlypet) {
+                    OutlinedButton(
+                        onClick = onPreviewAnim,
+                        enabled = vm.gameValid,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text("🎬", fontSize = 12.sp) }
+                }
+                if (!pet.cached && pet.modelKind != "real_id" && !pet.isEmptyShell && !pet.isConfigOnly && !pet.isUiFlypet) {
+                    OutlinedButton(
+                        onClick = onPullCache,
+                        enabled = vm.gameValid && !vm.isBusy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text("拉取", fontSize = 12.sp) }
                 }
             }
         }
@@ -1447,7 +1918,7 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Column {
-                        Text("SeerSkin Studio Android v1.1.9", color = Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("SeerSkin Studio Android v${BuildConfig.VERSION_NAME}", color = Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
                         Text("Minakami佑栖 × 哈基米 (Gemini)", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
                         Spacer(Modifier.height(8.dp))

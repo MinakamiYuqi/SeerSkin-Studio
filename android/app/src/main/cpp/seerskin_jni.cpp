@@ -85,13 +85,56 @@ Java_com_minakami_seerskin_core_NativeCodec_lz4Compress(
     return out;
 }
 
-JNIEXPORT jbyteArray JNICALL
-Java_com_minakami_seerskin_core_NativeCodec_astcDecode(
-    JNIEnv* env, jclass, jbyteArray astcArr, jint width, jint height,
-    jint blockW, jint blockH, jboolean flipVertical) {
+static void downsampleRgbaBox(
+    const uint8_t* src,
+    int width,
+    int height,
+    int factor,
+    std::vector<uint8_t>& dst,
+    int outW,
+    int outH
+) {
+    const int f2 = factor * factor;
+    const size_t srcRow = static_cast<size_t>(width) * 4;
+    const size_t dstRow = static_cast<size_t>(outW) * 4;
+    dst.resize(static_cast<size_t>(outH) * dstRow);
+    for (int oy = 0; oy < outH; ++oy) {
+        const int syBase = oy * factor;
+        for (int ox = 0; ox < outW; ++ox) {
+            const int sxBase = ox * factor;
+            uint32_t sumR = 0, sumG = 0, sumB = 0, sumA = 0;
+            for (int dy = 0; dy < factor; ++dy) {
+                const uint8_t* rowPtr = src + static_cast<size_t>(syBase + dy) * srcRow + static_cast<size_t>(sxBase) * 4;
+                for (int dx = 0; dx < factor; ++dx) {
+                    const uint8_t* p = rowPtr + dx * 4;
+                    sumR += p[0];
+                    sumG += p[1];
+                    sumB += p[2];
+                    sumA += p[3];
+                }
+            }
+            uint8_t* outP = dst.data() + static_cast<size_t>(oy) * dstRow + static_cast<size_t>(ox) * 4;
+            outP[0] = static_cast<uint8_t>((sumR + f2 / 2) / f2);
+            outP[1] = static_cast<uint8_t>((sumG + f2 / 2) / f2);
+            outP[2] = static_cast<uint8_t>((sumB + f2 / 2) / f2);
+            outP[3] = static_cast<uint8_t>((sumA + f2 / 2) / f2);
+        }
+    }
+}
+
+static bool decodeAstcToVector(
+    JNIEnv* env,
+    jbyteArray astcArr,
+    int width,
+    int height,
+    int blockW,
+    int blockH,
+    bool flipVertical,
+    std::vector<uint8_t>& rgba
+) {
     if (!astcArr || width <= 0 || height <= 0 || blockW < 4 || blockH < 4) {
         throwRuntime(env, "Invalid ASTC decode arguments");
-        return nullptr;
+        return false;
     }
     jsize compLen = env->GetArrayLength(astcArr);
     std::vector<uint8_t> comp(static_cast<size_t>(compLen));
@@ -110,7 +153,7 @@ Java_com_minakami_seerskin_core_NativeCodec_astcDecode(
     if (st != ASTCENC_SUCCESS) {
         LOGE("astcenc_config_init failed: %s", astcenc_get_error_string(st));
         throwRuntime(env, astcenc_get_error_string(st));
-        return nullptr;
+        return false;
     }
 
     unsigned int threadCount = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
@@ -119,11 +162,11 @@ Java_com_minakami_seerskin_core_NativeCodec_astcDecode(
     if (st != ASTCENC_SUCCESS || !ctx) {
         LOGE("astcenc_context_alloc failed: %s", astcenc_get_error_string(st));
         throwRuntime(env, astcenc_get_error_string(st));
-        return nullptr;
+        return false;
     }
 
     const size_t rgbaSize = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-    std::vector<uint8_t> rgba(rgbaSize);
+    rgba.resize(rgbaSize);
     void* slices[1] = { rgba.data() };
     astcenc_image img {};
     img.dim_x = static_cast<unsigned int>(width);
@@ -148,17 +191,59 @@ Java_com_minakami_seerskin_core_NativeCodec_astcDecode(
         if (e != ASTCENC_SUCCESS) {
             LOGE("astcenc_decompress_image failed: %s", astcenc_get_error_string(e));
             throwRuntime(env, astcenc_get_error_string(e));
-            return nullptr;
+            return false;
         }
     }
 
     if (flipVertical) {
         flipVerticalRGBA(rgba.data(), width, height);
     }
+    return true;
+}
 
-    jbyteArray out = env->NewByteArray(static_cast<jsize>(rgbaSize));
+JNIEXPORT jbyteArray JNICALL
+Java_com_minakami_seerskin_core_NativeCodec_astcDecode(
+    JNIEnv* env, jclass, jbyteArray astcArr, jint width, jint height,
+    jint blockW, jint blockH, jboolean flipVertical) {
+    std::vector<uint8_t> rgba;
+    if (!decodeAstcToVector(env, astcArr, width, height, blockW, blockH, flipVertical == JNI_TRUE, rgba)) {
+        return nullptr;
+    }
+
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(rgba.size()));
     if (!out) return nullptr;
-    env->SetByteArrayRegion(out, 0, static_cast<jsize>(rgbaSize), reinterpret_cast<const jbyte*>(rgba.data()));
+    env->SetByteArrayRegion(out, 0, static_cast<jsize>(rgba.size()), reinterpret_cast<const jbyte*>(rgba.data()));
+    return out;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_minakami_seerskin_core_NativeCodec_astcDecodeDownsampled(
+    JNIEnv* env, jclass, jbyteArray astcArr, jint width, jint height,
+    jint blockW, jint blockH, jboolean flipVertical, jint downsampleFactor) {
+    int factor = downsampleFactor <= 1 ? 1 : downsampleFactor;
+    if (factor > 1 && (width < factor || height < factor || (width % factor) != 0 || (height % factor) != 0)) {
+        factor = 1;
+    }
+    std::vector<uint8_t> rgba;
+    if (!decodeAstcToVector(env, astcArr, width, height, blockW, blockH, flipVertical == JNI_TRUE, rgba)) {
+        return nullptr;
+    }
+    if (factor <= 1) {
+        jbyteArray out = env->NewByteArray(static_cast<jsize>(rgba.size()));
+        if (!out) return nullptr;
+        env->SetByteArrayRegion(out, 0, static_cast<jsize>(rgba.size()), reinterpret_cast<const jbyte*>(rgba.data()));
+        return out;
+    }
+
+    const int outW = width / factor;
+    const int outH = height / factor;
+    std::vector<uint8_t> smallRgba;
+    downsampleRgbaBox(rgba.data(), width, height, factor, smallRgba, outW, outH);
+    std::vector<uint8_t>().swap(rgba);
+
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(smallRgba.size()));
+    if (!out) return nullptr;
+    env->SetByteArrayRegion(out, 0, static_cast<jsize>(smallRgba.size()), reinterpret_cast<const jbyte*>(smallRgba.data()));
     return out;
 }
 

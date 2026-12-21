@@ -11,7 +11,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.minakami.seerskin.BuildConfig
 import com.minakami.seerskin.core.AndroidSkinEngine
+import com.minakami.seerskin.core.PetAnimationEngine
 import com.minakami.seerskin.storage.StorageBridge
 import com.minakami.seerskin.storage.WirelessPairingService
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +22,7 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -53,11 +56,21 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     var showNoticeDialog by mutableStateOf(!prefs.getBoolean("hide_notice_v110", false))
     var hideNoticeNextTime by mutableStateOf(prefs.getBoolean("hide_notice_v110", false))
+    var catalogOrderDesc by mutableStateOf(prefs.getBoolean("catalog_order_desc", true))
+        private set
+
+    var specialSummary by mutableStateOf<AndroidSkinEngine.SpecialCacheSummary?>(null)
+        private set
+    var showSpecialPullPrompt by mutableStateOf(false)
+    var specialPullProgress by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
+    private val batchCancelFlag = AtomicBoolean(false)
+    private var hasPromptedSpecialThisSession = false
 
     val logs = mutableStateListOf<String>()
 
     init {
-        appendLog("SeerSkin Studio 安卓版 v1.1.9 已启动（Minakami佑栖 & 哈基米）")
+        appendLog("SeerSkin Studio 安卓版 v${BuildConfig.VERSION_NAME} 已启动（Minakami佑栖 & 哈基米）")
         WirelessPairingService.onPairingEvent = { ok, msg ->
             viewModelScope.launch(Dispatchers.Main) {
                 appendLog("[通知栏配对] $msg")
@@ -91,7 +104,107 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         hideNoticeNextTime = dontShowAgain
         prefs.edit().putBoolean("hide_notice_v110", dontShowAgain).apply()
         showNoticeDialog = false
+        maybeShowSpecialPullPrompt()
     }
+
+    fun maybeShowSpecialPullPrompt() {
+        val summary = specialSummary ?: return
+        if (!gameValid || showNoticeDialog || hasPromptedSpecialThisSession) return
+        if (prefs.getBoolean("hide_special_pull_prompt", false)) return
+        if (summary.uncachedPids.isNotEmpty()) {
+            hasPromptedSpecialThisSession = true
+            showSpecialPullPrompt = true
+        }
+    }
+
+    fun dismissSpecialPullPrompt(dontAskAgain: Boolean) {
+        if (dontAskAgain) {
+            prefs.edit().putBoolean("hide_special_pull_prompt", true).apply()
+        }
+        showSpecialPullPrompt = false
+    }
+
+    fun cancelCurrentBatch() {
+        batchCancelFlag.set(true)
+        busyMessage = "正在中止当前批量拉取，请稍候..."
+    }
+
+    fun pullAllUncachedSpecialModels() {
+        val summary = specialSummary
+        val pids = summary?.uncachedPids.orEmpty()
+        showSpecialPullPrompt = false
+        if (pids.isEmpty()) {
+            snackMessage = "所有有演出的特殊模型均已缓存！"
+            return
+        }
+        if (isBusy) return
+        batchCancelFlag.set(false)
+        specialPullProgress = 0 to pids.size
+        viewModelScope.launch {
+            isBusy = true
+            busyMessage = "准备拉取 ${pids.size} 只特殊模型..."
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    val out = engine.cacheSpecialAnimModels(
+                        pids = pids,
+                        cancelFlag = batchCancelFlag,
+                        onProgress = { d, t, msg ->
+                            viewModelScope.launch(Dispatchers.Main) {
+                                specialPullProgress = d to t
+                                busyMessage = msg
+                            }
+                        },
+                    ) { appendLog(it) }
+                    catalog = engine.loadCatalog(forceRefresh = false) { appendLog(it) }
+                    specialSummary = engine.inspectSpecialAnimCacheSummary()
+                    refreshLiveStateLocked()
+                    out
+                }
+                snackMessage = res
+            } catch (e: Throwable) {
+                val err = e.message ?: e.javaClass.simpleName
+                appendLog("[错误] 批量拉取特殊模型失败：$err")
+                snackMessage = "拉取失败：$err"
+            } finally {
+                specialPullProgress = null
+                isBusy = false
+                busyMessage = ""
+            }
+        }
+    }
+
+    suspend fun loadPetAnimation(pid: String): PetAnimationEngine.LoadedPetAnimation =
+        withContext(Dispatchers.IO) { engine.loadPetAnimation(pid) }
+
+    suspend fun cachePetForPreview(pid: String) {
+        withContext(Dispatchers.IO) {
+            engine.cachePetsFromCdn(pid, includeHead = true, includeSkillTimeline = true) { appendLog(it) }
+            catalog = engine.loadCatalog(forceRefresh = false) { appendLog(it) }
+            specialSummary = try { engine.inspectSpecialAnimCacheSummary() } catch (_: Throwable) { null }
+        }
+    }
+
+    suspend fun loadPetVideoForPreview(pid: String): AndroidSkinEngine.PetVideoPreviewInfo? =
+        withContext(Dispatchers.IO) { engine.loadPetVideoForPreview(pid) }
+
+    suspend fun cachePetVideoForPreview(pid: String) {
+        withContext(Dispatchers.IO) {
+            engine.cachePetVideoFromCdn(pid) { appendLog(it) }
+            petVideos = try { engine.listAllPetVideos() } catch (_: Throwable) { petVideos }
+        }
+    }
+
+    fun toggleCatalogOrder() {
+        val next = !catalogOrderDesc
+        catalogOrderDesc = next
+        prefs.edit().putBoolean("catalog_order_desc", next).apply()
+    }
+
+    suspend fun loadAvatarBitmap(item: AndroidSkinEngine.PetCatalogItem): Bitmap? =
+        withContext(Dispatchers.IO) { engine.getCatalogAvatarBitmap(item) }
+
+    suspend fun loadAvatarBitmapByPid(pid: String): Bitmap? =
+        withContext(Dispatchers.IO) { engine.getAvatarBitmapByPid(pid) }
 
     private fun refreshLiveStateLocked() {
         activeSwaps = engine.loadActiveSwaps()
@@ -116,9 +229,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                     builtinSkins = engine.listBuiltinSkins()
                     if (gameValid) {
                         catalog = engine.loadCatalog(forceRefresh = forceReloadCatalog) { appendLog(it) }
+                        specialSummary = try { engine.inspectSpecialAnimCacheSummary() } catch (_: Throwable) { null }
+                    } else {
+                        specialSummary = null
                     }
                     refreshLiveStateLocked()
                 }
+                maybeShowSpecialPullPrompt()
                 appendLog("权限状态：${storageMode.label} | 游戏目录：${if (gameValid) "有效" else "待授权/未就绪"} | 演出视频：${petVideos.size} 支")
             } catch (e: Throwable) {
                 appendLog("[错误] 初始化异常：${e.message}")
@@ -160,8 +277,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             activeSwaps = engine.loadActiveSwaps()
             if (gameValid) {
                 catalog = engine.loadCatalog(forceRefresh = true) { appendLog(it) }
+                specialSummary = try { engine.inspectSpecialAnimCacheSummary() } catch (_: Throwable) { null }
             }
             refreshLiveStateLocked()
+            maybeShowSpecialPullPrompt()
             msg
         }
     }
@@ -181,8 +300,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             activeSwaps = engine.loadActiveSwaps()
             if (gameValid) {
                 catalog = engine.loadCatalog(forceRefresh = true) { appendLog(it) }
+                specialSummary = try { engine.inspectSpecialAnimCacheSummary() } catch (_: Throwable) { null }
             }
             refreshLiveStateLocked()
+            maybeShowSpecialPullPrompt()
             "本机 ADB 连接成功（${if (gameValid) "已读取 ${catalog.size} 只精灵" else "请确认已安装官服赛尔号"}）！"
         }
     }
@@ -200,6 +321,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 onProgress = { p -> viewModelScope.launch(Dispatchers.Main) { busyMessage = p } },
             ) { appendLog(it) }
             catalog = engine.loadCatalog(forceRefresh = true) { appendLog(it) }
+            specialSummary = try { engine.inspectSpecialAnimCacheSummary() } catch (_: Throwable) { null }
             refreshLiveStateLocked()
             msg
         }
