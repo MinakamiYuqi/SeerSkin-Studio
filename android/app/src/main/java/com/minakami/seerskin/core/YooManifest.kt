@@ -228,15 +228,60 @@ object YooManifest {
 
     /**
      * Exact variable-length YooAsset 1.5.2 binary manifest serializer.
-     * Supports bundle metadata updates plus appending/removing virtual assets (e.g. SkillTimeline routing aliases).
+     * Supports bundle metadata updates, asset dependIds updates, appending/removing virtual bundles & assets.
      */
     fun rebuildManifestBytes(
         manifest: ParsedManifest,
         bundleUpdates: Map<String, Triple<String, String, Long>> = emptyMap(),
         extraAssets: List<AssetRecord> = emptyList(),
         removeAssetPathsLower: Set<String> = emptySet(),
+        assetDependUpdates: Map<String, IntArray> = emptyMap(),
+        extraBundles: List<BundleRecord> = emptyList(),
+        removeBundleNames: Set<String> = emptySet(),
     ): ByteArray {
+        val rmBundles = removeBundleNames.map { it.lowercase() }.toSet()
+        val extraBundleMap = LinkedHashMap<String, BundleRecord>()
+        for (eb in extraBundles) {
+            extraBundleMap[eb.name.lowercase()] = eb
+        }
+
+        // Build final bundle list & remap old bundle indices if any bundle is removed
+        val finalBundles = ArrayList<BundleRecord>(manifest.bundles.size + extraBundleMap.size)
+        val oldToNewIdx = IntArray(manifest.bundles.size) { -1 }
+        val seenBundles = HashSet<String>(manifest.bundles.size + extraBundleMap.size)
+        for (i in manifest.bundles.indices) {
+            val b = manifest.bundles[i]
+            val bl = b.name.lowercase()
+            if (bl in rmBundles) continue
+            val chosen = extraBundleMap[bl] ?: b
+            oldToNewIdx[i] = finalBundles.size
+            finalBundles.add(chosen)
+            seenBundles.add(bl)
+        }
+        val newBundleIdxByName = HashMap<String, Int>(finalBundles.size + extraBundles.size)
+        for (i in finalBundles.indices) {
+            newBundleIdxByName[finalBundles[i].name.lowercase()] = i
+        }
+        for (eb in extraBundles) {
+            val bl = eb.name.lowercase()
+            if (bl !in seenBundles && bl !in rmBundles) {
+                newBundleIdxByName[bl] = finalBundles.size
+                finalBundles.add(eb)
+                seenBundles.add(bl)
+            }
+        }
+        val bundlesShifted = rmBundles.isNotEmpty()
+
+        fun remapIdx(idx: Int): Int {
+            if (!bundlesShifted) return idx
+            return if (idx in oldToNewIdx.indices) oldToNewIdx[idx] else idx
+        }
+
         val rmLower = removeAssetPathsLower.map { it.lowercase() }.toSet()
+        val depUpdLower = HashMap<String, IntArray>(assetDependUpdates.size)
+        for ((k, v) in assetDependUpdates) {
+            depUpdLower[k.lowercase()] = v
+        }
         val extraMap = LinkedHashMap<String, AssetRecord>()
         for (ea in extraAssets) {
             extraMap[ea.assetPath.lowercase()] = ea
@@ -247,7 +292,23 @@ object YooManifest {
         for (ar in manifest.assetRecords) {
             val al = ar.assetPath.lowercase()
             if (al in rmLower) continue
-            val chosen = extraMap[al] ?: ar
+            val fromExtra = extraMap[al]
+            val chosen = if (fromExtra != null) {
+                fromExtra
+            } else {
+                val newBid = remapIdx(ar.bundleId)
+                if (newBid < 0) continue
+                val newDeps = depUpdLower[al] ?: if (bundlesShifted) {
+                    ar.dependIds.map { remapIdx(it) }.filter { it >= 0 }.toIntArray()
+                } else {
+                    ar.dependIds
+                }
+                if (newBid != ar.bundleId || newDeps !== ar.dependIds) {
+                    ar.copy(bundleId = newBid, dependIds = newDeps)
+                } else {
+                    ar
+                }
+            }
             finalAssets.add(chosen)
             seenAssets.add(al)
         }
@@ -259,7 +320,7 @@ object YooManifest {
             }
         }
 
-        val out = java.io.ByteArrayOutputStream(manifest.assets.size * 64 + manifest.bundles.size * 80 + 256)
+        val out = java.io.ByteArrayOutputStream(manifest.assets.size * 64 + finalBundles.size * 80 + 256)
         val tmp4 = ByteArray(4)
         val tmp8 = ByteArray(8)
         val bb4 = ByteBuffer.wrap(tmp4).order(ByteOrder.LITTLE_ENDIAN)
@@ -306,8 +367,8 @@ object YooManifest {
             wI32Array(ar.dependIds)
         }
 
-        wI32(manifest.bundles.size)
-        for (b in manifest.bundles) {
+        wI32(finalBundles.size)
+        for (b in finalBundles) {
             wStr(b.name)
             wI32(b.unityCrc)
             val upd = bundleUpdates[b.name]
@@ -322,7 +383,12 @@ object YooManifest {
             }
             wU8(if (b.isRaw) 1 else 0)
             wU8(b.loadMethod)
-            wI32Array(b.refIds)
+            val refs = if (bundlesShifted) {
+                b.refIds.map { remapIdx(it) }.filter { it >= 0 }.toIntArray()
+            } else {
+                b.refIds
+            }
+            wI32Array(refs)
         }
 
         return out.toByteArray()

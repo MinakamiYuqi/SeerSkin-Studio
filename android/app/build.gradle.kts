@@ -13,8 +13,8 @@ android {
         applicationId = "com.minakami.seerskin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.2.3"
+        versionCode = 17
+        versionName = "1.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -91,6 +91,7 @@ dependencies {
     implementation("org.conscrypt:conscrypt-android:2.5.3")
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
 
-    // JVM unit tests for pure-Kotlin manifest/config/TypeTree/MP4/SkillTimeline engines
+    // JVM unit tests for pure-Kotlin manifest/config/TypeTree/MP4/SkillTimeline/SWF engines
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

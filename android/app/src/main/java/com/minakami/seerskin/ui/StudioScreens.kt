@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -69,7 +71,7 @@ fun rememberAssetBitmap(assetPath: String): Bitmap? {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudioMainScreen(vm: StudioViewModel) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val selectedTab = vm.selectedMainTab
     val snackHost = remember { SnackbarHostState() }
 
     LaunchedEffect(vm.snackMessage) {
@@ -132,40 +134,46 @@ fun StudioMainScreen(vm: StudioViewModel) {
             NavigationBar(containerColor = BgElev) {
                 NavigationBarItem(
                     selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
+                    onClick = { vm.selectedMainTab = 0 },
                     icon = { Icon(Icons.Default.AutoAwesome, null) },
-                    label = { Text("自由换肤") },
+                    label = { Text("精灵", maxLines = 1, fontSize = 11.sp) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.Palette, null) },
-                    label = { Text("自制工坊") },
+                    onClick = { vm.selectedMainTab = 1 },
+                    icon = { Icon(Icons.Default.Face, null) },
+                    label = { Text("苏摩", maxLines = 1, fontSize = 11.sp) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = {
-                        val activePetCount = remember(vm.activeSwaps) {
-                            vm.activeSwaps.map {
-                                AndroidSkinEngine.statusKey(it.targetPid, it.kind == "pet_video")
-                            }.distinct().size
-                        }
-                        BadgedBox(badge = {
-                            if (activePetCount > 0) {
-                                Badge { Text("$activePetCount") }
-                            }
-                        }) {
-                            Icon(Icons.Default.Inventory2, null)
-                        }
-                    },
-                    label = { Text("已生效") },
+                    onClick = { vm.selectedMainTab = 2 },
+                    icon = { Icon(Icons.Default.Style, null) },
+                    label = { Text("群星牌", maxLines = 1, fontSize = 11.sp) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.Shield, null) },
-                    label = { Text("权限设置") },
+                    onClick = { vm.selectedMainTab = 3 },
+                    icon = { Icon(Icons.Default.Palette, null) },
+                    label = { Text("工坊", maxLines = 1, fontSize = 11.sp) },
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 4,
+                    onClick = { vm.selectedMainTab = 4 },
+                    icon = {
+                        val totalActive = remember(vm.activeSwaps, vm.activeModes) {
+                            vm.activeSwaps.map {
+                                AndroidSkinEngine.statusKey(it.targetPid, it.kind == "pet_video")
+                            }.distinct().size + vm.activeModes.size
+                        }
+                        BadgedBox(badge = {
+                            if (totalActive > 0) {
+                                Badge { Text("$totalActive") }
+                            }
+                        }) {
+                            Icon(Icons.Default.Shield, null)
+                        }
+                    },
+                    label = { Text("管理", maxLines = 1, fontSize = 11.sp) },
                 )
             }
         },
@@ -182,7 +190,10 @@ fun StudioMainScreen(vm: StudioViewModel) {
                         color = Color(0xFF2B2112),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedTab = 3 },
+                            .clickable {
+                                vm.selectedManageSubTab = 1
+                                vm.selectedMainTab = 4
+                            },
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -191,7 +202,7 @@ fun StudioMainScreen(vm: StudioViewModel) {
                             Icon(Icons.Default.Warning, null, tint = AccentAmber, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "当前权限：${vm.storageMode.label} — 点此前往「权限设置」一键开启",
+                                text = "当前权限：${vm.storageMode.label} — 点此前往「管理 → 权限设置」一键开启",
                                 fontSize = 12.sp,
                                 color = Color(0xFFFDE68A),
                             )
@@ -201,9 +212,10 @@ fun StudioMainScreen(vm: StudioViewModel) {
 
                 when (selectedTab) {
                     0 -> SwapCatalogTab(vm)
-                    1 -> WorkshopTab(vm)
-                    2 -> ActiveSwapsTab(vm)
-                    3 -> SettingsAuthTab(vm)
+                    1 -> SumoTabScreen(vm)
+                    2 -> AutocardTabScreen(vm)
+                    3 -> WorkshopTab(vm)
+                    4 -> ManageHubTab(vm)
                 }
             }
 
@@ -232,6 +244,7 @@ fun StudioMainScreen(vm: StudioViewModel) {
                                 fontSize = 13.sp,
                             )
                             val prog = vm.specialPullProgress
+                            val swfProg = vm.swfCompileProgress
                             if (prog != null && prog.second > 0) {
                                 Spacer(Modifier.height(10.dp))
                                 LinearProgressIndicator(
@@ -249,6 +262,23 @@ fun StudioMainScreen(vm: StudioViewModel) {
                                 OutlinedButton(onClick = { vm.cancelCurrentBatch() }) {
                                     Text("取消拉取", color = AccentDanger, fontSize = 12.sp)
                                 }
+                            } else if (swfProg != null) {
+                                Spacer(Modifier.height(10.dp))
+                                LinearProgressIndicator(
+                                    progress = { (swfProg.first.toFloat() / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = Color(0xFF38BDF8),
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "进度 ${swfProg.first}%",
+                                    fontSize = 11.5.sp,
+                                    color = TextSec,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(onClick = { vm.cancelSwfCompile() }) {
+                                    Text("取消转换", color = AccentDanger, fontSize = 12.sp)
+                                }
                             }
                         }
                     }
@@ -265,6 +295,35 @@ fun StudioMainScreen(vm: StudioViewModel) {
         val summary = vm.specialSummary
         if (summary != null && summary.uncachedPids.isNotEmpty()) {
             SpecialPullPromptDialog(summary = summary, vm = vm)
+        }
+    }
+
+    vm.activeStickerPreview?.let { (payload, isMaster) ->
+        ModesStickerPreviewDialog(
+            payload = payload,
+            isMasterSomua = isMaster,
+            onDismiss = { vm.activeStickerPreview = null },
+            onSavedToGallery = { msg -> vm.showSnack(msg) },
+        )
+    }
+}
+
+@Composable
+private fun ManageHubTab(vm: StudioViewModel) {
+    val sub = vm.selectedManageSubTab
+    val totalActive = remember(vm.activeSwaps, vm.activeModes) {
+        vm.activeSwaps.map {
+            AndroidSkinEngine.statusKey(it.targetPid, it.kind == "pet_video")
+        }.distinct().size + vm.activeModes.size
+    }
+    Column(Modifier.fillMaxSize()) {
+        TabRow(selectedTabIndex = sub, containerColor = BgElev, contentColor = AccentBlue) {
+            Tab(selected = sub == 0, onClick = { vm.selectedManageSubTab = 0 }, text = { Text("📦 已生效 ($totalActive)", fontSize = 12.5.sp) })
+            Tab(selected = sub == 1, onClick = { vm.selectedManageSubTab = 1 }, text = { Text("🛡️ 权限设置", fontSize = 12.5.sp) })
+        }
+        when (sub) {
+            0 -> ActiveSwapsTab(vm)
+            else -> SettingsAuthTab(vm)
         }
     }
 }
@@ -420,7 +479,19 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                         lineHeight = 18.sp,
                     )
                     Text(
-                        "• 演出实时预览与全分类图鉴（v1.2.2 新增）：支持图鉴内直接点击「🎬 演出」观看 FTRuntime 60FPS、Spine 4.0 与技能视频演出；补齐全部 12 项图鉴筛选（含仅配置 / UI飞宠 / 活动BOSS / 复用原模型 / 无演出空壳 / 未缓存）、25 条特殊建模备注与关键词搜索、特殊建模一键批量拉取，并修复 #290004950 头像显示与自制皮肤二次替换继承问题！",
+                        "• 苏摩小屋 & 群星牌 & 透明动图 GIF 表情包（v1.4.0 超级更新）：新增底部「苏摩」与「群星牌」双主页！支持 73 只团子互换、68 只总骨架 9 部件「贴贴混血」捏团子 DIY 与分享码、随机台词编辑、4 套 3D 棋盘、24 位小小精灵与顶配 DIY 组装（特效壳 + 虚拟 CV + 大招影院 + 任意音频替换）、410 张卡面/异画与 55 位英雄换肤；更内置端侧纯透明底循环 GIF / PNG 表情包录制（可加可爱气泡台词），一键存手机相册并直接发给 QQ/微信群友！",
+                        fontSize = 12.5.sp,
+                        color = Color(0xFFF9A8D4),
+                        lineHeight = 18.sp,
+                    )
+                    Text(
+                        "• 原生 Flash .swf 矢量编译器 & 玩家自制展厅（v1.3.0 重磅同步）：「工坊 → ⚡ Flash .swf」内置纯手机端 Skia 矢量引擎（支持官服 F 端序号一键拉取复活绝版空壳/8K矢量重制老精灵，支持本地 .swf 导入、DoABC 命中帧识别、宽屏黑幕全屏延展、60FPS 试看与 4K/8K ASTC_5x5 一键装入）；「🎭 玩家自制」内置 23 款经典未和谐/玩家魔改预览与云端按需下载（含混圆天尊双形态卡内切换与 15 款 B站UP主 索子黄金葱署名）！",
+                        fontSize = 12.5.sp,
+                        color = Color(0xFF7DD3FC),
+                        lineHeight = 18.sp,
+                    )
+                    Text(
+                        "• 演出实时预览与全分类图鉴（v1.2.2）：支持图鉴内直接点击「🎬 演出」观看 FTRuntime 60FPS、Spine 4.0 与技能视频演出；补齐全部 12 项图鉴筛选、25 条特殊建模备注与关键词搜索、特殊建模一键批量拉取。",
                         fontSize = 12.5.sp,
                         color = AccentTeal,
                         lineHeight = 18.sp,
@@ -487,6 +558,16 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
     var displayLimit by remember { mutableIntStateOf(120) }
     var previewDialogPet by remember { mutableStateOf<Pair<String, AndroidSkinEngine.PetCatalogItem?>?>(null) }
     var animPreviewPid by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(vm.pendingCatalogSearch) {
+        val q = vm.pendingCatalogSearch
+        if (!q.isNullOrEmpty()) {
+            filterMode = "all"
+            searchQuery = q
+            displayLimit = 120
+            vm.pendingCatalogSearch = null
+        }
+    }
 
     val targetItem = remember(targetPid, vm.catalog) { vm.catalog.firstOrNull { it.id == targetPid.trim() } }
     val skinItem = remember(skinPid, vm.catalog) { vm.catalog.firstOrNull { it.id == skinPid.trim() } }
@@ -831,6 +912,13 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                     onPullCache = { vm.cachePetsFromCdn(pet.id, true) },
                     onPreviewAvatar = { previewDialogPet = pet.id to pet },
                     onPreviewAnim = { animPreviewPid = pet.id },
+                    onJumpMigrated = { mp ->
+                        filterMode = "all"
+                        searchQuery = mp
+                        displayLimit = 120
+                    },
+                    onFlashRevive = { pid -> vm.fetchOfficialSwfAndLoad(pid, isSkin = false, preset8k = false) },
+                    onFlashRemaster = { pid -> vm.fetchOfficialSwfAndLoad(pid, isSkin = false, preset8k = true) },
                 )
             }
             if (filtered.size < filteredAll.size) {
@@ -1003,6 +1091,9 @@ private fun PetCatalogCard(
     onPullCache: () -> Unit,
     onPreviewAvatar: () -> Unit,
     onPreviewAnim: () -> Unit,
+    onJumpMigrated: (String) -> Unit,
+    onFlashRevive: (String) -> Unit,
+    onFlashRemaster: (String) -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = BgCard),
@@ -1046,9 +1137,15 @@ private fun PetCatalogCard(
                         when {
                             pet.isEmptyShell -> {
                                 SmallBadge("无演出", AccentDanger, Color(0x22EF4444))
+                                if (pet.migratedTo.isNotEmpty()) {
+                                    SmallBadge("已迁 #${pet.migratedTo}", AccentTeal, Color(0x2214B8A6))
+                                }
                                 if (pet.hasRealIdConflict) {
                                     SmallBadge("实调 #${pet.realId}", AccentAmber, Color(0x22F59E0B))
                                 }
+                            }
+                            pet.remasterRecommended -> {
+                                SmallBadge("已缓存·待重制", Color(0xFF4ADE80), Color(0x224ADE80))
                             }
                             pet.hasRealIdConflict -> {
                                 SmallBadge("独立包", Color(0xFF4ADE80), Color(0x224ADE80))
@@ -1116,6 +1213,32 @@ private fun PetCatalogCard(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     ) { Text("拉取", fontSize = 12.sp) }
                 }
+                if (pet.migratedTo.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { onJumpMigrated(pet.migratedTo) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text("↪ #${pet.migratedTo}", fontSize = 11.5.sp, color = AccentTeal) }
+                }
+                if (pet.canFlashRevive) {
+                    OutlinedButton(
+                        onClick = { onFlashRevive(pet.id) },
+                        enabled = !vm.isBusy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text("✨ 复活", fontSize = 11.5.sp, color = AccentAmber) }
+                }
+                if (pet.canFlashRemaster) {
+                    OutlinedButton(
+                        onClick = { onFlashRemaster(pet.id) },
+                        enabled = !vm.isBusy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            if (pet.remasterRecommended) "💎 8K推荐" else "💎 重制",
+                            fontSize = 11.5.sp,
+                            color = if (pet.remasterRecommended) Color(0xFF38BDF8) else TextSec,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1124,8 +1247,15 @@ private fun PetCatalogCard(
 @Composable
 private fun WorkshopTab(vm: StudioViewModel) {
     // Keep ✨ 作者自制 as the last subtab (consistent with PC SeerSkin Studio)
-    var subTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("🎬 演出倍速", "🧬 多形态改调用", "头像 / 图集", "✨ 作者自制")
+    val subTab = vm.selectedWorkshopSubTab
+    val tabs = listOf(
+        "🎬 演出倍速",
+        "🧬 多形态改调用",
+        "⚡ Flash .swf",
+        "🎭 玩家自制",
+        "头像 / 图集",
+        "✨ 作者自制",
+    )
 
     Column(Modifier.fillMaxSize()) {
         ScrollableTabRow(
@@ -1136,7 +1266,7 @@ private fun WorkshopTab(vm: StudioViewModel) {
             tabs.forEachIndexed { idx, title ->
                 Tab(
                     selected = subTab == idx,
-                    onClick = { subTab = idx },
+                    onClick = { vm.selectedWorkshopSubTab = idx },
                     text = { Text(title, fontSize = 13.sp, maxLines = 1) },
                 )
             }
@@ -1144,8 +1274,10 @@ private fun WorkshopTab(vm: StudioViewModel) {
         when (subTab) {
             0 -> PetVideosSpeedSubTab(vm)
             1 -> SpecialCallSubTab(vm)
-            2 -> CustomImportSubTab(vm)
-            3 -> BuiltinAuthorSkinsSubTab(vm)
+            2 -> SwfWorkshopSubTab(vm)
+            3 -> CommunitySwfSubTab(vm)
+            4 -> CustomImportSubTab(vm)
+            5 -> BuiltinAuthorSkinsSubTab(vm)
         }
     }
 }
@@ -1845,6 +1977,53 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
             }
         }
 
+        if (vm.activeModes.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("🍡 苏摩 / 🃏 群星牌已生效（${vm.activeModes.size} 项）", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = AccentPurple)
+                    TextButton(
+                        enabled = vm.gameValid && !vm.isBusy,
+                        onClick = { vm.restoreAllModes() },
+                    ) { Text("↩️ 全部还原", color = AccentDanger, fontSize = 12.sp) }
+                }
+            }
+            items(vm.activeModes, key = { it.id }) { m ->
+                val isLive = vm.modeLiveStatusMap[m.id] != false
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = BgCard),
+                    border = BorderStroke(1.dp, if (isLive) BorderBlue else AccentAmber),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(m.label, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextPrimary)
+                            Text("${m.detail} · ${m.timestamp}", fontSize = 11.sp, color = TextSec)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SmallBadge(
+                                if (isLive) "生效中" else "待重施",
+                                if (isLive) Color(0xFF4ADE80) else AccentAmber,
+                                if (isLive) Color(0x224ADE80) else Color(0x22F59E0B),
+                            )
+                            OutlinedButton(
+                                enabled = vm.gameValid && !vm.isBusy,
+                                onClick = { vm.restoreModeRecord(m.id) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) { Text("还原", color = AccentDanger, fontSize = 11.5.sp) }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -2241,4 +2420,726 @@ private fun openDeveloperOptionsInNewWindow(ctx: Context) {
         val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(flags)
         ctx.applicationContext.startActivity(fallback)
     }
+}
+
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SwfWorkshopSubTab(vm: StudioViewModel) {
+    val ctx = LocalContext.current
+    var officialPidInput by remember { mutableStateOf("") }
+    var officialIsSkin by remember { mutableStateOf(false) }
+
+    val inspect = vm.currentSwfInspect
+    var outputName by remember(inspect?.filename, vm.swfSourcePid) {
+        mutableStateOf(
+            when {
+                vm.swfSourceMode == "official" && vm.swfSourcePid.isNotEmpty() -> "official_${vm.swfSourcePid}"
+                else -> inspect?.defaultName ?: "swf_custom"
+            }
+        )
+    }
+    var alignPid by remember(inspect?.filename, vm.swfSourcePid, vm.swfSourceMode) {
+        mutableStateOf(if (vm.swfSourceMode == "official") vm.swfSourcePid else "")
+    }
+    var zoomVal by remember(inspect?.filename, vm.swfPreferredZoom) {
+        mutableStateOf(vm.swfPreferredZoom.coerceIn(0.75f, 2.5f))
+    }
+    var maxAtlas by remember(inspect?.filename, vm.swfPreferredZoom) {
+        mutableIntStateOf(if (vm.swfPreferredZoom >= 1.95f) 8192 else 4096)
+    }
+    var widescreenCurtain by remember { mutableStateOf(true) }
+    var exportHead by remember { mutableStateOf(true) }
+
+    val seqEnabled = remember(inspect?.filename) {
+        mutableStateMapOf<String, Boolean>().apply {
+            inspect?.sequences?.forEach { put(it.name, true) }
+        }
+    }
+    val hitInputs = remember(inspect?.filename) {
+        mutableStateMapOf<String, String>().apply {
+            inspect?.sequences?.forEach { put(it.name, it.hitFrames.joinToString(",")) }
+        }
+    }
+
+    var previewBundleItem by remember { mutableStateOf<com.minakami.seerskin.core.SwfBundleCompiler.CompiledBundleItem?>(null) }
+    var installDialogItem by remember { mutableStateOf<com.minakami.seerskin.core.SwfBundleCompiler.CompiledBundleItem?>(null) }
+
+    val swfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val name = resolveUriDisplayName(ctx, uri)
+            vm.importLocalSwfUri(uri, name)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, BorderBlue),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("1. Flash .swf 来源（纯手机端 Skia 矢量编译）", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                    Text(
+                        "支持直连淘米官服 F 端复活绝版空壳/8K高清重制老精灵，也支持从「🎭 玩家自制」下载或导入手机本地 .swf 文件（自动识别 AS3 命中帧与纯色宽屏延展）。",
+                        fontSize = 12.sp,
+                        color = TextSec,
+                        lineHeight = 17.sp,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = officialPidInput,
+                            onValueChange = { officialPidInput = it },
+                            label = { Text("官服序号（如 5357 / 5012）") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { vm.fetchOfficialSwfAndLoad(officialPidInput, isSkin = officialIsSkin, preset8k = true) },
+                            enabled = !vm.isBusy && officialPidInput.isNotBlank(),
+                        ) { Text("官服拉取", fontSize = 12.5.sp) }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { officialIsSkin = !officialIsSkin },
+                        ) {
+                            Checkbox(checked = officialIsSkin, onCheckedChange = { officialIsSkin = it })
+                            Text("皮肤（<100万自动 +140万）", fontSize = 12.sp, color = TextSec)
+                        }
+                        FilledTonalButton(
+                            onClick = { swfPicker.launch(arrayOf("*/*")) },
+                            enabled = !vm.isBusy,
+                        ) {
+                            Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("选择本地 .swf", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (inspect != null) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = BgCard),
+                    border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("2. 体检与参数配置：${inspect.filename}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            SmallBadge("${inspect.sig} v${inspect.version} · ${inspect.fps.toInt()} FPS", Color(0xFF93C5FD), Color(0x223B82F6))
+                            SmallBadge("${inspect.sequences.size} 动作 / ${inspect.totalFrames} 帧", AccentTeal, Color(0x2214B8A6))
+                            SmallBadge("矢量件 ${inspect.shapeCount}", Color(0xFF4ADE80), Color(0x224ADE80))
+                            if (inspect.morphCount > 0) SmallBadge("变形 ${inspect.morphCount}", Color(0xFFA78BFA), Color(0x268B5CF6))
+                            if (inspect.bitmapCount > 0) SmallBadge("位图 ${inspect.bitmapCount}", AccentAmber, Color(0x22F59E0B))
+                            if (inspect.filterCount > 0) SmallBadge("滤镜 ${inspect.filterCount}", Color(0xFF38BDF8), Color(0x2238BDF8))
+                        }
+
+                        if (inspect.isBitmapHeavy && vm.swfSourceMode == "official") {
+                            Surface(
+                                color = Color(0xFF2B2112),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, Color(0x66F59E0B)),
+                            ) {
+                                Text(
+                                    "⚠️ ${inspect.remasterHint}",
+                                    fontSize = 11.5.sp,
+                                    color = Color(0xFFFDE68A),
+                                    modifier = Modifier.padding(10.dp),
+                                    lineHeight = 16.sp,
+                                )
+                            }
+                        } else {
+                            Text(inspect.remasterHint, fontSize = 12.sp, color = TextSec, lineHeight = 17.sp)
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { zoomVal = 1.5f; maxAtlas = 4096 },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("⚡ 标准超清 (1.5x · 4K)", fontSize = 11.5.sp, maxLines = 1) }
+                            FilledTonalButton(
+                                onClick = { zoomVal = 2.0f; maxAtlas = 8192 },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("💎 8K 重制 (2.0x · 8K)", fontSize = 11.5.sp, maxLines = 1) }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = outputName,
+                                onValueChange = { outputName = it },
+                                label = { Text("输出成品名") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.2f),
+                            )
+                            OutlinedTextField(
+                                value = alignPid,
+                                onValueChange = { alignPid = it },
+                                label = { Text("对齐站位 ID（可空）") },
+                                placeholder = { Text("如 5357") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        Text("清晰度倍率：${"%.2f".format(zoomVal)}x   |   图集上限：${maxAtlas}px ASTC_5x5", fontSize = 12.sp, color = TextPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1.0f, 1.5f, 2.0f, 2.5f).forEach { z ->
+                                FilterChip(
+                                    selected = kotlin.math.abs(zoomVal - z) < 0.05f,
+                                    onClick = { zoomVal = z },
+                                    label = { Text("${z}x", fontSize = 11.5.sp) },
+                                )
+                            }
+                            FilterChip(
+                                selected = maxAtlas == 4096,
+                                onClick = { maxAtlas = 4096 },
+                                label = { Text("4K", fontSize = 11.5.sp) },
+                            )
+                            FilterChip(
+                                selected = maxAtlas == 8192,
+                                onClick = { maxAtlas = 8192 },
+                                label = { Text("8K", fontSize = 11.5.sp) },
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { widescreenCurtain = !widescreenCurtain },
+                        ) {
+                            Checkbox(checked = widescreenCurtain, onCheckedChange = { widescreenCurtain = it })
+                            Text("宽屏全屏幕布延展（修复雷雨夜黑幕露边）", fontSize = 12.sp, color = TextPrimary)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { exportHead = !exportHead },
+                        ) {
+                            Checkbox(checked = exportHead, onCheckedChange = { exportHead = it })
+                            Text("自动生成 200×200 专属头像", fontSize = 12.sp, color = TextPrimary)
+                        }
+
+                        HorizontalDivider(color = BorderBlue)
+                        Text("动作序列与命中帧（已自动解析 DoABC 脚本）：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextSec)
+                        inspect.sequences.forEach { seq ->
+                            val checked = seqEnabled[seq.name] ?: true
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { v ->
+                                        if (seq.name != "standby") seqEnabled[seq.name] = v
+                                    },
+                                    enabled = seq.name != "standby",
+                                )
+                                Text(
+                                    "${seq.label}(${seq.frameCount}f)",
+                                    fontSize = 12.sp,
+                                    color = TextPrimary,
+                                    modifier = Modifier.width(86.dp),
+                                )
+                                if (seq.name != "standby") {
+                                    OutlinedTextField(
+                                        value = hitInputs[seq.name] ?: "",
+                                        onValueChange = { hitInputs[seq.name] = it },
+                                        placeholder = { Text("命中帧") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    Text("锚点基准（必选）", fontSize = 11.5.sp, color = TextSec)
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                val chosenSeqs = inspect.sequences
+                                    .filter { seqEnabled[it.name] != false }
+                                    .map { it.name }
+                                val hitsMap = HashMap<String, List<Int>>()
+                                inspect.sequences.forEach { s ->
+                                    val txt = hitInputs[s.name].orEmpty()
+                                    val parsed = txt.split(",", "，", " ")
+                                        .mapNotNull { it.trim().toIntOrNull() }
+                                        .filter { it >= 0 }
+                                    hitsMap[s.name] = parsed
+                                }
+                                vm.compileCurrentSwf(
+                                    com.minakami.seerskin.core.SwfBundleCompiler.CompileOptions(
+                                        outputName = outputName.trim(),
+                                        zoom = zoomVal,
+                                        maxAtlas = maxAtlas,
+                                        selectedSeqs = chosenSeqs,
+                                        hitOverrides = hitsMap,
+                                        widescreenCurtain = widescreenCurtain,
+                                        alignOfficialPid = alignPid.trim(),
+                                        sourcePid = vm.swfSourcePid.ifEmpty { alignPid.trim() },
+                                        sourceCommunityId = vm.swfSourceCommunityId,
+                                        exportHead = exportHead,
+                                    )
+                                )
+                            },
+                            enabled = vm.gameValid && !vm.isBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Bolt, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (vm.gameValid) "⚡ 开始原生矢量编译 (${maxAtlas}px ASTC_5x5)" else "请先在「权限设置」完成授权",
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                "3. 已转换成品模型库（共 ${vm.compiledSwfBundles.size} 个）",
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                color = TextPrimary,
+            )
+        }
+
+        if (vm.compiledSwfBundles.isEmpty()) {
+            item {
+                Text(
+                    "暂无本地编译成品，在上方拉取官服 SWF 或从「🎭 玩家自制」下载转化即可生成。",
+                    fontSize = 12.5.sp,
+                    color = TextSec,
+                )
+            }
+        } else {
+            items(vm.compiledSwfBundles, key = { it.bundleFilename }) { cb ->
+                val headBmp = remember(cb.headPath) {
+                    if (cb.headPath.isNotEmpty() && java.io.File(cb.headPath).isFile) {
+                        try { BitmapFactory.decodeFile(cb.headPath) } catch (_: Throwable) { null }
+                    } else null
+                }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = BgCard),
+                    border = BorderStroke(1.dp, BorderBlue),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF141C2B))
+                                    .border(1.dp, BorderBlue, RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (headBmp != null) {
+                                    Image(
+                                        bitmap = headBmp.asImageBitmap(),
+                                        contentDescription = cb.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Text("SWF", fontSize = 10.sp, color = TextSec)
+                                }
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(cb.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${cb.sizeBytes / 1024} KB · ${cb.atlasSize}px (scale=${"%.2f".format(cb.packScale)}) · ${cb.tileCount} 贴片 · ${cb.elapsedSec}s",
+                                    fontSize = 11.5.sp,
+                                    color = TextSec,
+                                )
+                                if (cb.sequenceLabels.isNotEmpty()) {
+                                    Text(cb.sequenceLabels.joinToString(" · "), fontSize = 11.sp, color = AccentTeal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { previewBundleItem = cb },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) { Text("🎬 试看", fontSize = 12.sp) }
+                            Button(
+                                onClick = { installDialogItem = cb },
+                                enabled = vm.gameValid && !vm.isBusy,
+                                modifier = Modifier.weight(1.2f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) { Text("🧩 装入精灵", fontSize = 12.sp) }
+                            OutlinedButton(
+                                onClick = { vm.deleteCompiledSwfBundle(cb.bundleFilename) },
+                                enabled = !vm.isBusy,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) { Icon(Icons.Default.Delete, null, tint = AccentDanger, modifier = Modifier.size(16.dp)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val activePreview = previewBundleItem
+    if (activePreview != null) {
+        LocalBundleAnimationPreviewDialog(
+            bundleFile = java.io.File(activePreview.bundlePath),
+            title = activePreview.name,
+            vm = vm,
+            onInstallClick = { installDialogItem = activePreview },
+            onDismiss = { previewBundleItem = null },
+        )
+    }
+
+    val activeInstall = installDialogItem
+    if (activeInstall != null) {
+        InstallCompiledBundleDialog(
+            item = activeInstall,
+            vm = vm,
+            onDismiss = { installDialogItem = null },
+        )
+    }
+}
+
+@Composable
+private fun InstallCompiledBundleDialog(
+    item: com.minakami.seerskin.core.SwfBundleCompiler.CompiledBundleItem,
+    vm: StudioViewModel,
+    onDismiss: () -> Unit,
+) {
+    var targetPid by remember(item.bundleFilename) { mutableStateOf(item.sourcePid) }
+    var syncHead by remember { mutableStateOf(item.headPath.isNotEmpty()) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = BgCard),
+            border = BorderStroke(1.dp, AccentTeal),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("🧩 将成品装入游戏精灵", fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp, color = TextPrimary)
+                Text("成品：${item.name}（${item.atlasSize}px · ASTC_5x5）", fontSize = 12.sp, color = TextSec)
+                OutlinedTextField(
+                    value = targetPid,
+                    onValueChange = { targetPid = it },
+                    label = { Text("目标精灵或皮肤序号（如 5357 / 3788 / 290003788）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (item.headPath.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { syncHead = !syncHead },
+                    ) {
+                        Checkbox(checked = syncHead, onCheckedChange = { syncHead = it })
+                        Text("同步写入 200×200 专属头像", fontSize = 12.5.sp, color = TextPrimary)
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("取消") }
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            vm.installCompiledSwfToPet(item, targetPid, syncHead)
+                        },
+                        enabled = targetPid.isNotBlank() && !vm.isBusy,
+                        modifier = Modifier.weight(1.2f),
+                    ) { Text("确认装入游戏") }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CommunitySwfSubTab(vm: StudioViewModel) {
+    val snap = vm.communitySnapshot
+    var searchQuery by remember { mutableStateOf("") }
+    var activeCat by remember { mutableStateOf("all") }
+    val selectedFormIdxMap = remember { mutableStateMapOf<String, Int>() }
+    var previewBundleItem by remember { mutableStateOf<com.minakami.seerskin.core.SwfBundleCompiler.CompiledBundleItem?>(null) }
+    var installDialogItem by remember { mutableStateOf<com.minakami.seerskin.core.SwfBundleCompiler.CompiledBundleItem?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (vm.communitySnapshot == null) {
+            vm.refreshCommunitySwf(remote = false)
+        }
+    }
+
+    val cards = remember(snap, activeCat, searchQuery) {
+        if (snap == null) emptyList()
+        else com.minakami.seerskin.core.CommunitySwfRepository.buildDisplayCards(snap.items, activeCat, searchQuery)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, BorderBlue),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "🎭 玩家自制 SWF 云端展厅（${snap?.items?.size ?: 0} 款）",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = TextPrimary,
+                        )
+                        OutlinedButton(
+                            onClick = { vm.refreshCommunitySwf(remote = true) },
+                            enabled = !vm.isBusy,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) { Text("🔄 同步云端", fontSize = 11.5.sp) }
+                    }
+                    Text(
+                        "仅内置轻量预览图，41 MB 原始 SWF 按需从 GitHub/CDN 镜像拉取并校验 SHA-256，支持双形态卡内切换与手机端原生矢量编译。",
+                        fontSize = 12.sp,
+                        color = TextSec,
+                        lineHeight = 17.sp,
+                    )
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text("搜索皮肤 / 索子黄金葱 / 序号（如 3788）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (snap != null) {
+                        val allTabs = buildList {
+                            add(com.minakami.seerskin.core.CommunitySwfRepository.CategoryTab("all", "全部"))
+                            snap.categories.forEach { c ->
+                                if (c.id != "all" && c.id != "downloaded") add(c)
+                            }
+                            add(com.minakami.seerskin.core.CommunitySwfRepository.CategoryTab("downloaded", "已下载"))
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(allTabs) { cat ->
+                                val cnt = snap.counts[cat.id] ?: 0
+                                FilterChip(
+                                    selected = activeCat == cat.id,
+                                    onClick = { activeCat = cat.id },
+                                    label = { Text("${cat.label}($cnt)", fontSize = 11.5.sp) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        items(cards, key = { it.key }) { card ->
+            val activeIdx = (selectedFormIdxMap[card.key] ?: 0).coerceIn(0, card.forms.lastIndex)
+            val f = card.forms[activeIdx]
+            val previewBmp = rememberAssetBitmap("community_swf/previews/${f.id}.jpg")
+            val mbText = "%.1f MB".format(f.sizeBytes / (1024.0 * 1024.0))
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, if (f.compiledBundle.isNotEmpty()) AccentTeal else BorderBlue),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(175.dp)
+                            .clipToBounds()
+                            .background(Color(0xFF0E1626)),
+                    ) {
+                        if (previewBmp != null) {
+                            Image(
+                                bitmap = previewBmp.asImageBitmap(),
+                                contentDescription = f.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Surface(
+                            color = Color(0xCC0B111E),
+                            shape = RoundedCornerShape(99.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp),
+                        ) {
+                            val badgeTxt = when {
+                                f.compiledBundle.isNotEmpty() -> "✅ 已转换成品"
+                                f.downloaded -> "📦 已缓存 · $mbText"
+                                else -> "☁️ $mbText"
+                            }
+                            Text(
+                                badgeTxt,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (f.compiledBundle.isNotEmpty()) Color(0xFF4ADE80) else Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(card.title, fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp, color = TextPrimary)
+
+                        if (card.isGroup && card.forms.size > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                card.forms.forEachIndexed { idx, formItem ->
+                                    FilterChip(
+                                        selected = idx == activeIdx,
+                                        onClick = { selectedFormIdxMap[card.key] = idx },
+                                        label = {
+                                            Text(
+                                                "${formItem.formLabel.ifEmpty { "形态${idx + 1}" }} #${formItem.targetPid}",
+                                                fontSize = 11.sp,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (f.targetPid.isNotEmpty()) {
+                                SmallBadge(
+                                    "🎭 玩家自制 · 适配 #${f.targetPid} ${f.targetName}",
+                                    AccentAmber,
+                                    Color(0x22F59E0B),
+                                )
+                            }
+                            if (f.author.isNotEmpty()) {
+                                SmallBadge("🎬 ${f.author}", Color(0xFFC4B5FD), Color(0x2A8B5CF6))
+                            }
+                            if (f.hasTransform) {
+                                SmallBadge("含变形", AccentTeal, Color(0x2214B8A6))
+                            }
+                            SmallBadge("${f.actionCount}动作 / ${f.frameCount}帧", TextSec, Color(0x1F94A3B8))
+                        }
+
+                        if (f.summary.isNotEmpty()) {
+                            Text(f.summary, fontSize = 12.sp, color = TextSec, lineHeight = 17.sp)
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (f.compiledBundle.isNotEmpty()) {
+                                val cb = vm.compiledSwfBundles.firstOrNull { it.bundleFilename == f.compiledBundle }
+                                OutlinedButton(
+                                    onClick = { if (cb != null) previewBundleItem = cb },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("🎬 试看", fontSize = 12.sp) }
+                                Button(
+                                    onClick = {
+                                        if (cb != null && f.targetPid.isNotEmpty()) {
+                                            vm.installCompiledSwfToPet(cb, f.targetPid, syncHead = true)
+                                        } else if (cb != null) {
+                                            installDialogItem = cb
+                                        }
+                                    },
+                                    enabled = vm.gameValid && !vm.isBusy,
+                                    modifier = Modifier.weight(1.3f),
+                                ) { Text("⚡ 装入 #${f.targetPid.ifEmpty { "精灵" }}", fontSize = 12.sp) }
+                            } else if (f.downloaded) {
+                                Button(
+                                    onClick = { vm.loadCommunityItemIntoWorkshop(f) },
+                                    enabled = !vm.isBusy,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("⚡ 送入 SWF 转换工坊", fontSize = 12.5.sp) }
+                                OutlinedButton(
+                                    onClick = { vm.deleteCommunitySwfCache(f.id, f.title) },
+                                    enabled = !vm.isBusy,
+                                ) { Icon(Icons.Default.Delete, null, tint = AccentDanger, modifier = Modifier.size(16.dp)) }
+                            } else {
+                                Button(
+                                    onClick = { vm.downloadCommunitySwf(f, sendToWorkshop = true) },
+                                    enabled = !vm.isBusy,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("⬇️ 下载 ($mbText) 并转换", fontSize = 12.5.sp) }
+                            }
+                        }
+
+                        if (card.isGroup && card.forms.any { !it.downloaded }) {
+                            OutlinedButton(
+                                onClick = { vm.downloadCommunityGroup(card.forms) },
+                                enabled = !vm.isBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("⬇️ 连下双形态全部 SWF", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val activePreview = previewBundleItem
+    if (activePreview != null) {
+        LocalBundleAnimationPreviewDialog(
+            bundleFile = java.io.File(activePreview.bundlePath),
+            title = activePreview.name,
+            vm = vm,
+            onInstallClick = { installDialogItem = activePreview },
+            onDismiss = { previewBundleItem = null },
+        )
+    }
+
+    val activeInstall = installDialogItem
+    if (activeInstall != null) {
+        InstallCompiledBundleDialog(
+            item = activeInstall,
+            vm = vm,
+            onDismiss = { installDialogItem = null },
+        )
+    }
+}
+
+private fun resolveUriDisplayName(ctx: Context, uri: Uri): String {
+    try {
+        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) {
+                val nm = c.getString(idx)
+                if (!nm.isNullOrBlank()) return nm
+            }
+        }
+    } catch (_: Throwable) {
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "custom.swf" } ?: "custom.swf"
 }

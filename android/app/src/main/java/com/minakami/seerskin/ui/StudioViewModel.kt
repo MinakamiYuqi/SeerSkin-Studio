@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -13,12 +14,18 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.minakami.seerskin.BuildConfig
 import com.minakami.seerskin.core.AndroidSkinEngine
+import com.minakami.seerskin.core.CommunitySwfRepository
+import com.minakami.seerskin.core.ModesEngine
+import com.minakami.seerskin.core.ModesTables
 import com.minakami.seerskin.core.PetAnimationEngine
+import com.minakami.seerskin.core.SwfBundleCompiler
+import com.minakami.seerskin.core.SwfParser
 import com.minakami.seerskin.storage.StorageBridge
 import com.minakami.seerskin.storage.WirelessPairingService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -28,6 +35,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     val bridge = StorageBridge(app.applicationContext)
     val engine = AndroidSkinEngine(app.applicationContext, bridge)
+    val modesEngine = ModesEngine(app.applicationContext, bridge, engine)
     private val prefs = app.getSharedPreferences("seerskin_prefs", Context.MODE_PRIVATE)
 
     var storageMode by mutableStateOf(StorageBridge.Mode.NONE)
@@ -65,7 +73,53 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     var specialPullProgress by mutableStateOf<Pair<Int, Int>?>(null)
         private set
     private val batchCancelFlag = AtomicBoolean(false)
+    private val swfCancelFlag = AtomicBoolean(false)
     private var hasPromptedSpecialThisSession = false
+
+    var selectedMainTab by mutableIntStateOf(0)
+    var selectedWorkshopSubTab by mutableIntStateOf(0)
+    var selectedSumoSubTab by mutableIntStateOf(0)
+    var selectedAutocardSubTab by mutableIntStateOf(0)
+    var selectedManageSubTab by mutableIntStateOf(0)
+    var pendingCatalogSearch by mutableStateOf<String?>(null)
+
+    // Somua / AutoCard / LittleHero states
+    var sumoCatalog by mutableStateOf<List<ModesEngine.SumoCatalogItem>>(emptyList())
+        private set
+    var masterSomuaMeta by mutableStateOf<ModesEngine.MasterSomuaMeta?>(null)
+        private set
+    var sumoVault by mutableStateOf<List<ModesEngine.SumoDiyPreset>>(emptyList())
+        private set
+    var sumoDialogues by mutableStateOf<ModesEngine.SumoDialoguesSnapshot?>(null)
+        private set
+    var autocardCatalog by mutableStateOf<ModesEngine.AutocardCatalog?>(null)
+        private set
+    var lhDossier by mutableStateOf<ModesEngine.LhDossierSnapshot?>(null)
+        private set
+    var activeModes by mutableStateOf<List<ModesEngine.ActiveModeRecord>>(emptyList())
+        private set
+    var modeLiveStatusMap by mutableStateOf<Map<String, Boolean>>(emptyMap())
+        private set
+    var activeStickerPreview by mutableStateOf<Pair<ModesEngine.SpinePreviewPayload, Boolean>?>(null)
+
+    var communitySnapshot by mutableStateOf<CommunitySwfRepository.CatalogSnapshot?>(null)
+        private set
+    var compiledSwfBundles by mutableStateOf<List<SwfBundleCompiler.CompiledBundleItem>>(emptyList())
+        private set
+    var currentSwfFile by mutableStateOf<File?>(null)
+        private set
+    var currentSwfInspect by mutableStateOf<SwfParser.SwfInspectResult?>(null)
+        private set
+    var swfSourceMode by mutableStateOf("local")
+        private set
+    var swfSourcePid by mutableStateOf("")
+        private set
+    var swfSourceCommunityId by mutableStateOf("")
+        private set
+    var swfPreferredZoom by mutableStateOf(1.5f)
+        private set
+    var swfCompileProgress by mutableStateOf<Pair<Int, String>?>(null)
+        private set
 
     val logs = mutableStateListOf<String>()
 
@@ -207,12 +261,23 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) { engine.getAvatarBitmapByPid(pid) }
 
     private fun refreshLiveStateLocked() {
+        val ctx = getApplication<Application>()
         activeSwaps = engine.loadActiveSwaps()
+        activeModes = modesEngine.loadActiveModes()
+        sumoVault = modesEngine.loadSumoDiyVault()
+        compiledSwfBundles = try { SwfBundleCompiler.listCompiledBundles(ctx) } catch (_: Throwable) { emptyList() }
+        communitySnapshot = try {
+            CommunitySwfRepository.loadCatalog(ctx, refreshRemote = false) { appendLog(it) }
+        } catch (_: Throwable) {
+            communitySnapshot
+        }
         if (gameValid) {
             liveStatusMap = try { engine.inspectActiveLiveStatus() } catch (_: Throwable) { emptyMap() }
+            modeLiveStatusMap = try { modesEngine.inspectLiveStatus() } catch (_: Throwable) { emptyMap() }
             petVideos = try { engine.listAllPetVideos() } catch (_: Throwable) { emptyList() }
         } else {
             liveStatusMap = emptyMap()
+            modeLiveStatusMap = emptyMap()
             petVideos = emptyList()
         }
     }
@@ -503,6 +568,534 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             refreshLiveStateLocked()
             msg
         }
+    }
+
+    // ------------------------------------------------------------------
+    // v1.3.0 Native Flash .swf Compiler & Community SWF Showcase
+    // ------------------------------------------------------------------
+    fun refreshCommunitySwf(remote: Boolean = true) {
+        runTask(if (remote) "正在从云端镜像同步玩家自制 SWF 目录..." else "正在刷新本地自制 SWF 缓存状态...") {
+            val ctx = getApplication<Application>()
+            compiledSwfBundles = SwfBundleCompiler.listCompiledBundles(ctx)
+            val snap = CommunitySwfRepository.loadCatalog(ctx, refreshRemote = remote) { appendLog(it) }
+            communitySnapshot = snap
+            if (remote && snap.remoteStatus.startsWith("updated:")) {
+                "已同步云端最新目录（共 ${snap.items.size} 款）！"
+            } else if (remote && snap.remoteStatus == "error") {
+                "云端刷新失败，已展示内置基线（${snap.items.size} 款）：${snap.remoteError}"
+            } else {
+                "已刷新列表（共 ${snap.items.size} 款）"
+            }
+        }
+    }
+
+    fun downloadCommunitySwf(item: CommunitySwfRepository.CommunitySwfItem, sendToWorkshop: Boolean = false) {
+        runTask("正在下载「${item.title}」(${"%.1f".format(item.sizeBytes / (1024.0 * 1024.0))} MB)...") {
+            val ctx = getApplication<Application>()
+            val (dlItem, srcId) = CommunitySwfRepository.downloadItemSwf(ctx, item.id) { appendLog(it) }
+            communitySnapshot = CommunitySwfRepository.loadCatalog(ctx, refreshRemote = false)
+            if (sendToWorkshop && dlItem.localSwfPath.isNotEmpty()) {
+                val f = File(dlItem.localSwfPath)
+                inspectSwfFileInternal(
+                    file = f,
+                    sourceMode = "community",
+                    sourcePid = dlItem.targetPid,
+                    sourceCommunityId = dlItem.id,
+                    preferredZoom = dlItem.recommendedZoom.toFloat(),
+                )
+                withContext(Dispatchers.Main) {
+                    selectedMainTab = 3
+                    selectedWorkshopSubTab = 2
+                }
+                "已下载并载入「${dlItem.title}」，请点下方开始转换！"
+            } else {
+                "已从 $srcId 缓存「${dlItem.title}」！"
+            }
+        }
+    }
+
+    fun downloadCommunityGroup(items: List<CommunitySwfRepository.CommunitySwfItem>) {
+        runTask("正在连下双形态（共 ${items.size} 份）...") {
+            val ctx = getApplication<Application>()
+            var cnt = 0
+            for (it in items) {
+                CommunitySwfRepository.downloadItemSwf(ctx, it.id) { appendLog(it) }
+                cnt++
+            }
+            communitySnapshot = CommunitySwfRepository.loadCatalog(ctx, refreshRemote = false)
+            "已完成双形态 $cnt 份 SWF 缓存！"
+        }
+    }
+
+    fun loadCommunityItemIntoWorkshop(item: CommunitySwfRepository.CommunitySwfItem) {
+        if (!item.downloaded || item.localSwfPath.isEmpty()) {
+            downloadCommunitySwf(item, sendToWorkshop = true)
+            return
+        }
+        runTask("正在解析「${item.title}」SWF 动作与部件...") {
+            val f = File(item.localSwfPath)
+            inspectSwfFileInternal(
+                file = f,
+                sourceMode = "community",
+                sourcePid = item.targetPid,
+                sourceCommunityId = item.id,
+                preferredZoom = item.recommendedZoom.toFloat(),
+            )
+            withContext(Dispatchers.Main) {
+                selectedMainTab = 3
+                selectedWorkshopSubTab = 2
+            }
+            "已载入「${item.title}」至 SWF 转换工坊！"
+        }
+    }
+
+    fun deleteCommunitySwfCache(itemId: String, title: String) {
+        runTask("正在清理「$title」缓存...") {
+            val ctx = getApplication<Application>()
+            CommunitySwfRepository.deleteItemCache(ctx, itemId)
+            communitySnapshot = CommunitySwfRepository.loadCatalog(ctx, refreshRemote = false)
+            "已删除「$title」本地 SWF 缓存"
+        }
+    }
+
+    fun fetchOfficialSwfAndLoad(rawPid: String, isSkin: Boolean = false, preset8k: Boolean = false) {
+        val cleaned = rawPid.trim().removePrefix("#").trim()
+        if (cleaned.isEmpty()) {
+            snackMessage = "请输入精灵或皮肤序号"
+            return
+        }
+        runTask("正在直连淘米官服拉取 #$cleaned.swf...") {
+            val ctx = getApplication<Application>()
+            val file = SwfBundleCompiler.downloadOfficialSwf(ctx, cleaned, isSkin = isSkin) { appendLog(it) }
+            val normPid = file.nameWithoutExtension
+            inspectSwfFileInternal(
+                file = file,
+                sourceMode = "official",
+                sourcePid = normPid,
+                sourceCommunityId = "",
+                preferredZoom = if (preset8k) 2.0f else 1.5f,
+            )
+            withContext(Dispatchers.Main) {
+                selectedMainTab = 3
+                selectedWorkshopSubTab = 2
+            }
+            "已从官服 F 端拉取并解析 #$normPid.swf！"
+        }
+    }
+
+    fun importLocalSwfUri(uri: Uri, displayName: String) {
+        runTask("正在读取并解析本地 .swf 文件...") {
+            val ctx = getApplication<Application>()
+            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalArgumentException("无法读取所选 .swf 文件")
+            val dir = File(ctx.filesDir, "swf_imported").apply { mkdirs() }
+            val safeName = SwfBundleCompiler.safeFilenameStem(displayName.substringBeforeLast('.')) + ".swf"
+            val dst = File(dir, safeName)
+            dst.writeBytes(bytes)
+            inspectSwfFileInternal(
+                file = dst,
+                sourceMode = "local",
+                sourcePid = "",
+                sourceCommunityId = "",
+                preferredZoom = 1.5f,
+            )
+            "已载入并解析 $safeName（${currentSwfInspect?.sequences?.size ?: 0} 个动作）！"
+        }
+    }
+
+    private fun inspectSwfFileInternal(
+        file: File,
+        sourceMode: String,
+        sourcePid: String,
+        sourceCommunityId: String,
+        preferredZoom: Float,
+    ) {
+        val raw = file.readBytes()
+        val res = SwfParser.inspectSwf(raw, file.name, sourceMode = sourceMode)
+        currentSwfFile = file
+        currentSwfInspect = res
+        swfSourceMode = sourceMode
+        swfSourcePid = sourcePid
+        swfSourceCommunityId = sourceCommunityId
+        swfPreferredZoom = preferredZoom
+    }
+
+    fun cancelSwfCompile() {
+        swfCancelFlag.set(true)
+        busyMessage = "正在取消 SWF 转换任务..."
+    }
+
+    fun compileCurrentSwf(options: SwfBundleCompiler.CompileOptions) {
+        val file = currentSwfFile
+        if (file == null || !file.isFile) {
+            snackMessage = "请先从官服拉取、云端展厅或手机文件载入一个 .swf！"
+            return
+        }
+        if (isBusy) return
+        swfCancelFlag.set(false)
+        swfCompileProgress = 2 to "正在初始化原生 Skia 矢量编译..."
+        viewModelScope.launch {
+            isBusy = true
+            busyMessage = "正在编译 ${file.name}..."
+            try {
+                val ctx = getApplication<Application>()
+                val item = withContext(Dispatchers.IO) {
+                    SwfBundleCompiler.compileSwfToBundle(
+                        context = ctx,
+                        engine = engine,
+                        swfFile = file,
+                        options = options,
+                        cancelFlag = swfCancelFlag,
+                        onProgress = { pct, msg ->
+                            viewModelScope.launch(Dispatchers.Main) {
+                                swfCompileProgress = pct to msg
+                                busyMessage = msg
+                            }
+                        },
+                        log = { appendLog(it) },
+                    )
+                }
+                withContext(Dispatchers.IO) {
+                    compiledSwfBundles = SwfBundleCompiler.listCompiledBundles(ctx)
+                    communitySnapshot = CommunitySwfRepository.loadCatalog(ctx, refreshRemote = false)
+                }
+                snackMessage = "转换完成！已生成 ${item.bundleFilename}（${item.atlasSize}px · ${item.tileCount} 贴片 · ${item.elapsedSec}s）"
+            } catch (e: Throwable) {
+                val err = e.message ?: e.javaClass.simpleName
+                appendLog("[SWF转换] 失败/中断：$err")
+                snackMessage = "转换中断：$err"
+            } finally {
+                swfCompileProgress = null
+                isBusy = false
+                busyMessage = ""
+            }
+        }
+    }
+
+    fun deleteCompiledSwfBundle(bundleFilename: String) {
+        runTask("正在删除成品模型包...") {
+            val ctx = getApplication<Application>()
+            SwfBundleCompiler.deleteCompiledBundle(ctx, bundleFilename)
+            compiledSwfBundles = SwfBundleCompiler.listCompiledBundles(ctx)
+            communitySnapshot = CommunitySwfRepository.loadCatalog(ctx, refreshRemote = false)
+            "已删除 $bundleFilename"
+        }
+    }
+
+    fun installCompiledSwfToPet(item: SwfBundleCompiler.CompiledBundleItem, targetPid: String, syncHead: Boolean) {
+        val t = targetPid.trim().removePrefix("#").trim()
+        if (t.isEmpty()) {
+            snackMessage = "请输入要装入的目标精灵或皮肤 ID"
+            return
+        }
+        runTask("正在将「${item.name}」装入 #$t 进游戏...") {
+            val headFile = if (item.headPath.isNotEmpty()) File(item.headPath) else null
+            val msg = engine.installCustomModelBundle(
+                targetPid = t,
+                bundleFile = File(item.bundlePath),
+                skinLabel = item.name,
+                syncHead = syncHead,
+                headPngFile = headFile,
+                log = { appendLog(it) },
+            )
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun installCommunityCompiledToPet(item: CommunitySwfRepository.CommunitySwfItem) {
+        val cb = compiledSwfBundles.firstOrNull { it.bundleFilename == item.compiledBundle }
+        if (cb == null) {
+            loadCommunityItemIntoWorkshop(item)
+            return
+        }
+        val t = item.targetPid.ifEmpty {
+            snackMessage = "该模型尚未设置默认适配序号，请在 SWF 工坊装入窗口指定目标"
+            return
+        }
+        installCompiledSwfToPet(cb, t, syncHead = true)
+    }
+
+    fun loadLocalBundleAnimation(bundleFile: File, title: String): PetAnimationEngine.LoadedPetAnimation =
+        engine.loadLocalBundleAnimation(bundleFile, title)
+
+    fun jumpToCatalogPet(pid: String) {
+        pendingCatalogSearch = pid
+        selectedMainTab = 0
+    }
+
+    // ------------------------------------------------------------------
+    // Somua / AutoCard / LittleHero Actions (Android v1.4.0)
+    // ------------------------------------------------------------------
+    fun ensureSumoCatalogLoaded(force: Boolean = false) {
+        if (!gameValid) return
+        if (!force && sumoCatalog.isNotEmpty()) return
+        runTask("正在读取苏摩小屋图鉴...") {
+            sumoCatalog = modesEngine.loadSumoCatalog()
+            sumoVault = modesEngine.loadSumoDiyVault()
+            "已载入 ${sumoCatalog.size} 项苏摩资源"
+        }
+    }
+
+    fun ensureMasterSomuaLoaded(force: Boolean = false) {
+        if (!gameValid) return
+        if (!force && masterSomuaMeta != null) return
+        runTask("正在解析苏摩 68 只总骨架（若未缓存将自动从官服拉取）...") {
+            masterSomuaMeta = modesEngine.loadMasterSomuaMeta { appendLog(it) }
+            sumoVault = modesEngine.loadSumoDiyVault()
+            "已载入 ${masterSomuaMeta?.somuas?.size ?: 0} 只总骨架苏摩（9 部件解耦）"
+        }
+    }
+
+    fun ensureSumoDialoguesLoaded(force: Boolean = false) {
+        if (!gameValid) return
+        if (!force && sumoDialogues != null) return
+        runTask("正在读取苏摩随机台词表...") {
+            sumoDialogues = modesEngine.loadSumoDialogues()
+            "已载入 ${sumoDialogues?.actions?.size ?: 0} 条随机台词与 ${sumoDialogues?.stories?.size ?: 0} 条故事"
+        }
+    }
+
+    fun ensureAutocardLoaded(force: Boolean = false) {
+        if (!gameValid) return
+        if (!force && autocardCatalog != null) return
+        runTask("正在读取群星牌全系图鉴...") {
+            autocardCatalog = modesEngine.loadAutocardCatalog()
+            lhDossier = modesEngine.loadLittleHeroDossier()
+            val c = autocardCatalog!!
+            "已载入群星牌：${c.scenes.size} 棋盘 · ${c.players.size} 小小精灵 · ${c.cards.size} 卡牌 · ${c.roles.size} 英雄"
+        }
+    }
+
+    suspend fun loadModePreviewBitmap(kind: String, itemId: String, allowCdnPull: Boolean = true): Bitmap? =
+        withContext(Dispatchers.IO) { modesEngine.getModePreviewBitmap(kind, itemId, allowCdnPull) }
+
+    fun openTuanziStickerPreview(key: String, title: String) {
+        runTask("正在加载「$title」Spine 动画与表情包舞台...") {
+            val payload = modesEngine.loadTuanziSpineForPreview(key, title) { appendLog(it) }
+            activeStickerPreview = payload to false
+            "已打开「$title」实时预览"
+        }
+    }
+
+    fun openMasterSomuaStickerPreview(title: String, parts: Map<String, String>) {
+        runTask("正在加载混血团子「$title」Spine 动画与表情包舞台...") {
+            val payload = modesEngine.loadMasterSomuaForPreview(title, parts) { appendLog(it) }
+            activeStickerPreview = payload to true
+            "已打开「$title」混血实时预览"
+        }
+    }
+
+    fun openCharacterStickerPreview(kind: String, key: String, title: String) {
+        runTask("正在加载「$title」Spine 动作与表情包舞台...") {
+            val payload = modesEngine.loadCharacterSpineForPreview(kind, key, title) { appendLog(it) }
+            activeStickerPreview = payload to false
+            "已打开「$title」动作预览与表情包导出"
+        }
+    }
+
+    fun swapSumoTuanzi(target: ModesEngine.SumoCatalogItem, source: ModesEngine.SumoCatalogItem, syncPortrait: Boolean) {
+        runTask("正在替换苏摩「${target.name}」→「${source.name}」...") {
+            val msg = modesEngine.swapSumoTuanzi(target.key, source.key, target.name, source.name, syncPortrait) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun injectSumoPortraitUri(item: ModesEngine.SumoCatalogItem, uri: Uri) {
+        runTask("正在写入「${item.name}」自定义大作战立绘...") {
+            val bmp = decodeBitmapFromUri(uri) ?: throw IllegalArgumentException("无法解码所选图片")
+            val msg = try {
+                modesEngine.injectSumoPortrait(item.portraitId, item.name, bmp) { appendLog(it) }
+            } finally {
+                bmp.recycle()
+            }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun applySumoDiy(targetId: String, targetName: String, parts: Map<String, String>) {
+        runTask("正在将 9 部件混血 DIY 写入苏摩「$targetName」...") {
+            val msg = modesEngine.applySumoDiy(targetId, targetName, parts) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun saveSumoDiyPreset(name: String, parts: Map<String, String>, note: String = "") {
+        val item = modesEngine.saveSumoDiyPreset(name, parts, note)
+        sumoVault = modesEngine.loadSumoDiyVault()
+        snackMessage = "已保存预设「${item.name}」到本地方案库"
+    }
+
+    fun deleteSumoDiyPreset(id: String) {
+        modesEngine.deleteSumoDiyPreset(id)
+        sumoVault = modesEngine.loadSumoDiyVault()
+        snackMessage = "已删除预设"
+    }
+
+    fun importSumoDiyShareCode(rawJson: String) {
+        try {
+            val item = modesEngine.importSumoDiyShareCode(rawJson)
+            sumoVault = modesEngine.loadSumoDiyVault()
+            snackMessage = "已导入分享码预设「${item.name}」"
+        } catch (e: Throwable) {
+            snackMessage = "导入失败：${e.message}"
+        }
+    }
+
+    fun saveSumoDialogues(actions: List<ModesTables.DangoActionRow>, stories: List<ModesTables.DangoStoryRow>) {
+        runTask("正在写入苏摩自定义台词至 ConfigPackage...") {
+            val msg = modesEngine.saveSumoDialogues(actions, stories) { appendLog(it) }
+            sumoDialogues = modesEngine.loadSumoDialogues()
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun swapAutocardScene(target: ModesEngine.AutocardSceneItem, source: ModesEngine.AutocardSceneItem, syncBg: Boolean) {
+        runTask("正在替换群星牌棋盘「${target.name}」→「${source.name}」...") {
+            val msg = modesEngine.swapAutocardScene(target.res, source.res, target.name, source.name, syncBg) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun swapAutocardPlayer(
+        target: ModesEngine.AutocardPlayerItem,
+        source: ModesEngine.AutocardPlayerItem,
+        syncUi: Boolean,
+        syncConfig: Boolean,
+    ) {
+        runTask("正在替换小小精灵「${target.name}」→「${source.name}」...") {
+            val msg = modesEngine.swapAutocardPlayer(
+                target.id, target.res, target.name, source.id, source.res, source.name, syncUi, syncConfig
+            ) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun swapAutocardCard(target: ModesEngine.AutocardCardItem, source: ModesEngine.AutocardCardItem) {
+        runTask("正在替换卡面「${target.name}」→「${source.name}」...") {
+            val msg = modesEngine.swapAutocardCard(target.cardRes, target.name, source.cardRes, source.name) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun injectAutocardCardUri(target: ModesEngine.AutocardCardItem, uri: Uri) {
+        runTask("正在写入「${target.name}」自定义卡面（ASTC 编码中）...") {
+            val bmp = decodeBitmapFromUri(uri) ?: throw IllegalArgumentException("无法解码所选图片")
+            val msg = try {
+                modesEngine.injectAutocardCard(target.cardRes, target.name, bmp) { appendLog(it) }
+            } finally {
+                bmp.recycle()
+            }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun swapAutocardRole(target: ModesEngine.AutocardRoleItem, source: ModesEngine.AutocardRoleItem, syncCard: Boolean, syncHead: Boolean) {
+        runTask("正在替换群星牌英雄「${target.name}」→「${source.name}」...") {
+            val msg = modesEngine.swapAutocardRole(target.id, target.name, source.id, source.name, syncCard, syncHead) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun injectAutocardRoleImageUri(role: ModesEngine.AutocardRoleItem, isHead: Boolean, uri: Uri) {
+        runTask("正在写入英雄「${role.name}」自定义${if (isHead) "头像" else "卡面"}...") {
+            val bmp = decodeBitmapFromUri(uri) ?: throw IllegalArgumentException("无法解码所选图片")
+            val msg = try {
+                modesEngine.injectAutocardRoleImage(role.id, role.name, isHead, bmp) { appendLog(it) }
+            } finally {
+                bmp.recycle()
+            }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun injectLittleHeroUiSlotUri(player: ModesEngine.AutocardPlayerItem, slot: ModesTables.LhUiSlotSpec, uri: Uri) {
+        runTask("正在替换「${player.name}」${slot.label}...") {
+            val bmp = decodeBitmapFromUri(uri) ?: throw IllegalArgumentException("无法解码所选图片")
+            val msg = try {
+                modesEngine.injectLittleHeroUiSlot(player.id, player.name, slot.prefix, slot.label, bmp) { appendLog(it) }
+            } finally {
+                bmp.recycle()
+            }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    suspend fun extractAutocardVideoFile(clipName: String): File =
+        withContext(Dispatchers.IO) { modesEngine.extractAutocardVideoFile(clipName) { appendLog(it) } }
+
+    fun replaceAutocardVideoUri(clipName: String, uri: Uri) {
+        runTask("正在替换群星牌大招视频...") {
+            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalArgumentException("无法读取所选视频文件")
+            val msg = modesEngine.replaceAutocardVideo(clipName, bytes) { appendLog(it) }
+            lhDossier = modesEngine.loadLittleHeroDossier()
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun replaceLittleHeroAudioUri(clip: ModesEngine.LhAudioClipItem, uri: Uri) {
+        runTask("正在解码音频并写入 PCM16 FSB5 语音包...") {
+            val msg = modesEngine.replaceLittleHeroAudio(clip.bundleName, clip.actualClipName, uri, "${clip.actualClipName}") { appendLog(it) }
+            lhDossier = modesEngine.loadLittleHeroDossier()
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun applyLittleHeroDiy(
+        target: ModesEngine.AutocardPlayerItem,
+        model: ModesEngine.AutocardPlayerItem,
+        shell: ModesEngine.AutocardPlayerItem,
+        cvSourceId: String,
+        videoClip: String,
+        syncUi: Boolean,
+    ) {
+        runTask("正在组装顶配小小精灵「${target.name}」...") {
+            val msg = modesEngine.applyLittleHeroDiy(
+                target.id, target.res, target.name,
+                model.id, model.res, model.name,
+                shell.id, shell.res, shell.name,
+                cvSourceId, videoClip, syncUi,
+            ) { appendLog(it) }
+            lhDossier = modesEngine.loadLittleHeroDossier()
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun restoreModeRecord(recordId: String) {
+        runTask("正在撤销该条苏摩 / 群星牌修改...") {
+            val msg = modesEngine.restoreModeRecord(recordId) { appendLog(it) }
+            lhDossier = try { modesEngine.loadLittleHeroDossier() } catch (_: Throwable) { lhDossier }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun restoreAllModes() {
+        runTask("正在一键还原全部苏摩 / 群星牌修改...") {
+            val msg = modesEngine.restoreAllModes { appendLog(it) }
+            lhDossier = try { modesEngine.loadLittleHeroDossier() } catch (_: Throwable) { lhDossier }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun showSnack(msg: String) {
+        snackMessage = msg
     }
 
     private fun decodeBitmapFromUri(uri: Uri): Bitmap? {

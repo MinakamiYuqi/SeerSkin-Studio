@@ -62,7 +62,14 @@
   let texOk = 0;
   let texTotal = 0;
   const pageImgs = new Map();
+  const loadedPages = new Set();
+  const loadingPages = new Map();
+  let curExpr = "";
+  let curSkins = [];
+  let isExporting = false;
   let bounds = { x: 0, y: 120, w: 300, h: 300 };
+  const urlParams = new URLSearchParams(window.location.search || "");
+  const isLazyPages = urlParams.get("lazy") === "1";
   let lastTs = 0;
   let rafId = 0;
   let glErrorReported = false;
@@ -348,50 +355,44 @@
       state = new spine.AnimationState(sd);
 
       const anims = skeletonData.animations.map(a => a.name);
-      const pick = anims.includes("await") ? "await" : (anims.includes("standby") ? "standby" : (anims.includes("idle") ? "idle" : (anims[0] || "")));
+      const initAnimParam = urlParams.get("anim") || "";
+      const initExprParam = urlParams.get("expr") || "";
+      const initSkinsParam = urlParams.get("skins") || "";
+
+      if (initSkinsParam) {
+        try {
+          const parsedSkins = JSON.parse(initSkinsParam);
+          if (Array.isArray(parsedSkins) && parsedSkins.length > 0) {
+            applySkinNamesInternal(parsedSkins);
+          }
+        } catch (_) {}
+      }
+
+      const pick = (initAnimParam && anims.includes(initAnimParam))
+        ? initAnimParam
+        : (anims.includes("await") ? "await" : (anims.includes("stay") ? "stay" : (anims.includes("wait") ? "wait" : (anims.includes("standby") ? "standby" : (anims.includes("idle") ? "idle" : (anims[0] || ""))))));
       curAnim = pick;
       if (pick) {
         const animObj = skeletonData.findAnimation(pick);
         if (animObj) {
           curDuration = Math.max(0.05, animObj.duration || 1.0);
           state.setAnimation(0, pick, true);
-          state.apply(skeleton);
-          skeleton.updateWorldTransform();
         }
+      }
+      if (initExprParam && anims.includes(initExprParam)) {
+        curExpr = initExprParam;
+        state.setAnimation(1, initExprParam, true);
+      }
+      if (pick || curExpr) {
+        state.apply(skeleton);
+        skeleton.updateWorldTransform();
       }
 
       texOk = 0;
       texTotal = atlas.pages.length;
-      const texErrors = [];
-      await Promise.all(atlas.pages.map(page => new Promise(resolve => {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
-          try {
-            if (atlas) {
-              pageImgs.set(page.name, img);
-              if (!use2DFallback && gl) {
-                const tex = new spine.GLTexture(gl, img, false);
-                if (page.width > 0 && page.height > 0) {
-                  const pw = page.width, ph = page.height;
-                  tex.getImage = () => ({ width: pw, height: ph });
-                }
-                page.setTexture(tex);
-              }
-              refreshMeshUVsForPage(page.name);
-              texOk++;
-            }
-          } catch (e) {
-            texErrors.push(page.name + ": " + (e && e.message ? e.message : e));
-          }
-          resolve();
-        };
-        img.onerror = () => {
-          texErrors.push("加载失败: " + page.name);
-          resolve();
-        };
-        img.src = "https://seerskin.local/tex/" + encodeURIComponent(page.name);
-      })));
+      const pagesToLoad = isLazyPages ? collectActivePages() : atlas.pages;
+      if (isLazyPages) texTotal = pagesToLoad.length;
+      const texErrors = await loadAtlasPages(pagesToLoad);
 
       console.log("[SpineViewer] loaded pages:", texOk + "/" + texTotal, "anims:", anims.length, "use2D:", use2DFallback);
       if (texOk === 0 && texTotal > 0) {
@@ -407,6 +408,303 @@
       if (!rafId) rafId = requestAnimationFrame(tick);
     } catch (err) {
       reportError(err && err.message ? err.message : err);
+    }
+  }
+
+  function applySkinNamesInternal(names) {
+    if (!skeletonData || !skeleton) return;
+    curSkins = Array.isArray(names) ? names.filter(Boolean) : [];
+    if (curSkins.length === 0) {
+      skeleton.setSkin(null);
+      skeleton.setSlotsToSetupPose();
+      return;
+    }
+    const combined = new spine.Skin("seerskin_combined");
+    const defSkin = skeletonData.findSkin("default");
+    if (defSkin) combined.addSkin(defSkin);
+    for (const sn of curSkins) {
+      const sk = skeletonData.findSkin(sn);
+      if (sk) combined.addSkin(sk);
+    }
+    skeleton.setSkin(combined);
+    skeleton.setSlotsToSetupPose();
+    if (state) {
+      state.apply(skeleton);
+    }
+    skeleton.updateWorldTransform();
+  }
+
+  function collectActivePages() {
+    if (!atlas) return [];
+    const wanted = new Set();
+    for (const p of atlas.pages) {
+      if (p.name === "somua.png") wanted.add(p.name);
+    }
+    if (skeleton && skeleton.skin) {
+      for (const entry of skeleton.skin.getAttachments()) {
+        const att = entry.attachment;
+        if (att && att.region && att.region.page) {
+          wanted.add(att.region.page.name);
+        }
+      }
+    }
+    if (skeletonData && skeletonData.defaultSkin) {
+      for (const entry of skeletonData.defaultSkin.getAttachments()) {
+        const att = entry.attachment;
+        if (att && att.region && att.region.page) {
+          wanted.add(att.region.page.name);
+        }
+      }
+    }
+    const list = atlas.pages.filter(p => wanted.has(p.name));
+    return list.length > 0 ? list : atlas.pages.slice(0, 3);
+  }
+
+  async function loadAtlasPages(pages) {
+    const texErrors = [];
+    await Promise.all(pages.map(page => {
+      if (loadedPages.has(page.name)) return Promise.resolve();
+      if (loadingPages.has(page.name)) return loadingPages.get(page.name);
+      const pr = new Promise(resolve => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+          try {
+            if (atlas) {
+              pageImgs.set(page.name, img);
+              if (!use2DFallback && gl) {
+                const tex = new spine.GLTexture(gl, img, false);
+                if (page.width > 0 && page.height > 0) {
+                  const pw = page.width, ph = page.height;
+                  tex.getImage = () => ({ width: pw, height: ph });
+                }
+                page.setTexture(tex);
+              }
+              refreshMeshUVsForPage(page.name);
+              loadedPages.add(page.name);
+              texOk = loadedPages.size;
+            }
+          } catch (e) {
+            texErrors.push(page.name + ": " + (e && e.message ? e.message : e));
+          }
+          loadingPages.delete(page.name);
+          resolve();
+        };
+        img.onerror = () => {
+          texErrors.push("加载失败: " + page.name);
+          loadingPages.delete(page.name);
+          resolve();
+        };
+        img.src = "https://seerskin.local/tex/" + encodeURIComponent(page.name);
+      });
+      loadingPages.set(page.name, pr);
+      return pr;
+    }));
+    return texErrors;
+  }
+
+  function sampleAnimationUnionBounds(animName, exprName, sampleSteps) {
+    if (!skeleton || !state || !skeletonData) return { ...bounds };
+    const animObj = skeletonData.findAnimation(animName);
+    const dur = animObj ? Math.max(0.05, animObj.duration || 1.0) : 1.0;
+    const savedPlaying = playing;
+    playing = false;
+    state.setAnimation(0, animName, true);
+    if (exprName && skeletonData.findAnimation(exprName)) {
+      state.setAnimation(1, exprName, true);
+    } else {
+      state.clearTrack(1);
+    }
+    const tmp = new Float32Array(2048);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const steps = Math.max(4, sampleSteps || 12);
+    for (let s = 0; s < steps; s++) {
+      const t = (dur * s) / steps;
+      const tr0 = state.getCurrent(0);
+      if (tr0) tr0.trackTime = t;
+      const tr1 = state.getCurrent(1);
+      if (tr1) tr1.trackTime = t;
+      state.apply(skeleton);
+      skeleton.updateWorldTransform();
+      for (const slot of skeleton.drawOrder) {
+        if (!slot.bone.active || slot.color.a <= 0.01) continue;
+        const att = slot.getAttachment();
+        if (!att) continue;
+        if (att instanceof spine.RegionAttachment) {
+          att.computeWorldVertices(slot.bone, tmp, 0, 2);
+          for (let i = 0; i < 8; i += 2) {
+            const x = tmp[i], y = tmp[i + 1];
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+          }
+        } else if (att instanceof spine.MeshAttachment) {
+          const need = att.worldVerticesLength;
+          const buf = need > tmp.length ? new Float32Array(need) : tmp;
+          att.computeWorldVertices(slot, 0, need, buf, 0, 2);
+          for (let i = 0; i < need; i += 2) {
+            const x = buf[i], y = buf[i + 1];
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+          }
+        }
+      }
+    }
+    playing = savedPlaying;
+    if (isFinite(minX) && maxX > minX + 1 && maxY > minY + 1) {
+      return {
+        x: (minX + maxX) * 0.5,
+        y: (minY + maxY) * 0.5,
+        w: Math.max(maxX - minX, 60),
+        h: Math.max(maxY - minY, 60),
+      };
+    }
+    return { ...bounds };
+  }
+
+  async function captureTransparentSticker(mode, sizePx, fps, maxDurationSec) {
+    if (isExporting || !skeleton || !state || !atlas) return;
+    isExporting = true;
+    const savedPlaying = playing;
+    playing = false;
+    const size = Math.max(128, Math.min(512, Number(sizePx) || 320));
+    const targetFps = Math.max(6, Math.min(24, Number(fps) || 14));
+    const maxDur = Math.max(0.5, Math.min(4.0, Number(maxDurationSec) || 2.2));
+
+    let expCanvas = null;
+    let expGl = null;
+    const savedPageTextures = new Map();
+    const expTextures = [];
+    try {
+      // Ensure active pages are loaded
+      const activePages = collectActivePages();
+      await loadAtlasPages(activePages);
+
+      expCanvas = document.createElement("canvas");
+      expCanvas.width = size;
+      expCanvas.height = size;
+      expGl = expCanvas.getContext("webgl", {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: true,
+        preserveDrawingBuffer: true,
+        depth: false,
+        stencil: false,
+      });
+      if (!expGl) {
+        throw new Error("无法创建透明导出 WebGL 上下文");
+      }
+
+      const expShader = spine.Shader.newTwoColoredTextured(expGl);
+      const expBatcher = new spine.PolygonBatcher(expGl);
+      const expMvp = new spine.Matrix4();
+      const expRenderer = new spine.SkeletonRenderer(expGl);
+      expRenderer.premultipliedAlpha = true;
+      spine.GLTexture.DISABLE_UNPACK_PREMULTIPLIED_ALPHA_WEBGL = true;
+      expGl.disable(expGl.DEPTH_TEST);
+      expGl.disable(expGl.CULL_FACE);
+      expGl.enable(expGl.BLEND);
+
+      // Swap atlas page textures to export GL context temporarily
+      const tiny = document.createElement("canvas");
+      tiny.width = 2; tiny.height = 2;
+      const expPlaceholder = new spine.GLTexture(expGl, tiny, false);
+      expTextures.push(expPlaceholder);
+      for (const page of atlas.pages) {
+        savedPageTextures.set(page, page.texture);
+        const img = pageImgs.get(page.name);
+        if (img) {
+          const t = new spine.GLTexture(expGl, img, false);
+          if (page.width > 0 && page.height > 0) {
+            const pw = page.width, ph = page.height;
+            t.getImage = () => ({ width: pw, height: ph });
+          }
+          page.setTexture(t);
+          expTextures.push(t);
+        } else {
+          page.setTexture(expPlaceholder);
+        }
+      }
+
+      const box = (mode === "gif")
+        ? sampleAnimationUnionBounds(curAnim, curExpr, 12)
+        : { ...bounds };
+      const pad = 1.18;
+      const span = Math.max(box.w * pad, box.h * pad);
+      expMvp.ortho2d(box.x - span * 0.5, box.y - span * 0.5, span, span);
+
+      let frameCount = 1;
+      let dur = curDuration;
+      if (mode === "gif") {
+        const animObj = skeletonData.findAnimation(curAnim);
+        dur = animObj ? Math.max(0.2, Math.min(maxDur, animObj.duration || 1.0)) : 1.0;
+        frameCount = Math.max(6, Math.min(48, Math.round(dur * targetFps)));
+        state.setAnimation(0, curAnim, true);
+        if (curExpr && skeletonData.findAnimation(curExpr)) {
+          state.setAnimation(1, curExpr, true);
+        } else {
+          state.clearTrack(1);
+        }
+      }
+
+      for (let fi = 0; fi < frameCount; fi++) {
+        if (mode === "gif") {
+          const t = (dur * fi) / frameCount;
+          const tr0 = state.getCurrent(0);
+          if (tr0) tr0.trackTime = t;
+          const tr1 = state.getCurrent(1);
+          if (tr1) tr1.trackTime = t;
+          state.apply(skeleton);
+          skeleton.updateWorldTransform();
+        }
+        expGl.viewport(0, 0, size, size);
+        expGl.clearColor(0, 0, 0, 0);
+        expGl.clear(expGl.COLOR_BUFFER_BIT);
+        expShader.bind();
+        expShader.setUniformi(spine.Shader.SAMPLER, 0);
+        expShader.setUniform4x4f(spine.Shader.MVP_MATRIX, expMvp.values);
+        expBatcher.begin(expShader);
+        expRenderer.draw(expBatcher, skeleton);
+        expBatcher.end();
+        expShader.unbind();
+        expGl.finish();
+
+        const dataUrl = expCanvas.toDataURL("image/png");
+        const b64 = dataUrl.substring(dataUrl.indexOf(",") + 1);
+        if (window.AndroidBridge && typeof window.AndroidBridge.onExportFrame === "function") {
+          window.AndroidBridge.onExportFrame(fi, frameCount, b64);
+        }
+        // Yield briefly every 4 frames so UI stays responsive
+        if ((fi & 3) === 3) {
+          await new Promise(r => setTimeout(r, 0));
+        }
+      }
+
+      if (window.AndroidBridge && typeof window.AndroidBridge.onExportDone === "function") {
+        window.AndroidBridge.onExportDone(mode, targetFps);
+      }
+    } catch (e) {
+      if (window.AndroidBridge && typeof window.AndroidBridge.onExportError === "function") {
+        window.AndroidBridge.onExportError(String(e && e.message ? e.message : e));
+      } else {
+        reportError("导出失败: " + (e && e.message ? e.message : e));
+      }
+    } finally {
+      // Restore main GL textures cleanly
+      for (const [page, origTex] of savedPageTextures.entries()) {
+        page.setTexture(origTex);
+      }
+      for (const t of expTextures) {
+        try { if (typeof t.dispose === "function") t.dispose(); } catch (_) {}
+      }
+      try {
+        if (expGl) {
+          const ext = expGl.getExtension("WEBGL_lose_context");
+          if (ext) ext.loseContext();
+        }
+      } catch (_) {}
+      playing = savedPlaying;
+      isExporting = false;
+      render();
     }
   }
 
@@ -501,6 +799,34 @@
       panX = 0;
       panY = 0;
       render();
+    },
+    setTrack1Anim(exprName) {
+      if (!state || !skeletonData) return;
+      curExpr = exprName || "";
+      if (curExpr && skeletonData.findAnimation(curExpr)) {
+        state.setAnimation(1, curExpr, true);
+      } else {
+        state.clearTrack(1);
+      }
+      state.apply(skeleton);
+      skeleton.updateWorldTransform();
+      render();
+    },
+    async setCombinedSkins(namesJson) {
+      try {
+        const list = typeof namesJson === "string" ? JSON.parse(namesJson) : namesJson;
+        applySkinNamesInternal(list);
+        const pages = collectActivePages();
+        texTotal = Math.max(texTotal, pages.length);
+        await loadAtlasPages(pages);
+        recomputeBounds();
+        render();
+      } catch (e) {
+        reportError("切换混血部件失败: " + (e && e.message ? e.message : e));
+      }
+    },
+    captureSticker(mode, sizePx, fps, maxDurationSec) {
+      captureTransparentSticker(mode, sizePx, fps, maxDurationSec);
     },
   };
 

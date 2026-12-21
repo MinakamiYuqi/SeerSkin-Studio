@@ -1,0 +1,2785 @@
+package com.minakami.seerskin.core
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.util.LruCache
+import com.minakami.seerskin.storage.StorageBridge
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * Full-stack Android engine for Somua (苏摩小屋), AutoCard (群星牌), and LittleHero Studio (小小精灵全能工坊).
+ *
+ * Uses transactional replay from pristine backups so multiple edits inside shared bundles
+ * (portraits, cards, CombatBoard, LittleHero, miniPet, somuamodel, ConfigPackage, video, audio)
+ * stack cleanly, undo selectively, and restore byte-for-byte.
+ */
+class ModesEngine(
+    private val context: Context,
+    private val bridge: StorageBridge,
+    private val skinEngine: AndroidSkinEngine,
+) {
+    private val lock = Any()
+    private val activeModesFile = File(context.filesDir, "active_modes.json")
+    private val customAssetsDir = File(context.filesDir, "modes_custom_assets").apply { mkdirs() }
+    private val sumoVaultFile = File(context.filesDir, "sumo_diy_vault.json")
+    private val lhVideoCacheDir = File(context.cacheDir, "lh_videos").apply { mkdirs() }
+    private val previewCache = LruCache<String, Bitmap>(96)
+
+    // In-memory cache of unpacked somuamodel bundle to keep 70-page lazy texture extraction super fast
+    @Volatile
+    private var cachedMasterFhash: String = ""
+    @Volatile
+    private var cachedMasterBundle: UnityFsBundle.Bundle? = null
+    @Volatile
+    private var cachedMasterMeta: MasterSomuaMeta? = null
+
+    private fun nowStr(): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())
+
+    // ------------------------------------------------------------------
+    // Public Data Models
+    // ------------------------------------------------------------------
+    data class SumoCatalogItem(
+        val key: String,
+        val name: String,
+        val stage: String, // adult | sp | teen | baby | portrait_only
+        val stageLabel: String,
+        val tag: String,
+        val bundleName: String,
+        val hasSpine: Boolean,
+        val spineCached: Boolean,
+        val portraitId: String,
+        val hasPortrait: Boolean,
+        val portraitCached: Boolean,
+        val previewKind: String,
+        val previewId: String,
+    )
+
+    data class MasterSomuaEntry(
+        val id: String,
+        val name: String,
+        val tag: String,
+        val desc: String,
+        val partsAvail: Map<String, Boolean>,
+        val partPages: Map<String, List<String>>,
+        val pages: List<String>,
+        val ownPrefix: String,
+        val ownPages: List<String>,
+        val hasTuanzi: Boolean,
+    )
+
+    data class MasterSomuaMeta(
+        val fhash: String,
+        val skelBytes: ByteArray,
+        val atlasText: String,
+        val pages: List<String>,
+        val somuas: List<MasterSomuaEntry>,
+    )
+
+    data class SumoDiyPreset(
+        val id: String,
+        val name: String,
+        val parts: Map<String, String>,
+        val note: String = "",
+        val createdAt: String = "",
+    )
+
+    data class SumoDialoguesSnapshot(
+        val actions: List<ModesTables.DangoActionRow>,
+        val stories: List<ModesTables.DangoStoryRow>,
+        val dangoNames: Map<Int, String>,
+        val dangoChoices: List<Pair<Int, String>>,
+    )
+
+    data class AutocardSceneItem(
+        val id: Int,
+        val mapCode: String,
+        val name: String,
+        val res: String,
+        val desc: String,
+        val tag: String,
+        val isDefault: Boolean,
+        val cached: Boolean,
+        val previewCached: Boolean,
+    )
+
+    data class AutocardPlayerItem(
+        val id: String,
+        val res: String,
+        val name: String,
+        val rarity: String,
+        val acts: String,
+        val desc: String,
+        val gain: String,
+        val cached: Boolean,
+        val uiCached: Boolean,
+    )
+
+    data class AutocardCardItem(
+        val cardRes: String,
+        val numId: Int,
+        val name: String,
+        val rarity: String,
+        val isSkin: Boolean,
+        val hasSpine: Boolean,
+        val spine: String,
+        val baseCardId: String,
+        val desc: String,
+        val bundleName: String,
+        val cached: Boolean,
+    )
+
+    data class AutocardRoleItem(
+        val id: String,
+        val name: String,
+        val skillName: String,
+        val skillDesc: String,
+        val desc: String,
+        val spineBundle: String,
+        val hasSpine: Boolean,
+        val spineCached: Boolean,
+        val hasCard: Boolean,
+        val cardCached: Boolean,
+        val hasHead: Boolean,
+        val headCached: Boolean,
+    )
+
+    data class AutocardCatalog(
+        val scenes: List<AutocardSceneItem>,
+        val players: List<AutocardPlayerItem>,
+        val cards: List<AutocardCardItem>,
+        val roles: List<AutocardRoleItem>,
+    )
+
+    data class LhAudioClipItem(
+        val id: Int,
+        val playerId: String,
+        val bundleName: String,
+        val voiceKey: String,
+        val actualClipName: String,
+        val text: String,
+        val triggerDesc: String,
+        val isEasterEgg: Boolean = false,
+        val isReplaced: Boolean = false,
+    )
+
+    data class LhVideoItem(
+        val clipName: String,
+        val label: String,
+        val playerId: String,
+        val isReplaced: Boolean = false,
+    )
+
+    data class LhDossierItem(
+        val player: AutocardPlayerItem,
+        val hasSpecialActions: Boolean,
+        val hasCv: Boolean,
+        val cvBundleName: String,
+        val videoClipName: String,
+        val isLegendShell: Boolean,
+    )
+
+    data class LhDossierSnapshot(
+        val players: List<LhDossierItem>,
+        val videos: List<LhVideoItem>,
+        val audioClips: List<LhAudioClipItem>,
+    )
+
+    data class SpinePreviewPayload(
+        val key: String,
+        val title: String,
+        val skelBytes: ByteArray,
+        val atlasText: String,
+        val pageLoader: (String) -> ByteArray?,
+        val initialSkins: List<String> = emptyList(),
+        val defaultAnim: String = "",
+        val defaultExpr: String = "",
+        val randomLines: List<String> = emptyList(),
+    )
+
+    data class ModeBundleRecord(
+        val pkg: String,
+        val bundleName: String,
+        val origFhash: String,
+        val origFcrc: String,
+        val origFsize: Long,
+        val newFhash: String,
+        val newFcrc: String,
+        val newFsize: Long,
+        val isVirtual: Boolean = false,
+        val addedAssets: List<String> = emptyList(),
+    )
+
+    data class ActiveModeRecord(
+        val id: String,
+        val domain: String, // sumo | autocard | littlehero
+        val kind: String,
+        val targetKey: String,
+        val label: String,
+        val detail: String,
+        val paramsJson: String,
+        val bundles: List<ModeBundleRecord>,
+        val timestamp: String,
+    )
+
+    // ------------------------------------------------------------------
+    // ConfigPackage TextAsset Loader & Active Mode Persistence
+    // ------------------------------------------------------------------
+    private fun loadConfigTextAssets(names: Set<String>): Map<String, ByteArray> {
+        val cfgLm = skinEngine.loadManifest(ModesTables.CONFIG_PKG)
+        val b = cfgLm.parsed.bundles.firstOrNull() ?: return emptyMap()
+        val raw = skinEngine.ensureBundleCached(ModesTables.CONFIG_PKG, b)
+        val unpacked = UnityFsBundle.unpack(raw)
+        return UnityFsBundle.readAllTextAssets(unpacked, names.map { it.lowercase() }.toSet())
+    }
+
+    private fun readPristineBundleBytes(pkg: String, lm: AndroidSkinEngine.LoadedManifest, bundleName: String, log: (String) -> Unit = {}): Pair<YooManifest.BundleRecord, ByteArray> {
+        val b = lm.parsed.bundleByName[bundleName]
+            ?: throw IllegalStateException("清单 $pkg 中未找到资源包: $bundleName")
+        // If we already modified this bundle in active_modes, locate its pristine original hash from records
+        val existingOrig = loadActiveModes()
+            .flatMap { it.bundles }
+            .firstOrNull { it.pkg == pkg && it.bundleName == bundleName && !it.isVirtual }
+        val pristineHash = existingOrig?.origFhash ?: b.fhash
+        val bakFile = File(File(context.filesDir, "backup"), "$pkg/${pristineHash.take(2)}/$pristineHash/__data")
+        if (bakFile.isFile) {
+            return b to bakFile.readBytes()
+        }
+        // If not backed up yet and bundle is currently original, ensure cached & preserve backup
+        if (existingOrig == null) {
+            val bytes = skinEngine.ensureBundleCached(pkg, b, log)
+            bakFile.parentFile?.mkdirs()
+            if (!bakFile.isFile) bakFile.writeBytes(bytes)
+            return b to bytes
+        }
+        // Fallback: try reading current cached bytes
+        val curBytes = skinEngine.ensureBundleCached(pkg, b, log)
+        return b to curBytes
+    }
+
+    fun loadActiveModes(): MutableList<ActiveModeRecord> {
+        if (!activeModesFile.isFile) return mutableListOf()
+        return try {
+            val arr = JSONArray(activeModesFile.readText(Charsets.UTF_8))
+            val out = mutableListOf<ActiveModeRecord>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val bArr = o.optJSONArray("bundles") ?: JSONArray()
+                val bundles = ArrayList<ModeBundleRecord>(bArr.length())
+                for (j in 0 until bArr.length()) {
+                    val bo = bArr.getJSONObject(j)
+                    val aArr = bo.optJSONArray("addedAssets") ?: JSONArray()
+                    val added = (0 until aArr.length()).map { aArr.getString(it) }
+                    bundles.add(
+                        ModeBundleRecord(
+                            pkg = bo.getString("pkg"),
+                            bundleName = bo.getString("bundleName"),
+                            origFhash = bo.optString("origFhash", ""),
+                            origFcrc = bo.optString("origFcrc", ""),
+                            origFsize = bo.optLong("origFsize", 0L),
+                            newFhash = bo.optString("newFhash", ""),
+                            newFcrc = bo.optString("newFcrc", ""),
+                            newFsize = bo.optLong("newFsize", 0L),
+                            isVirtual = bo.optBoolean("isVirtual", false),
+                            addedAssets = added,
+                        )
+                    )
+                }
+                out.add(
+                    ActiveModeRecord(
+                        id = o.getString("id"),
+                        domain = o.getString("domain"),
+                        kind = o.getString("kind"),
+                        targetKey = o.getString("targetKey"),
+                        label = o.getString("label"),
+                        detail = o.optString("detail", ""),
+                        paramsJson = o.optString("paramsJson", "{}"),
+                        bundles = bundles,
+                        timestamp = o.optString("timestamp", ""),
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            mutableListOf()
+        }
+    }
+
+    private fun saveActiveModes(list: List<ActiveModeRecord>) {
+        val arr = JSONArray()
+        for (r in list) {
+            val bArr = JSONArray()
+            for (b in r.bundles) {
+                val aArr = JSONArray()
+                b.addedAssets.forEach { aArr.put(it) }
+                bArr.put(
+                    JSONObject().apply {
+                        put("pkg", b.pkg)
+                        put("bundleName", b.bundleName)
+                        put("origFhash", b.origFhash)
+                        put("origFcrc", b.origFcrc)
+                        put("origFsize", b.origFsize)
+                        put("newFhash", b.newFhash)
+                        put("newFcrc", b.newFcrc)
+                        put("newFsize", b.newFsize)
+                        put("isVirtual", b.isVirtual)
+                        put("addedAssets", aArr)
+                    }
+                )
+            }
+            arr.put(
+                JSONObject().apply {
+                    put("id", r.id)
+                    put("domain", r.domain)
+                    put("kind", r.kind)
+                    put("targetKey", r.targetKey)
+                    put("label", r.label)
+                    put("detail", r.detail)
+                    put("paramsJson", r.paramsJson)
+                    put("bundles", bArr)
+                    put("timestamp", r.timestamp)
+                }
+            )
+        }
+        activeModesFile.writeText(arr.toString(2), Charsets.UTF_8)
+    }
+
+    private fun upsertModeRecord(rec: ActiveModeRecord) {
+        val list = loadActiveModes()
+        list.removeAll { it.kind == rec.kind && it.targetKey == rec.targetKey }
+        list.add(rec)
+        saveActiveModes(list)
+    }
+
+    private fun saveCustomPngFile(tag: String, bitmap: Bitmap): File {
+        val safe = tag.replace(Regex("[^A-Za-z0-9_\\-]"), "_")
+        val file = File(customAssetsDir, "${safe}.png")
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return file
+    }
+
+    // ------------------------------------------------------------------
+    // 1. Somua (苏摩小屋) Catalog, Master Rig & Preview Extractors
+    // ------------------------------------------------------------------
+    fun loadSumoCatalog(): List<SumoCatalogItem> {
+        val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+        val cfgs = loadConfigTextAssets(setOf("dango", "SomuaModelConfig"))
+        val dangoRows = cfgs["dango"]?.let { ModesTables.parseDangoBytes(it) } ?: emptyList()
+        val somuaRows = cfgs["SomuaModelConfig"]?.let { ModesTables.parseSomuaModelFullBytes(it) } ?: emptyList()
+        val dangoByRes = dangoRows.associateBy { it.res }
+        val somuaByPid = somuaRows.associateBy { it.petId.toString() }
+
+        val portraitBundle = dm.bundleByName[ModesTables.SOMUA_PORTRAIT_BUNDLE]
+        val portraitCached = portraitBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, portraitBundle.fhash)
+        val portraitIds = LinkedHashSet<String>()
+        if (portraitBundle != null) {
+            for ((ap, bid) in dm.assets) {
+                if (bid == portraitBundle.index && ap.lowercase().endsWith(".png")) {
+                    portraitIds.add(ap.substringAfterLast('/').substringBeforeLast('.'))
+                }
+            }
+        }
+
+        val items = ArrayList<SumoCatalogItem>()
+        val seenKeys = HashSet<String>()
+
+        for (b in dm.bundles.sortedBy { it.name }) {
+            if (!b.name.startsWith("art_ui_tuanzi_")) continue
+            val key = b.name.removePrefix("art_ui_tuanzi_")
+            seenKeys.add(key)
+            val cached = skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, b.fhash)
+            val dRow = dangoByRes[key]
+
+            val name: String
+            val stage: String
+            val stageLabel: String
+            val portraitId: String
+            val tag: String
+            when {
+                key.startsWith("dango_") -> {
+                    val pid = key.removePrefix("dango_")
+                    val sRow = somuaByPid[pid]
+                    name = dRow?.name?.ifBlank { null } ?: sRow?.name?.ifBlank { null } ?: "苏摩 #$pid"
+                    stage = "adult"; stageLabel = "成年团子"
+                    portraitId = if (pid in portraitIds) pid else ""
+                    tag = sRow?.tag ?: ""
+                }
+                key.startsWith("baby_") -> {
+                    val idx = key.removePrefix("baby_")
+                    name = ModesTables.BABY_GENE_NAMES[idx] ?: "幼年团子 #$idx"
+                    stage = "baby"; stageLabel = "幼年期"; portraitId = ""; tag = "幼年形态"
+                }
+                key.startsWith("teen_") -> {
+                    val idx = key.removePrefix("teen_")
+                    name = ModesTables.TEEN_GENE_NAMES[idx] ?: "成长团子 #$idx"
+                    stage = "teen"; stageLabel = "成长期"; portraitId = ""; tag = "成长形态"
+                }
+                else -> {
+                    name = dRow?.name?.ifBlank { null } ?: "特殊团子 ($key)"
+                    stage = "sp"; stageLabel = "特殊建模"; portraitId = ""; tag = "特殊"
+                }
+            }
+            items.add(
+                SumoCatalogItem(
+                    key = key, name = name, stage = stage, stageLabel = stageLabel, tag = tag,
+                    bundleName = b.name, hasSpine = true, spineCached = cached,
+                    portraitId = portraitId, hasPortrait = portraitId.isNotEmpty(),
+                    portraitCached = portraitId.isNotEmpty() && portraitCached,
+                    previewKind = if (portraitId.isNotEmpty()) "sumo_portrait" else "sumo_spine",
+                    previewId = portraitId.ifEmpty { key },
+                )
+            )
+        }
+
+        val sortedPids = portraitIds.sortedWith(compareBy({ it.toIntOrNull() == null }, { it.toIntOrNull() ?: Int.MAX_VALUE }, { it }))
+        for (pid in sortedPids) {
+            if ("dango_$pid" in seenKeys) continue
+            val sRow = somuaByPid[pid]
+            items.add(
+                SumoCatalogItem(
+                    key = "portrait_$pid",
+                    name = sRow?.name?.ifBlank { null } ?: "苏摩立绘 #$pid",
+                    stage = "portrait_only", stageLabel = "大作战专属",
+                    tag = sRow?.tag?.ifBlank { null } ?: "大作战",
+                    bundleName = "", hasSpine = false, spineCached = false,
+                    portraitId = pid, hasPortrait = true, portraitCached = portraitCached,
+                    previewKind = "sumo_portrait", previewId = pid,
+                )
+            )
+        }
+
+        val order = mapOf("adult" to 0, "sp" to 1, "teen" to 2, "baby" to 3, "portrait_only" to 4)
+        return items.sortedWith(compareBy({ order[it.stage] ?: 9 }, { it.name }))
+    }
+
+    fun loadMasterSomuaMeta(log: (String) -> Unit = {}): MasterSomuaMeta {
+        val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+        val b = dm.bundleByName[ModesTables.SOMUA_MASTER_BUNDLE]
+            ?: throw IllegalStateException("DefaultPackage 中未找到苏摩总骨架包 (${ModesTables.SOMUA_MASTER_BUNDLE})")
+        if (cachedMasterFhash == b.fhash && cachedMasterMeta != null && cachedMasterBundle != null) {
+            return cachedMasterMeta!!
+        }
+        val raw = skinEngine.ensureBundleCached(ModesTables.DEFAULT_PKG, b, log)
+        val unpacked = UnityFsBundle.unpack(raw)
+        val texts = UnityFsBundle.readAllTextAssets(unpacked, setOf("somua.skel", "somua.atlas"))
+        val skelBytes = texts.entries.firstOrNull { it.key.equals("somua.skel", ignoreCase = true) }?.value
+            ?: throw IllegalStateException("somuamodel 缺少 somua.skel")
+        val atlasBytes = texts.entries.firstOrNull { it.key.equals("somua.atlas", ignoreCase = true) }?.value
+            ?: throw IllegalStateException("somuamodel 缺少 somua.atlas")
+        val atlasText = String(atlasBytes, Charsets.UTF_8).replace("\r\n", "\n").replace("\r", "\n")
+
+        val parsed = ModesTables.Spine4BinaryTool.parseSkins(skelBytes)
+        val (atlasPages, atlasRegions) = ModesTables.parseSpineAtlasRegions(atlasText)
+        val regionToPage = HashMap<String, String>(atlasRegions.size)
+        val regionsByPrefix = HashMap<String, MutableList<ModesTables.AtlasRegionInfo>>()
+        for (reg in atlasRegions) {
+            regionToPage[reg.name] = reg.page
+            if (reg.page != "somua.png" && '/' in reg.name) {
+                val pref = reg.name.substringBefore('/')
+                regionsByPrefix.getOrPut(pref) { ArrayList() }.add(reg)
+            }
+        }
+
+        val somuaPartsMap = LinkedHashMap<String, MutableMap<String, Pair<Boolean, List<String>>>>()
+        for (s in parsed.skins) {
+            if ('/' !in s.name) continue
+            val sid = s.name.substringBefore('/')
+            val part = s.name.substringAfter('/')
+            val usedPages = LinkedHashSet<String>()
+            for (a in s.attachments) {
+                val p = a.path ?: continue
+                regionToPage[p]?.let { usedPages.add(it) }
+            }
+            somuaPartsMap.getOrPut(sid) { LinkedHashMap() }[part] = (s.attachments.isNotEmpty() to usedPages.toList())
+        }
+
+        val cfgs = loadConfigTextAssets(setOf("dango", "SomuaModelConfig"))
+        val modelByPid = (cfgs["SomuaModelConfig"]?.let { ModesTables.parseSomuaModelFullBytes(it) } ?: emptyList())
+            .associateBy { it.petId.toString() }
+        val dangoByPid = (cfgs["dango"]?.let { ModesTables.parseDangoBytes(it) } ?: emptyList())
+            .associateBy { it.petId.toString() }
+
+        val sortedIds = somuaPartsMap.keys.sortedWith(compareBy({ it.toIntOrNull() == null }, { it.toIntOrNull() ?: Int.MAX_VALUE }, { it }))
+        val somuas = ArrayList<MasterSomuaEntry>(sortedIds.size)
+        for (sid in sortedIds) {
+            val m = modelByPid[sid]
+            val d = dangoByPid[sid]
+            val name = m?.name?.ifBlank { null } ?: d?.name?.ifBlank { null } ?: "苏摩 #$sid"
+            val tag = m?.tag ?: ""
+            val desc = m?.desc?.ifBlank { null } ?: d?.desc ?: ""
+            val pmap = somuaPartsMap[sid] ?: emptyMap()
+            val allPages = LinkedHashSet<String>().apply { add("somua.png") }
+            val partsAvail = LinkedHashMap<String, Boolean>()
+            val partPages = LinkedHashMap<String, List<String>>()
+            for (pk in ModesTables.SOMUA_PART_KEYS) {
+                val pi = pmap[pk]
+                partsAvail[pk] = pi?.first == true
+                val pgs = pi?.second ?: emptyList()
+                partPages[pk] = pgs
+                allPages.addAll(pgs)
+            }
+            val pref = when {
+                sid in regionsByPrefix -> sid
+                ModesTables.MASTER_NON_NUMERIC_PREFIXES[sid] in regionsByPrefix -> ModesTables.MASTER_NON_NUMERIC_PREFIXES[sid]!!
+                else -> ""
+            }
+            val ownPages = (regionsByPrefix[pref] ?: emptyList()).map { it.page }.filter { it != "somua.png" }.distinct()
+            val hasTuanzi = (d != null && dm.bundleByName.containsKey("art_ui_tuanzi_${d.res}")) ||
+                dm.bundleByName.containsKey("art_ui_tuanzi_dango_$sid")
+            somuas.add(MasterSomuaEntry(sid, name, tag, desc, partsAvail, partPages, allPages.toList(), pref, ownPages, hasTuanzi))
+        }
+
+        val meta = MasterSomuaMeta(b.fhash, skelBytes, atlasText, atlasPages.map { it.name }, somuas)
+        cachedMasterFhash = b.fhash
+        cachedMasterBundle = unpacked
+        cachedMasterMeta = meta
+        return meta
+    }
+
+    fun extractMasterSomuaPagePng(pageName: String): ByteArray? {
+        val bundle = cachedMasterBundle ?: run {
+            loadMasterSomuaMeta()
+            cachedMasterBundle
+        } ?: return null
+        val stem = pageName.substringAfterLast('/').substringBeforeLast('.')
+        val sf = UnityFsBundle.parseSerializedFile(bundle.mainSerializedNode().data)
+        val tex = UnityFsBundle.listTexture2Ds(sf).firstOrNull { it.name.equals(stem, ignoreCase = true) } ?: return null
+        val bmp = UnityFsBundle.decodeTexture2D(bundle, tex, premultiplyAlpha = false, maxDim = 2048)
+        return try {
+            ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    fun loadTuanziSpineForPreview(key: String, title: String, log: (String) -> Unit = {}): SpinePreviewPayload {
+        val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+        val bn = "art_ui_tuanzi_$key"
+        val b = dm.bundleByName[bn] ?: throw IllegalStateException("未找到团子包: $bn")
+        val raw = skinEngine.ensureBundleCached(ModesTables.DEFAULT_PKG, b, log)
+        var bundle = UnityFsBundle.unpack(raw)
+        var texts = UnityFsBundle.readAllTextAssets(bundle)
+        var skelBytes = texts.entries.firstOrNull { it.key.lowercase().endsWith(".skel") }?.value
+        var atlasBytes = texts.entries.firstOrNull { it.key.lowercase().endsWith(".atlas") }?.value
+
+        // Handle dango_10 external dependency bundle
+        if (skelBytes == null || atlasBytes == null) {
+            val depBundle = dm.assetRecords
+                .filter { it.bundleId == b.index }
+                .flatMap { it.dependIds.toList() }
+                .distinct()
+                .mapNotNull { dm.bundles.getOrNull(it) }
+                .firstOrNull { it.name.contains(key, ignoreCase = true) || it.name.contains("tuanzi", ignoreCase = true) }
+            if (depBundle != null) {
+                val depRaw = skinEngine.ensureBundleCached(ModesTables.DEFAULT_PKG, depBundle, log)
+                bundle = UnityFsBundle.unpack(depRaw)
+                texts = UnityFsBundle.readAllTextAssets(bundle)
+                skelBytes = texts.entries.firstOrNull { it.key.lowercase().endsWith(".skel") }?.value
+                atlasBytes = texts.entries.firstOrNull { it.key.lowercase().endsWith(".atlas") }?.value
+            }
+        }
+        require(skelBytes != null && atlasBytes != null) { "$bn 中未找到 .skel 或 .atlas" }
+        val atlasText = String(atlasBytes, Charsets.UTF_8).replace("\r\n", "\n").replace("\r", "\n")
+        val finalBundle = bundle
+        val sf = UnityFsBundle.parseSerializedFile(finalBundle.mainSerializedNode().data)
+        val texList = UnityFsBundle.listTexture2Ds(sf)
+
+        val randomLines = try {
+            loadSumoDialogues().actions.map { it.text }.filter { it.isNotBlank() }.distinct().take(40)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+        return SpinePreviewPayload(
+            key = "tuanzi_$key",
+            title = title,
+            skelBytes = skelBytes,
+            atlasText = atlasText,
+            pageLoader = { pageName ->
+                val stem = pageName.substringAfterLast('/').substringBeforeLast('.')
+                val t = texList.firstOrNull { it.name.equals(stem, ignoreCase = true) } ?: texList.firstOrNull()
+                if (t == null) null else {
+                    val bmp = UnityFsBundle.decodeTexture2D(finalBundle, t, premultiplyAlpha = false, maxDim = 2048)
+                    try {
+                        ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            },
+            defaultAnim = "wait",
+            randomLines = randomLines,
+        )
+    }
+
+    fun loadMasterSomuaForPreview(
+        title: String,
+        parts: Map<String, String>,
+        log: (String) -> Unit = {},
+    ): SpinePreviewPayload {
+        val meta = loadMasterSomuaMeta(log)
+        val skins = ModesTables.SOMUA_PART_KEYS.mapNotNull { pk ->
+            val sid = parts[pk]?.trim().orEmpty()
+            if (sid.isEmpty()) null else "$sid/$pk"
+        }
+        val randomLines = try {
+            loadSumoDialogues().actions.map { it.text }.filter { it.isNotBlank() }.distinct().take(40)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        return SpinePreviewPayload(
+            key = "master_${skins.hashCode()}",
+            title = title,
+            skelBytes = meta.skelBytes,
+            atlasText = meta.atlasText,
+            pageLoader = { pageName -> extractMasterSomuaPagePng(pageName) },
+            initialSkins = skins,
+            defaultAnim = "await",
+            defaultExpr = "happy",
+            randomLines = randomLines,
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // 2. Sumo Dialogues & DIY Vault
+    // ------------------------------------------------------------------
+    fun loadSumoDialogues(): SumoDialoguesSnapshot {
+        val cfgs = loadConfigTextAssets(setOf("dango", "SomuaModelConfig", "dangoAction", "dangoStory"))
+        val dangoRows = cfgs["dango"]?.let { ModesTables.parseDangoBytes(it) } ?: emptyList()
+        val modelRows = cfgs["SomuaModelConfig"]?.let { ModesTables.parseSomuaModelFullBytes(it) } ?: emptyList()
+        val nameMap = LinkedHashMap<Int, String>()
+        for (d in dangoRows) nameMap[d.id] = d.name.ifBlank { "苏摩 #${d.id}" }
+        for (m in modelRows) {
+            if (m.index > 0 && m.index !in nameMap) nameMap[m.index] = m.name.ifBlank { "苏摩 #${m.index}" }
+        }
+        val choices = nameMap.entries.sortedBy { it.key }.map { it.key to it.value }
+        val actions = cfgs["dangoAction"]?.let { ModesTables.parseDangoActionBytes(it) } ?: emptyList()
+        val stories = cfgs["dangoStory"]?.let { ModesTables.parseDangoStoryBytes(it) } ?: emptyList()
+        return SumoDialoguesSnapshot(actions, stories, nameMap, choices)
+    }
+
+    fun loadSumoDiyVault(): MutableList<SumoDiyPreset> {
+        if (!sumoVaultFile.isFile) return mutableListOf()
+        return try {
+            val arr = JSONArray(sumoVaultFile.readText(Charsets.UTF_8))
+            val out = mutableListOf<SumoDiyPreset>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val pObj = o.optJSONObject("parts") ?: JSONObject()
+                val parts = LinkedHashMap<String, String>()
+                pObj.keys().forEach { k -> parts[k] = pObj.optString(k, "") }
+                out.add(
+                    SumoDiyPreset(
+                        id = o.optString("id", UUID.randomUUID().toString().take(8)),
+                        name = o.optString("name", "未命名混血团子"),
+                        parts = parts,
+                        note = o.optString("note", ""),
+                        createdAt = o.optString("createdAt", ""),
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            mutableListOf()
+        }
+    }
+
+    fun saveSumoDiyPreset(name: String, parts: Map<String, String>, note: String = ""): SumoDiyPreset {
+        val list = loadSumoDiyVault()
+        val item = SumoDiyPreset(
+            id = UUID.randomUUID().toString().take(8),
+            name = name.trim().ifEmpty { "混血团子 ${list.size + 1}" },
+            parts = parts.filterValues { it.isNotBlank() },
+            note = note.trim(),
+            createdAt = nowStr(),
+        )
+        list.add(0, item)
+        writeSumoDiyVault(list)
+        return item
+    }
+
+    fun deleteSumoDiyPreset(id: String) {
+        val list = loadSumoDiyVault()
+        list.removeAll { it.id == id }
+        writeSumoDiyVault(list)
+    }
+
+    fun exportSumoDiyShareCode(preset: SumoDiyPreset): String =
+        JSONObject().apply {
+            put("type", "seerskin_sumo_diy")
+            put("name", preset.name)
+            put("note", preset.note)
+            put("parts", JSONObject(preset.parts))
+        }.toString()
+
+    fun importSumoDiyShareCode(rawJson: String): SumoDiyPreset {
+        val o = JSONObject(rawJson.trim())
+        val pObj = o.optJSONObject("parts") ?: throw IllegalArgumentException("分享码缺少 parts 字段")
+        val parts = LinkedHashMap<String, String>()
+        for (pk in ModesTables.SOMUA_PART_KEYS) {
+            val v = pObj.optString(pk, "").trim()
+            if (v.isNotEmpty()) parts[pk] = v
+        }
+        require(!parts["body"].isNullOrEmpty()) { "分享码缺少身体 (body) 部件" }
+        return saveSumoDiyPreset(
+            name = o.optString("name", "导入混血团子"),
+            parts = parts,
+            note = o.optString("note", "由分享码导入"),
+        )
+    }
+
+    private fun writeSumoDiyVault(list: List<SumoDiyPreset>) {
+        val arr = JSONArray()
+        for (p in list) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("note", p.note)
+                    put("createdAt", p.createdAt)
+                    put("parts", JSONObject(p.parts))
+                }
+            )
+        }
+        sumoVaultFile.writeText(arr.toString(2), Charsets.UTF_8)
+    }
+
+    // ------------------------------------------------------------------
+    // 3. AutoCard (群星牌) & LittleHero (小小精灵) Catalog + Dossier
+    // ------------------------------------------------------------------
+    fun loadAutocardCatalog(): AutocardCatalog {
+        val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+        val cfgs = loadConfigTextAssets(
+            setOf("autocardScene", "autocardPlayer", "autocardSkin", "autocardRole", "autocardContent")
+        )
+
+        val cbBundle = dm.bundleByName[ModesTables.AUTOCARD_COMBATBOARD_BUNDLE]
+        val cbCached = cbBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, cbBundle.fhash)
+        val bgBundle = dm.bundleByName[ModesTables.AUTOCARD_SCENE_BG_BUNDLE]
+        val bgCached = bgBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, bgBundle.fhash)
+        val scenes = (cfgs["autocardScene"]?.let { ModesTables.parseAutocardSceneBytes(it) } ?: emptyList()).map {
+            AutocardSceneItem(it.id, it.mapCode, it.name, it.res, it.desc, it.tag, it.isDefault, cbCached, bgCached)
+        }
+
+        val lhBundle = dm.bundleByName[ModesTables.AUTOCARD_LITTLEHERO_BUNDLE]
+        val lhCached = lhBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, lhBundle.fhash)
+        val mpBundle = dm.bundleByName[ModesTables.AUTOCARD_MINIPET_BUNDLE]
+        val mpCached = mpBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, mpBundle.fhash)
+        val lhPrefabs = HashSet<String>()
+        if (lhBundle != null) {
+            for ((ap, bid) in dm.assets) {
+                if (bid == lhBundle.index && ap.lowercase().endsWith(".prefab")) {
+                    lhPrefabs.add(ap.substringAfterLast('/').substringBeforeLast('.').lowercase())
+                }
+            }
+        }
+        val players = (cfgs["autocardPlayer"]?.let { ModesTables.parseAutocardPlayerBytes(it) } ?: emptyList()).map {
+            AutocardPlayerItem(
+                id = it.id.toString(), res = it.res, name = it.name, rarity = it.rarity,
+                acts = it.acts, desc = it.desc, gain = it.gain,
+                cached = lhCached && (it.res.lowercase() in lhPrefabs),
+                uiCached = mpCached,
+            )
+        }
+
+        val skinsRaw = cfgs["autocardSkin"]?.let { ModesTables.parseAutocardSkinBytes(it) } ?: emptyList()
+        val contentRaw = cfgs["autocardContent"]?.let { ModesTables.parseAutocardContentBytes(it) } ?: emptyList()
+        val skinByRes = skinsRaw.associateBy { it.cardRes.lowercase() }
+        val contentByRes = LinkedHashMap<String, ModesTables.AutoCardContentRow>()
+        for (c in contentRaw) {
+            if (c.cardRes.isNotEmpty() && c.cardRes.lowercase() !in contentByRes) {
+                contentByRes[c.cardRes.lowercase()] = c
+            }
+        }
+
+        val cards = ArrayList<AutocardCardItem>()
+        val numRegex = Regex("(\\d+)$")
+        for ((ap, bid) in dm.assets) {
+            val low = ap.lowercase()
+            if (low.startsWith("assets/art/autocard/texture/cards/") && low.endsWith(".png")) {
+                val resName = ap.substringAfterLast('/').substringBeforeLast('.')
+                val b = dm.bundles[bid]
+                val cached = skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, b.fhash)
+                val sk = skinByRes[resName.lowercase()]
+                val ct = contentByRes[resName.lowercase()]
+                val numId = numRegex.find(resName)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val name = sk?.name ?: ct?.name ?: "卡牌 $resName"
+                val rarity = sk?.rarity ?: "普通卡"
+                val isSkin = sk != null || (resName.lowercase().startsWith("card_500") && resName.length >= 10)
+                val desc = sk?.desc ?: ct?.desc ?: ""
+                cards.add(
+                    AutocardCardItem(
+                        cardRes = resName, numId = numId, name = name, rarity = rarity, isSkin = isSkin,
+                        hasSpine = !sk?.spine.isNullOrEmpty(), spine = sk?.spine ?: "",
+                        baseCardId = sk?.baseCardId?.toString() ?: "",
+                        desc = desc, bundleName = b.name, cached = cached,
+                    )
+                )
+            }
+        }
+        cards.sortWith(compareBy({ if (it.isSkin) 0 else 1 }, { it.numId }, { it.cardRes }))
+
+        val rolesRaw = cfgs["autocardRole"]?.let { ModesTables.parseAutocardRoleBytes(it) } ?: emptyList()
+        val rcBundle = dm.bundleByName[ModesTables.AUTOCARD_ROLE_CARD_BUNDLE]
+        val rhBundle = dm.bundleByName[ModesTables.AUTOCARD_ROLE_HEAD_BUNDLE]
+        val rcCached = rcBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, rcBundle.fhash)
+        val rhCached = rhBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, rhBundle.fhash)
+        val roleCardIds = HashSet<String>()
+        val roleHeadIds = HashSet<String>()
+        val rCardRx = Regex("role_(\\d+)\\.png$", RegexOption.IGNORE_CASE)
+        val rHeadRx = Regex("head_(\\d+)\\.png$", RegexOption.IGNORE_CASE)
+        if (rcBundle != null) {
+            for ((ap, bid) in dm.assets) if (bid == rcBundle.index) rCardRx.find(ap)?.let { roleCardIds.add(it.groupValues[1]) }
+        }
+        if (rhBundle != null) {
+            for ((ap, bid) in dm.assets) if (bid == rhBundle.index) rHeadRx.find(ap)?.let { roleHeadIds.add(it.groupValues[1]) }
+        }
+        val roles = rolesRaw.map { rl ->
+            val rid = rl.id.toString()
+            val sbn = ModesTables.roleSpineBundle(rid)
+            val sb = dm.bundleByName[sbn]
+            AutocardRoleItem(
+                id = rid, name = rl.name, skillName = rl.skillName, skillDesc = rl.skillDesc, desc = rl.desc,
+                spineBundle = if (sb != null) sbn else "",
+                hasSpine = sb != null,
+                spineCached = sb != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, sb.fhash),
+                hasCard = rid in roleCardIds, cardCached = (rid in roleCardIds) && rcCached,
+                hasHead = rid in roleHeadIds, headCached = (rid in roleHeadIds) && rhCached,
+            )
+        }.sortedBy { it.id.toIntOrNull() ?: 9999 }
+
+        return AutocardCatalog(scenes, players, cards, roles)
+    }
+
+    /**
+     * Resolve official autoCardVideo.bytes wrong voice keys (12 known mismatches in #13/#20)
+     * plus expose #13 Akexiya's 4 hidden vs-Leiyi Easter-egg voice lines.
+     */
+    fun loadLittleHeroDossier(): LhDossierSnapshot {
+        val cat = loadAutocardCatalog()
+        val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+        val cfgs = loadConfigTextAssets(setOf("autoCardVideo"))
+        val videoRows = cfgs["autoCardVideo"]?.let { ModesTables.parseAutocardVideoBytes(it) } ?: emptyList()
+        val activeModes = loadActiveModes()
+        val replacedClips = activeModes.filter { it.kind == "lh_audio" }.map { it.targetKey.lowercase() }.toSet()
+        val replacedVideos = activeModes.filter { it.kind == "lh_video" }.map { it.targetKey.lowercase() }.toSet()
+
+        val dossierPlayers = cat.players.map { pl ->
+            val cvBn = ModesTables.cvBundleName(pl.id)
+            val hasCv = dm.bundleByName.containsKey(cvBn)
+            val vid = ModesTables.LH_VIDEO_BY_PLAYER_ID[pl.id] ?: ""
+            val hasSp = pl.acts.split(',').count { it.trim().isNotEmpty() } >= 2
+            LhDossierItem(
+                player = pl,
+                hasSpecialActions = hasSp,
+                hasCv = hasCv,
+                cvBundleName = if (hasCv) cvBn else "",
+                videoClipName = vid,
+                isLegendShell = hasSp || vid.isNotEmpty() || pl.rarity.contains("传说") || pl.rarity.contains("史诗"),
+            )
+        }
+
+        val videos = ModesTables.LH_VIDEO_LABELS.entries.map { (clip, label) ->
+            val pid = ModesTables.LH_VIDEO_BY_PLAYER_ID.entries.firstOrNull { it.value == clip }?.key ?: ""
+            LhVideoItem(clip, label, pid, isReplaced = clip.lowercase() in replacedVideos)
+        }
+
+        // Known official table key -> real AudioClip name fixes for #13 & #20
+        val keyFixes = mapOf(
+            "voice_match_1" to "voice_startMatch_1",
+            "voice_match_2" to "voice_startMatch_2",
+            "voice_scene" to "voice_enterScene",
+            "voice_gamestart_1" to "voice_startGame_1",
+            "voice_gamestart_2" to "voice_startGame_2",
+            "voice_battleround_1" to "voice_battleRound_1",
+        )
+
+        val audioClips = ArrayList<LhAudioClipItem>(videoRows.size + 16)
+        for (row in videoRows) {
+            val pid = row.playerId.toString()
+            val bn = ModesTables.cvBundleName(pid)
+            val fixedClip = if (pid == "13" || pid == "20") {
+                keyFixes[row.voiceKey.lowercase()] ?: row.voiceKey
+            } else {
+                row.voiceKey
+            }
+            audioClips.add(
+                LhAudioClipItem(
+                    id = row.id,
+                    playerId = pid,
+                    bundleName = bn,
+                    voiceKey = row.voiceKey,
+                    actualClipName = fixedClip,
+                    text = row.text,
+                    triggerDesc = row.triggerDesc,
+                    isReplaced = "${bn}:${fixedClip}".lowercase() in replacedClips,
+                )
+            )
+        }
+        // Add Akexiya (#13) 4 hidden vs-Leiyi Easter-egg clips
+        val easterEggs = listOf(
+            Triple("voice_battleRound_leiyi", "对阵雷伊 · 回合开始（隐藏彩蛋）", "极度冰凌·阿克希亚专属隐藏语音"),
+            Triple("voice_battleWin_leiyi", "对阵雷伊 · 回合胜利（隐藏彩蛋）", "极度冰凌·阿克希亚专属隐藏语音"),
+            Triple("voice_battleDraw_leiyi", "对阵雷伊 · 回合平局（隐藏彩蛋）", "极度冰凌·阿克希亚专属隐藏语音"),
+            Triple("voice_battleLose_leiyi", "对阵雷伊 · 回合落败（隐藏彩蛋）", "极度冰凌·阿克希亚专属隐藏语音"),
+        )
+        val akBn = ModesTables.cvBundleName("13")
+        easterEggs.forEachIndexed { i, (clip, trig, txt) ->
+            audioClips.add(
+                LhAudioClipItem(
+                    id = 9001 + i, playerId = "13", bundleName = akBn,
+                    voiceKey = clip, actualClipName = clip, text = txt, triggerDesc = trig,
+                    isEasterEgg = true, isReplaced = "${akBn}:${clip}".lowercase() in replacedClips,
+                )
+            )
+        }
+
+        return LhDossierSnapshot(dossierPlayers, videos, audioClips)
+    }
+
+    fun loadCharacterSpineForPreview(
+        kind: String, // "player" | "role"
+        key: String,
+        title: String,
+        log: (String) -> Unit = {},
+    ): SpinePreviewPayload {
+        val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+        val bn = if (kind == "role") ModesTables.roleSpineBundle(key) else ModesTables.spineCharShareBundle(key)
+        val b = dm.bundleByName[bn] ?: throw IllegalStateException("未找到 Spine 包: $bn")
+        val raw = skinEngine.ensureBundleCached(ModesTables.DEFAULT_PKG, b, log)
+        val bundle = UnityFsBundle.unpack(raw)
+        val texts = UnityFsBundle.readAllTextAssets(bundle)
+        val skelBytes = texts.entries.firstOrNull { it.key.lowercase().endsWith(".skel") }?.value
+            ?: throw IllegalStateException("$bn 缺少 .skel")
+        val atlasBytes = texts.entries.firstOrNull { it.key.lowercase().endsWith(".atlas") }?.value
+            ?: throw IllegalStateException("$bn 缺少 .atlas")
+        val atlasText = String(atlasBytes, Charsets.UTF_8).replace("\r\n", "\n").replace("\r", "\n")
+        val sf = UnityFsBundle.parseSerializedFile(bundle.mainSerializedNode().data)
+        val texList = UnityFsBundle.listTexture2Ds(sf)
+
+        return SpinePreviewPayload(
+            key = "${kind}_$key",
+            title = title,
+            skelBytes = skelBytes,
+            atlasText = atlasText,
+            pageLoader = { pageName ->
+                val stem = pageName.substringAfterLast('/').substringBeforeLast('.')
+                val t = texList.firstOrNull { it.name.equals(stem, ignoreCase = true) } ?: texList.firstOrNull()
+                if (t == null) null else {
+                    val bmp = UnityFsBundle.decodeTexture2D(bundle, t, premultiplyAlpha = false, maxDim = 2048)
+                    try {
+                        ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            },
+            defaultAnim = if (kind == "role") "idle" else "stay",
+            randomLines = listOf("群星闪耀！", "这把稳了！", "看我操作！", "下次一定！", "贴贴~"),
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // 4. Preview Bitmap Extractor (Auto-Pulls Missing Bundles On-Demand)
+    // ------------------------------------------------------------------
+    fun getModePreviewBitmap(kind: String, itemId: String, allowCdnPull: Boolean = true): Bitmap? {
+        val ck = "$kind::$itemId"
+        previewCache.get(ck)?.let { return it }
+        return try {
+            val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+            val (bundle, texName, maxDim) = when (kind) {
+                "sumo_portrait" -> Triple(dm.bundleByName[ModesTables.SOMUA_PORTRAIT_BUNDLE], itemId, 280)
+                "sumo_spine" -> Triple(dm.bundleByName["art_ui_tuanzi_$itemId"], null, 256)
+                "ac_scene" -> Triple(dm.bundleByName[ModesTables.AUTOCARD_SCENE_BG_BUNDLE], itemId, 480)
+                "ac_player", "ac_player_head" -> Triple(dm.bundleByName[ModesTables.AUTOCARD_MINIPET_BUNDLE], "minpet_collection_$itemId", 240)
+                "ac_player_art" -> Triple(dm.bundleByName[ModesTables.AUTOCARD_MINIPET_BUNDLE], "miniPet_$itemId", 420)
+                "ac_player_bg" -> Triple(dm.bundleByName[ModesTables.AUTOCARD_MINIPET_BUNDLE], "miniPet_Bg_$itemId", 420)
+                "ac_player_item" -> Triple(dm.bundleByName[ModesTables.AUTOCARD_MINIPET_BUNDLE], "minPet_item_$itemId", 220)
+                "ac_card" -> Triple(dm.findAsset(ModesTables.cardAssetPath(itemId))?.second, itemId, 280)
+                "ac_role_head" -> Triple(dm.bundleByName[ModesTables.AUTOCARD_ROLE_HEAD_BUNDLE], "head_$itemId", 180)
+                "ac_role_card" -> Triple(dm.bundleByName[ModesTables.AUTOCARD_ROLE_CARD_BUNDLE], "role_$itemId", 280)
+                else -> Triple(null, null, 256)
+            }
+            if (bundle == null) return null
+            val bytes = if (allowCdnPull) {
+                skinEngine.ensureBundleCached(ModesTables.DEFAULT_PKG, bundle)
+            } else {
+                skinEngine.readBundleBytesOrApk(ModesTables.DEFAULT_PKG, bundle.fhash)
+            } ?: return null
+
+            val unpacked = UnityFsBundle.unpack(bytes)
+            val sf = UnityFsBundle.parseSerializedFile(unpacked.mainSerializedNode().data)
+            val texs = UnityFsBundle.listTexture2Ds(sf)
+            val targetTex = if (texName != null) {
+                texs.firstOrNull { it.name.equals(texName, ignoreCase = true) }
+                    ?: if (kind == "ac_player" || kind == "ac_player_head") {
+                        texs.firstOrNull { it.name.equals("miniPet_$itemId", ignoreCase = true) }
+                    } else null
+            } else {
+                texs.firstOrNull()
+            } ?: return null
+
+            val bmp = UnityFsBundle.decodeTexture2D(unpacked, targetTex, premultiplyAlpha = true, maxDim = maxDim)
+            previewCache.put(ck, bmp)
+            bmp
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun clearPreviewCache() {
+        previewCache.evictAll()
+    }
+
+    // ------------------------------------------------------------------
+    // 5. LittleHero Video Playback & Replacement
+    // ------------------------------------------------------------------
+    fun extractAutocardVideoFile(clipName: String, log: (String) -> Unit = {}): File {
+        val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+        val b = dm.bundleByName[ModesTables.AUTOCARD_VIDEO_BUNDLE]
+            ?: throw IllegalStateException("未找到群星牌视频包 (${ModesTables.AUTOCARD_VIDEO_BUNDLE})")
+        val outFile = File(lhVideoCacheDir, "${clipName}_${b.fhash.take(10)}.mp4")
+        if (outFile.isFile && outFile.length() > 1024) return outFile
+        val raw = skinEngine.ensureBundleCached(ModesTables.DEFAULT_PKG, b, log)
+        val unpacked = UnityFsBundle.unpack(raw)
+        val sf = UnityFsBundle.parseSerializedFile(unpacked.mainSerializedNode().data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(unpacked.mainSerializedNode().data)
+        val resNode = unpacked.findNodeBySuffix(".resource")
+            ?: throw IllegalStateException("视频包内缺少 .resource")
+        for (obj in sf.objects) {
+            if (obj.classId != 329) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            val tt = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            val nm = tt["m_Name"]?.toString() ?: ""
+            if (nm.equals(clipName, ignoreCase = true)) {
+                @Suppress("UNCHECKED_CAST")
+                val er = tt["m_ExternalResources"] as? Map<String, Any?> ?: continue
+                val off = (er["m_Offset"] as? Number)?.toLong() ?: 0L
+                val sz = (er["m_Size"] as? Number)?.toLong() ?: 0L
+                val mp4 = resNode.data.copyOfRange(off.toInt(), (off + sz).toInt())
+                outFile.writeBytes(mp4)
+                return outFile
+            }
+        }
+        throw IllegalStateException("视频包中未找到视频: $clipName")
+    }
+
+    fun replaceAutocardVideo(clipName: String, mp4Bytes: ByteArray, log: (String) -> Unit = {}): String = synchronized(lock) {
+        require(mp4Bytes.size > 1024) { "所选 MP4 文件过小或无效" }
+        val saved = File(customAssetsDir, "lh_vid_${clipName}.mp4").apply { writeBytes(mp4Bytes) }
+        val params = JSONObject().apply {
+            put("clipName", clipName)
+            put("mp4Path", saved.absolutePath)
+        }
+        val label = ModesTables.LH_VIDEO_LABELS[clipName] ?: clipName
+        val rec = ActiveModeRecord(
+            id = "lh_video::$clipName",
+            domain = "littlehero",
+            kind = "lh_video",
+            targetKey = clipName,
+            label = "大招视频：$label",
+            detail = "自定义 MP4 (${mp4Bytes.size / 1024} KB)",
+            paramsJson = params.toString(),
+            bundles = emptyList(),
+            timestamp = nowStr(),
+        )
+        upsertModeRecord(rec)
+        reconcileAutocardVideoBundle(log)
+        "已替换群星牌视频：$label"
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun reconcileAutocardVideoBundle(log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val vidRecs = list.filter { it.kind == "lh_video" }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val b = lm.parsed.bundleByName[ModesTables.AUTOCARD_VIDEO_BUNDLE] ?: return
+        val existingOrig = list.flatMap { it.bundles }.firstOrNull { it.bundleName == ModesTables.AUTOCARD_VIDEO_BUNDLE }
+
+        if (vidRecs.isEmpty()) {
+            if (existingOrig != null) {
+                skinEngine.commitManifestRebuilt(
+                    lm,
+                    bundleUpdates = mapOf(b.name to Triple(existingOrig.origFhash, existingOrig.origFcrc, existingOrig.origFsize)),
+                )
+            }
+            return
+        }
+
+        val (_, pristineBytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, b.name, log)
+        val origFhash = existingOrig?.origFhash ?: b.fhash
+        val origFcrc = existingOrig?.origFcrc ?: b.fcrc
+        val origFsize = existingOrig?.origFsize ?: b.fsize
+
+        val overrides = LinkedHashMap<String, ByteArray>()
+        for (r in vidRecs) {
+            val p = JSONObject(r.paramsJson)
+            val f = File(p.optString("mp4Path", ""))
+            if (f.isFile) overrides[r.targetKey.lowercase()] = f.readBytes()
+        }
+
+        val bundle = UnityFsBundle.unpack(pristineBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = UnityFsBundle.parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val resNode = bundle.findNodeBySuffix(".resource")
+            ?: throw IllegalStateException("视频包缺少 .resource")
+        val oldRes = resNode.data
+        val newRes = ByteArrayOutputStream(oldRes.size + 65536)
+        val reps = LinkedHashMap<Long, ByteArray>()
+
+        for (obj in sf.objects) {
+            if (obj.classId != 329) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            val tt = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            val nm = tt["m_Name"]?.toString() ?: ""
+            val er = (tt["m_ExternalResources"] as? MutableMap<String, Any?>) ?: continue
+            val curOff = (er["m_Offset"] as? Number)?.toLong() ?: 0L
+            val curSz = (er["m_Size"] as? Number)?.toLong() ?: 0L
+            val newOff = newRes.size().toLong()
+            val ov = overrides[nm.lowercase()]
+            if (ov != null) {
+                val fastMp4 = try { Mp4SpeedPatcher.fastStartMp4(ov) } catch (_: Throwable) { ov }
+                newRes.write(fastMp4)
+                er["m_Offset"] = newOff
+                er["m_Size"] = fastMp4.size.toLong()
+                reps[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+            } else {
+                newRes.write(oldRes, curOff.toInt(), curSz.toInt())
+                er["m_Offset"] = newOff
+                er["m_Size"] = curSz
+                reps[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+            }
+        }
+        resNode.data = newRes.toByteArray()
+        mainNode.data = UnityFsBundle.rebuildSerializedFile(sf, reps)
+        val patched = UnityFsBundle.pack(bundle)
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patched)
+        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(b.name to Triple(nh, nc, ns)))
+
+        val mb = ModeBundleRecord(ModesTables.DEFAULT_PKG, b.name, origFhash, origFcrc, origFsize, nh, nc, ns)
+        val updated = list.map { if (it.kind == "lh_video") it.copy(bundles = listOf(mb)) else it }
+        saveActiveModes(updated)
+        log("[小小精灵影院] 已写入 ${overrides.size} 支自定义大招视频")
+    }
+
+    // ------------------------------------------------------------------
+    // 6. Audio Decode (Any Android Audio -> PCM16 FSB5) & Replacement
+    // ------------------------------------------------------------------
+    fun decodeUriToPcm16Fsb5(uri: Uri): Pair<ByteArray, Triple<Int, Int, Float>> {
+        val tmp = File(context.cacheDir, "audio_import_${System.currentTimeMillis()}.tmp")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { ins ->
+                tmp.outputStream().use { ins.copyTo(it) }
+            } ?: throw IllegalStateException("无法读取所选音频文件")
+            val (pcm, ch, sr) = decodeAudioFileToPcm16(tmp)
+            val supported = setOf(8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000)
+            val targetSr = if (sr in supported) sr else if (sr > 44100) 48000 else 44100
+            val finalPcm = if (targetSr != sr) resamplePcm16(pcm, ch, sr, targetSr) else pcm
+            val dur = (finalPcm.size / (2 * ch)).toFloat() / targetSr.toFloat()
+            val fsb5 = UnityFsBundle.buildPcm16Fsb5(finalPcm, targetSr, ch)
+            return fsb5 to Triple(ch, targetSr, dur)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun decodeAudioFileToPcm16(file: File): Triple<ByteArray, Int, Int> {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(file.absolutePath)
+        var trackIdx = -1
+        var format: MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val f = extractor.getTrackFormat(i)
+            val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+            if (mime.startsWith("audio/")) {
+                trackIdx = i; format = f; break
+            }
+        }
+        require(trackIdx >= 0 && format != null) { "所选文件中未找到有效音轨" }
+        extractor.selectTrack(trackIdx)
+        val mime = format.getString(MediaFormat.KEY_MIME)!!
+        var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+
+        val codec = MediaCodec.createDecoderByType(mime)
+        codec.configure(format, null, null, 0)
+        codec.start()
+        val outPcm = ByteArrayOutputStream(131072)
+        val info = MediaCodec.BufferInfo()
+        var inputDone = false
+        var outputDone = false
+        try {
+            while (!outputDone) {
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(10_000)
+                    if (inIdx >= 0) {
+                        val ib = codec.getInputBuffer(inIdx)!!
+                        val sz = extractor.readSampleData(ib, 0)
+                        if (sz < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+                when {
+                    outIdx >= 0 -> {
+                        val ob = codec.getOutputBuffer(outIdx)!!
+                        if (info.size > 0) {
+                            val chunk = ByteArray(info.size)
+                            ob.position(info.offset)
+                            ob.get(chunk)
+                            outPcm.write(chunk)
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
+                    }
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val nf = codec.outputFormat
+                        if (nf.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = nf.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        if (nf.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = nf.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }
+                }
+            }
+        } finally {
+            codec.stop(); codec.release(); extractor.release()
+        }
+        val rawPcm = outPcm.toByteArray()
+        require(rawPcm.size >= 4) { "解码音频为空" }
+        // Collapse >2 channels to stereo
+        val finalCh = minOf(2, maxOf(1, channels))
+        val pcm2 = if (channels > 2) {
+            val frames = rawPcm.size / (2 * channels)
+            val collapsed = ByteArray(frames * 4)
+            for (f in 0 until frames) {
+                System.arraycopy(rawPcm, f * channels * 2, collapsed, f * 4, 4)
+            }
+            collapsed
+        } else rawPcm
+        return Triple(pcm2, finalCh, sampleRate)
+    }
+
+    private fun resamplePcm16(pcm: ByteArray, ch: Int, srcSr: Int, dstSr: Int): ByteArray {
+        val inFrames = pcm.size / (2 * ch)
+        val outFrames = maxOf(1, ((inFrames.toLong() * dstSr) / srcSr).toInt())
+        val inBb = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
+        val out = ByteArray(outFrames * 2 * ch)
+        val outBb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        for (of in 0 until outFrames) {
+            val pos = if (outFrames > 1) of.toDouble() * (inFrames - 1) / (outFrames - 1) else 0.0
+            val i0 = pos.toInt().coerceIn(0, inFrames - 1)
+            val i1 = (i0 + 1).coerceAtMost(inFrames - 1)
+            val frac = pos - i0
+            for (c in 0 until ch) {
+                val s0 = inBb.getShort((i0 * ch + c) * 2).toInt()
+                val s1 = inBb.getShort((i1 * ch + c) * 2).toInt()
+                val v = (s0 * (1.0 - frac) + s1 * frac).toInt().coerceIn(-32768, 32767)
+                outBb.putShort((of * ch + c) * 2, v.toShort())
+            }
+        }
+        return out
+    }
+
+    fun replaceLittleHeroAudio(
+        bundleName: String,
+        clipName: String,
+        uri: Uri,
+        label: String,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val (fsb5, meta) = decodeUriToPcm16Fsb5(uri)
+        val key = "$bundleName:$clipName"
+        val safe = key.replace(Regex("[^A-Za-z0-9_\\-]"), "_")
+        val fsbFile = File(customAssetsDir, "lh_aud_${safe}.fsb5").apply { writeBytes(fsb5) }
+        val params = JSONObject().apply {
+            put("bundleName", bundleName)
+            put("clipName", clipName)
+            put("fsbPath", fsbFile.absolutePath)
+            put("channels", meta.first)
+            put("sampleRate", meta.second)
+            put("duration", meta.third.toDouble())
+        }
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "lh_audio::$key",
+                domain = "littlehero",
+                kind = "lh_audio",
+                targetKey = key,
+                label = "语音替换：$label",
+                detail = "${clipName} (${"%.1f".format(meta.third)}s PCM16)",
+                paramsJson = params.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileAudioBundle(bundleName, log)
+        "已替换语音：$label（${"%.1f".format(meta.third)}秒）"
+    }
+
+    private fun reconcileAudioBundle(bundleName: String, log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val recs = list.filter { it.kind == "lh_audio" && JSONObject(it.paramsJson).optString("bundleName") == bundleName }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val b = lm.parsed.bundleByName[bundleName] ?: return
+        val existingOrig = list.flatMap { it.bundles }.firstOrNull { it.bundleName == bundleName && !it.isVirtual }
+
+        if (recs.isEmpty()) {
+            if (existingOrig != null) {
+                skinEngine.commitManifestRebuilt(
+                    lm,
+                    bundleUpdates = mapOf(b.name to Triple(existingOrig.origFhash, existingOrig.origFcrc, existingOrig.origFsize)),
+                )
+            }
+            return
+        }
+
+        val (_, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, bundleName, log)
+        val origFhash = existingOrig?.origFhash ?: b.fhash
+        val origFcrc = existingOrig?.origFcrc ?: b.fcrc
+        val origFsize = existingOrig?.origFsize ?: b.fsize
+
+        val overrides = LinkedHashMap<String, Pair<ByteArray, Triple<Int, Int, Float>>>()
+        for (r in recs) {
+            val p = JSONObject(r.paramsJson)
+            val f = File(p.optString("fsbPath", ""))
+            if (f.isFile) {
+                overrides[p.getString("clipName")] = f.readBytes() to Triple(
+                    p.optInt("channels", 1),
+                    p.optInt("sampleRate", 48000),
+                    p.optDouble("duration", 1.0).toFloat(),
+                )
+            }
+        }
+        val patched = UnityFsBundle.patchAudioClipsInBundle(pristine, overrides)
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patched)
+        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(b.name to Triple(nh, nc, ns)))
+
+        val mb = ModeBundleRecord(ModesTables.DEFAULT_PKG, b.name, origFhash, origFcrc, origFsize, nh, nc, ns)
+        val updated = list.map {
+            if (it.kind == "lh_audio" && JSONObject(it.paramsJson).optString("bundleName") == bundleName) {
+                it.copy(bundles = listOf(mb))
+            } else it
+        }
+        saveActiveModes(updated)
+        log("[试音室] 已更新语音包 $bundleName（含 ${overrides.size} 条自定义语音）")
+    }
+
+    // ------------------------------------------------------------------
+    // 7. Somua Operations (Tuanzi Swap, Portrait Inject, 9-Part DIY, Dialogues)
+    // ------------------------------------------------------------------
+    fun swapSumoTuanzi(
+        targetKey: String,
+        sourceKey: String,
+        targetName: String,
+        sourceName: String,
+        syncPortrait: Boolean = true,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        require(targetKey != sourceKey) { "目标与来源苏摩不能相同" }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val tBn = "art_ui_tuanzi_$targetKey"
+        val sBn = "art_ui_tuanzi_$sourceKey"
+        val tB = lm.parsed.bundleByName[tBn] ?: throw IllegalStateException("未找到目标团子包: $tBn")
+        val sB = lm.parsed.bundleByName[sBn] ?: throw IllegalStateException("未找到来源团子包: $sBn")
+
+        val (_, tOrigBytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, tBn, log)
+        val (_, sOrigBytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, sBn, log)
+
+        val tAssets = lm.parsed.assetRecords.filter { it.bundleId == tB.index }
+        val sAssets = lm.parsed.assetRecords.filter { it.bundleId == sB.index }
+        val tAtlasPath = tAssets.firstOrNull { it.assetPath.lowercase().endsWith("_atlas.asset") }?.assetPath
+            ?: throw IllegalStateException("目标团子包缺少 _atlas.asset")
+        val tSkelPath = tAssets.firstOrNull { it.assetPath.lowercase().endsWith("_skeletondata.asset") }?.assetPath
+            ?: throw IllegalStateException("目标团子包缺少 _skeletondata.asset")
+
+        val retargeted = UnityFsBundle.retargetSpineBundleBytes(sOrigBytes, tBn, tAtlasPath, tSkelPath)
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, retargeted)
+
+        // Sync depend_ids (critical for dango_10 external dependency!)
+        val sDeps = sAssets.flatMap { it.dependIds.toList() }.distinct().toIntArray()
+        val depUpds = tAssets.associate { it.assetPath to sDeps }
+        skinEngine.commitManifestRebuilt(
+            lm,
+            bundleUpdates = mapOf(tBn to Triple(nh, nc, ns)),
+            assetDependUpdates = depUpds,
+        )
+
+        val existingOrig = loadActiveModes().flatMap { it.bundles }.firstOrNull { it.bundleName == tBn }
+        val mb = ModeBundleRecord(
+            ModesTables.DEFAULT_PKG, tBn,
+            existingOrig?.origFhash ?: tB.fhash,
+            existingOrig?.origFcrc ?: tB.fcrc,
+            existingOrig?.origFsize ?: tB.fsize,
+            nh, nc, ns,
+        )
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "sumo_tuanzi::$targetKey",
+                domain = "sumo",
+                kind = "sumo_tuanzi",
+                targetKey = targetKey,
+                label = "苏摩换肤：$targetName",
+                detail = "→ $sourceName" + if (syncPortrait) "（含立绘）" else "",
+                paramsJson = JSONObject().apply {
+                    put("targetKey", targetKey); put("sourceKey", sourceKey)
+                    put("syncPortrait", syncPortrait)
+                }.toString(),
+                bundles = listOf(mb),
+                timestamp = nowStr(),
+            )
+        )
+
+        if (syncPortrait && targetKey.startsWith("dango_") && sourceKey.startsWith("dango_")) {
+            val tPid = targetKey.removePrefix("dango_")
+            val sPid = sourceKey.removePrefix("dango_")
+            try {
+                swapSumoPortraitInternal(tPid, sPid, targetName, sourceName, log)
+            } catch (_: Throwable) {
+                // Target or source may not have battle portrait; harmless
+            }
+        }
+        clearPreviewCache()
+        log("[苏摩换肤] $targetName → $sourceName 完成")
+        "已将苏摩「$targetName」替换为「$sourceName」"
+    }
+
+    private fun swapSumoPortraitInternal(tPid: String, sPid: String, targetName: String, sourceName: String, log: (String) -> Unit) {
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "sumo_portrait::$tPid",
+                domain = "sumo",
+                kind = "sumo_portrait",
+                targetKey = tPid,
+                label = "苏摩立绘：$targetName",
+                detail = "→ $sourceName 立绘",
+                paramsJson = JSONObject().apply {
+                    put("mode", "swap"); put("sourcePid", sPid)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileSumoPortraitBundle(log)
+    }
+
+    fun injectSumoPortrait(portraitId: String, name: String, bitmap: Bitmap, log: (String) -> Unit = {}): String = synchronized(lock) {
+        val f = saveCustomPngFile("sumo_portrait_$portraitId", bitmap)
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "sumo_portrait::$portraitId",
+                domain = "sumo",
+                kind = "sumo_portrait",
+                targetKey = portraitId,
+                label = "苏摩自定义立绘：$name",
+                detail = "512×407 自定义图片",
+                paramsJson = JSONObject().apply {
+                    put("mode", "custom"); put("pngPath", f.absolutePath)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileSumoPortraitBundle(log)
+        clearPreviewCache()
+        "已将「$name」大作战立绘替换为自定义图片"
+    }
+
+    private fun reconcileSumoPortraitBundle(log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val recs = list.filter { it.kind == "sumo_portrait" }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val b = lm.parsed.bundleByName[ModesTables.SOMUA_PORTRAIT_BUNDLE] ?: return
+        val existingOrig = list.flatMap { it.bundles }.firstOrNull { it.bundleName == b.name }
+
+        if (recs.isEmpty()) {
+            if (existingOrig != null) {
+                skinEngine.commitManifestRebuilt(
+                    lm,
+                    bundleUpdates = mapOf(b.name to Triple(existingOrig.origFhash, existingOrig.origFcrc, existingOrig.origFsize)),
+                )
+            }
+            return
+        }
+
+        val (_, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, b.name, log)
+        val origFhash = existingOrig?.origFhash ?: b.fhash
+        val origFcrc = existingOrig?.origFcrc ?: b.fcrc
+        val origFsize = existingOrig?.origFsize ?: b.fsize
+
+        val pristineUnpacked = UnityFsBundle.unpack(pristine)
+        val rawSwaps = LinkedHashMap<String, UnityFsBundle.RawTextureEntry>()
+        val customs = LinkedHashMap<String, UnityFsBundle.CustomTextureSpec>()
+        val toRecycle = ArrayList<Bitmap>()
+        try {
+            for (r in recs) {
+                val p = JSONObject(r.paramsJson)
+                if (p.optString("mode") == "swap") {
+                    val sPid = p.getString("sourcePid")
+                    rawSwaps[r.targetKey] = UnityFsBundle.extractTextureRawEntry(pristineUnpacked, sPid)
+                } else {
+                    val f = File(p.optString("pngPath", ""))
+                    if (f.isFile) {
+                        val bmp = BitmapFactory.decodeFile(f.absolutePath) ?: continue
+                        toRecycle.add(bmp)
+                        customs[r.targetKey] = UnityFsBundle.CustomTextureSpec(bmp, 512, 407, fitMode = "contain")
+                    }
+                }
+            }
+            val patched = UnityFsBundle.patchTexturesInBundle(pristine, rawSwaps, customs)
+            val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patched)
+            skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(b.name to Triple(nh, nc, ns)))
+            val mb = ModeBundleRecord(ModesTables.DEFAULT_PKG, b.name, origFhash, origFcrc, origFsize, nh, nc, ns)
+            saveActiveModes(list.map { if (it.kind == "sumo_portrait") it.copy(bundles = listOf(mb)) else it })
+            log("[苏摩立绘] 已写入 ${rawSwaps.size + customs.size} 张立绘")
+        } finally {
+            toRecycle.forEach { it.recycle() }
+        }
+    }
+
+    fun applySumoDiy(
+        targetId: String,
+        targetName: String,
+        parts: Map<String, String>,
+        customPortraitBmp: Bitmap? = null,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val cleanParts = parts.filterValues { it.isNotBlank() }
+        require(!cleanParts["body"].isNullOrEmpty()) { "请至少选择一个「身体」部件" }
+        val summary = ModesTables.SOMUA_PARTS.mapNotNull { (k, lbl) ->
+            cleanParts[k]?.let { "$lbl:#$it" }
+        }.take(4).joinToString(" · ")
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "sumo_diy::$targetId",
+                domain = "sumo",
+                kind = "sumo_diy",
+                targetKey = targetId,
+                label = "捏团子DIY：$targetName (#$targetId)",
+                detail = summary,
+                paramsJson = JSONObject().apply {
+                    put("targetId", targetId)
+                    put("parts", JSONObject(cleanParts))
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileSumoMasterAndConfig(log)
+        if (customPortraitBmp != null) {
+            try {
+                injectSumoPortrait(targetId, "$targetName(DIY)", customPortraitBmp, log)
+            } catch (_: Throwable) {
+            }
+        }
+        cachedMasterFhash = ""
+        cachedMasterBundle = null
+        cachedMasterMeta = null
+        "已将 9 部件混血 DIY 写入苏摩「$targetName (#$targetId)」！（请大退重启游戏生效）"
+    }
+
+    fun saveSumoDialogues(
+        actions: List<ModesTables.DangoActionRow>,
+        stories: List<ModesTables.DangoStoryRow>,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val actFile = File(customAssetsDir, "sumo_dangoAction.bytes").apply {
+            writeBytes(ModesTables.serializeDangoActionBytes(actions))
+        }
+        val stoFile = File(customAssetsDir, "sumo_dangoStory.bytes").apply {
+            writeBytes(ModesTables.serializeDangoStoryBytes(stories))
+        }
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "sumo_dialogues::all",
+                domain = "sumo",
+                kind = "sumo_dialogues",
+                targetKey = "all",
+                label = "苏摩自定义台词",
+                detail = "冒泡台词 ${actions.size} 条 · 出行故事 ${stories.size} 条",
+                paramsJson = JSONObject().apply {
+                    put("actionPath", actFile.absolutePath)
+                    put("storyPath", stoFile.absolutePath)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileConfigPackage(log)
+        "已写入 ${actions.size} 条随机台词与 ${stories.size} 条故事文案"
+    }
+
+    private fun reconcileSumoMasterAndConfig(log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val diyRecs = list.filter { it.kind == "sumo_diy" }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val b = lm.parsed.bundleByName[ModesTables.SOMUA_MASTER_BUNDLE] ?: return
+        val existingOrig = list.flatMap { it.bundles }.firstOrNull { it.bundleName == b.name }
+
+        if (diyRecs.isEmpty()) {
+            if (existingOrig != null) {
+                skinEngine.commitManifestRebuilt(
+                    lm,
+                    bundleUpdates = mapOf(b.name to Triple(existingOrig.origFhash, existingOrig.origFcrc, existingOrig.origFsize)),
+                )
+            }
+            reconcileConfigPackage(log)
+            return
+        }
+
+        val (_, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, b.name, log)
+        val origFhash = existingOrig?.origFhash ?: b.fhash
+        val origFcrc = existingOrig?.origFcrc ?: b.fcrc
+        val origFsize = existingOrig?.origFsize ?: b.fsize
+
+        val recipes = LinkedHashMap<String, Map<String, String>>()
+        for (r in diyRecs) {
+            val p = JSONObject(r.paramsJson)
+            val po = p.optJSONObject("parts") ?: continue
+            val m = LinkedHashMap<String, String>()
+            po.keys().forEach { k -> m[k] = po.optString(k, "") }
+            recipes[r.targetKey] = m
+        }
+
+        val unpacked = UnityFsBundle.unpack(pristine)
+        val skelOrig = UnityFsBundle.readAllTextAssets(unpacked, setOf("somua.skel")).values.firstOrNull()
+            ?: throw IllegalStateException("somuamodel 中未找到 somua.skel")
+        val newSkel = ModesTables.Spine4BinaryTool.remapSomuaSkelBytes(skelOrig, recipes)
+        UnityFsBundle.replaceTextAssetsInBundle(unpacked, mapOf("somua.skel" to newSkel))
+        val patched = UnityFsBundle.pack(unpacked)
+
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patched)
+        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(b.name to Triple(nh, nc, ns)))
+        val mb = ModeBundleRecord(ModesTables.DEFAULT_PKG, b.name, origFhash, origFcrc, origFsize, nh, nc, ns)
+        saveActiveModes(list.map { if (it.kind == "sumo_diy") it.copy(bundles = listOf(mb)) else it })
+        reconcileConfigPackage(log)
+        log("[苏摩DIY] 已重映射 ${recipes.size} 只混血团子皮肤（somua.skel + SomuaModelConfig）")
+    }
+
+    /**
+     * Unified transactional rebuilder for ConfigPackage (coexists cleanly with SomuaModelConfig,
+     * dangoAction, dangoStory, autocardPlayer, and pet_skin_poly).
+     */
+    private fun reconcileConfigPackage(log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val diyRecs = list.filter { it.kind == "sumo_diy" }
+        val dlgRec = list.firstOrNull { it.kind == "sumo_dialogues" }
+        val playerCfgRecs = list.filter {
+            (it.kind == "ac_player" && JSONObject(it.paramsJson).optBoolean("syncConfig", true)) ||
+                it.kind == "lh_diy"
+        }
+
+        val lm = skinEngine.loadManifest(ModesTables.CONFIG_PKG)
+        val b = lm.parsed.bundles.firstOrNull() ?: return
+        val existingOrig = list.flatMap { it.bundles }.firstOrNull { it.pkg == ModesTables.CONFIG_PKG && it.bundleName == b.name }
+
+        if (diyRecs.isEmpty() && dlgRec == null && playerCfgRecs.isEmpty()) {
+            if (existingOrig != null) {
+                skinEngine.commitManifestRebuilt(
+                    lm,
+                    bundleUpdates = mapOf(b.name to Triple(existingOrig.origFhash, existingOrig.origFcrc, existingOrig.origFsize)),
+                )
+            }
+            return
+        }
+
+        // Preserve any non-mode edits (e.g. monsters/pet_skin_poly) by starting from current live ConfigPackage if no modes touched it,
+        // or pristine backup + live monsters/poly overlay.
+        val (_, baseBytes) = readPristineBundleBytes(ModesTables.CONFIG_PKG, lm, b.name, log)
+        val origFhash = existingOrig?.origFhash ?: b.fhash
+        val origFcrc = existingOrig?.origFcrc ?: b.fcrc
+        val origFsize = existingOrig?.origFsize ?: b.fsize
+
+        val unpacked = UnityFsBundle.unpack(baseBytes)
+        val existingTables = UnityFsBundle.readAllTextAssets(
+            unpacked,
+            setOf("somuamodelconfig", "autocardplayer", "autocardvideo"),
+        )
+        val overrides = LinkedHashMap<String, ByteArray>()
+
+        // Preserve live monsters / pet_skin_poly edits from AndroidSkinEngine if ConfigPackage is currently patched
+        if (existingOrig != null && !b.fhash.equals(origFhash, ignoreCase = true)) {
+            try {
+                val liveBytes = skinEngine.readBundleBytesOrApk(ModesTables.CONFIG_PKG, b.fhash)
+                if (liveBytes != null) {
+                    val liveTables = UnityFsBundle.readAllTextAssets(
+                        UnityFsBundle.unpack(liveBytes),
+                        setOf("monsters", "pet_skin_poly"),
+                    )
+                    liveTables.forEach { (k, v) -> overrides[k] = v }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // 1) SomuaModelConfig 9-part visibility toggles for DIY
+        if (diyRecs.isNotEmpty()) {
+            val smRaw = existingTables.entries.firstOrNull { it.key.equals("SomuaModelConfig", ignoreCase = true) }?.value
+            if (smRaw != null) {
+                val rows = ModesTables.parseSomuaModelFullBytes(smRaw)
+                val byPid = rows.associateBy { it.petId.toString() }
+                for (r in diyRecs) {
+                    val row = byPid[r.targetKey] ?: continue
+                    val po = JSONObject(r.paramsJson).optJSONObject("parts") ?: continue
+                    for ((pk, idx) in ModesTables.SOMUA_MODEL_PART_INT_INDEX) {
+                        row.ints[idx] = if (po.optString(pk, "").isNotBlank()) 1 else 0
+                    }
+                }
+                overrides["SomuaModelConfig"] = ModesTables.serializeSomuaModelFullBytes(rows)
+            }
+        }
+
+        // 2) dangoAction & dangoStory
+        if (dlgRec != null) {
+            val p = JSONObject(dlgRec.paramsJson)
+            File(p.optString("actionPath", "")).takeIf { it.isFile }?.let { overrides["dangoAction"] = it.readBytes() }
+            File(p.optString("storyPath", "")).takeIf { it.isFile }?.let { overrides["dangoStory"] = it.readBytes() }
+        }
+
+        // 3) autocardPlayer action/offset/rarity-tier(u0,u3) sync for LittleHero swap & DIY (critical for elimination video!)
+        if (playerCfgRecs.isNotEmpty()) {
+            val apRaw = existingTables.entries.firstOrNull { it.key.equals("autocardPlayer", ignoreCase = true) }?.value
+            if (apRaw != null) {
+                val rows = ModesTables.parseAutocardPlayerBytes(apRaw)
+                val byId = rows.associateBy { it.id.toString() }
+                for (r in playerCfgRecs) {
+                    val p = JSONObject(r.paramsJson)
+                    val dst = byId[r.targetKey] ?: continue
+                    val srcId = if (r.kind == "lh_diy") p.optString("shellId", "") else p.optString("sourceId", "")
+                    val src = byId[srcId] ?: continue
+                    dst.u0 = src.u0
+                    dst.u3 = src.u3
+                    dst.offset = src.offset
+                    dst.sp1 = src.sp1; dst.sp2 = src.sp2; dst.sp3 = src.sp3
+                    dst.acts = src.acts; dst.atk = src.atk; dst.atkSp = src.atkSp
+                }
+                overrides["autocardPlayer"] = ModesTables.serializeAutocardPlayerBytes(rows)
+            }
+        }
+
+        // 4) autoCardVideo.bytes: clone CV voice trigger rows for virtual CV LittleHero DIY targets (mirrors PC v1.3.1)
+        val cvClonePairs = playerCfgRecs.mapNotNull { r ->
+            if (r.kind != "lh_diy") return@mapNotNull null
+            val p = JSONObject(r.paramsJson)
+            val tid = r.targetKey.toIntOrNull() ?: return@mapNotNull null
+            val cvSrc = p.optString("cvSourcePlayerId", "").toIntOrNull() ?: return@mapNotNull null
+            if (tid != cvSrc) tid to cvSrc else null
+        }
+        if (cvClonePairs.isNotEmpty()) {
+            val avRaw = existingTables.entries.firstOrNull { it.key.equals("autoCardVideo", ignoreCase = true) }?.value
+            if (avRaw != null) {
+                val cvRows = ModesTables.parseAutocardVideoBytes(avRaw).toMutableList()
+                var maxId = cvRows.maxOfOrNull { it.id } ?: 0
+                var clonedAny = false
+                for ((tPid, sPid) in cvClonePairs) {
+                    if (cvRows.any { it.playerId == tPid }) continue
+                    val srcRows = cvRows.filter { it.playerId == sPid }
+                    for (sr in srcRows) {
+                        maxId++
+                        cvRows.add(sr.copy(id = maxId, playerId = tPid))
+                        clonedAny = true
+                    }
+                }
+                if (clonedAny) {
+                    overrides["autoCardVideo"] = ModesTables.serializeAutocardVideoBytes(cvRows)
+                }
+            }
+        }
+
+        if (overrides.isEmpty()) return
+        UnityFsBundle.replaceTextAssetsInBundle(unpacked, overrides)
+        val patched = UnityFsBundle.pack(unpacked)
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.CONFIG_PKG, patched)
+        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(b.name to Triple(nh, nc, ns)))
+
+        val mb = ModeBundleRecord(ModesTables.CONFIG_PKG, b.name, origFhash, origFcrc, origFsize, nh, nc, ns)
+        val updated = list.map { r ->
+            if (r.kind == "sumo_dialogues") {
+                r.copy(bundles = listOf(mb))
+            } else if (r.kind == "sumo_diy" || r.kind == "ac_player" || r.kind == "lh_diy") {
+                val others = r.bundles.filterNot { it.pkg == ModesTables.CONFIG_PKG }
+                r.copy(bundles = others + mb)
+            } else r
+        }
+        saveActiveModes(updated)
+    }
+
+    // ------------------------------------------------------------------
+    // 8. AutoCard Operations (Board, LittleHero, Cards & Skins, Roles)
+    // ------------------------------------------------------------------
+    fun swapAutocardScene(
+        targetRes: String,
+        sourceRes: String,
+        targetName: String,
+        sourceName: String,
+        syncBg: Boolean = true,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        require(targetRes != sourceRes) { "目标与来源棋盘不能相同" }
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "ac_scene::$targetRes",
+                domain = "autocard",
+                kind = "ac_scene",
+                targetKey = targetRes,
+                label = "群星牌棋盘：$targetName",
+                detail = "→ $sourceName" + if (syncBg) "（含选图预览）" else "",
+                paramsJson = JSONObject().apply {
+                    put("targetRes", targetRes); put("sourceRes", sourceRes); put("syncBg", syncBg)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileAutocardScenes(log)
+        clearPreviewCache()
+        "已将棋盘「$targetName」替换为「$sourceName」"
+    }
+
+    private fun reconcileAutocardScenes(log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val recs = list.filter { it.kind == "ac_scene" }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val cbB = lm.parsed.bundleByName[ModesTables.AUTOCARD_COMBATBOARD_BUNDLE] ?: return
+        val bgB = lm.parsed.bundleByName[ModesTables.AUTOCARD_SCENE_BG_BUNDLE]
+
+        val origCb = list.flatMap { it.bundles }.firstOrNull { it.bundleName == cbB.name }
+        val origBg = bgB?.let { bb -> list.flatMap { it.bundles }.firstOrNull { it.bundleName == bb.name } }
+
+        if (recs.isEmpty()) {
+            val upd = LinkedHashMap<String, Triple<String, String, Long>>()
+            if (origCb != null) upd[cbB.name] = Triple(origCb.origFhash, origCb.origFcrc, origCb.origFsize)
+            if (bgB != null && origBg != null) upd[bgB.name] = Triple(origBg.origFhash, origBg.origFcrc, origBg.origFsize)
+            if (upd.isNotEmpty()) skinEngine.commitManifestRebuilt(lm, bundleUpdates = upd)
+            return
+        }
+
+        val (_, cbPristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, cbB.name, log)
+        val keyMap = LinkedHashMap<String, String>()
+        val depUpds = LinkedHashMap<String, IntArray>()
+        for (r in recs) {
+            val p = JSONObject(r.paramsJson)
+            val tPath = ModesTables.combatBoardPrefabPath(p.getString("targetRes"))
+            val sPath = ModesTables.combatBoardPrefabPath(p.getString("sourceRes"))
+            keyMap[tPath] = sPath
+            lm.parsed.findAssetRecord(sPath)?.let { depUpds[tPath] = it.dependIds }
+        }
+        val cbPatched = UnityFsBundle.remapContainerKeysInBundle(cbPristine, keyMap)
+        val (cbH, cbC, cbS) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, cbPatched)
+        val bUpds = linkedMapOf(cbB.name to Triple(cbH, cbC, cbS))
+        val newRecBundles = mutableListOf(
+            ModeBundleRecord(ModesTables.DEFAULT_PKG, cbB.name, origCb?.origFhash ?: cbB.fhash, origCb?.origFcrc ?: cbB.fcrc, origCb?.origFsize ?: cbB.fsize, cbH, cbC, cbS)
+        )
+
+        val bgRecs = recs.filter { JSONObject(it.paramsJson).optBoolean("syncBg", true) }
+        if (bgB != null && bgRecs.isNotEmpty()) {
+            val (_, bgPristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, bgB.name, log)
+            val bgUnpacked = UnityFsBundle.unpack(bgPristine)
+            val rawSwaps = LinkedHashMap<String, UnityFsBundle.RawTextureEntry>()
+            for (r in bgRecs) {
+                val p = JSONObject(r.paramsJson)
+                rawSwaps[p.getString("targetRes")] = UnityFsBundle.extractTextureRawEntry(bgUnpacked, p.getString("sourceRes"))
+            }
+            val bgPatched = UnityFsBundle.patchTexturesInBundle(bgPristine, rawSwaps = rawSwaps)
+            val (bgH, bgC, bgS) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, bgPatched)
+            bUpds[bgB.name] = Triple(bgH, bgC, bgS)
+            newRecBundles.add(
+                ModeBundleRecord(ModesTables.DEFAULT_PKG, bgB.name, origBg?.origFhash ?: bgB.fhash, origBg?.origFcrc ?: bgB.fcrc, origBg?.origFsize ?: bgB.fsize, bgH, bgC, bgS)
+            )
+        }
+        skinEngine.commitManifestRebuilt(lm, bundleUpdates = bUpds, assetDependUpdates = depUpds)
+        saveActiveModes(list.map { if (it.kind == "ac_scene") it.copy(bundles = newRecBundles) else it })
+        log("[群星牌棋盘] 已应用 ${recs.size} 条棋盘替换")
+    }
+
+    fun swapAutocardPlayer(
+        targetId: String,
+        targetRes: String,
+        targetName: String,
+        sourceId: String,
+        sourceRes: String,
+        sourceName: String,
+        syncUi: Boolean = true,
+        syncConfig: Boolean = true,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        require(targetId != sourceId) { "目标与来源小小精灵不能相同" }
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "ac_player::$targetId",
+                domain = "autocard",
+                kind = "ac_player",
+                targetKey = targetId,
+                label = "小小精灵：$targetName",
+                detail = "→ $sourceName" + (if (syncUi) " · 含UI" else "") + (if (syncConfig) " · 含动作配置" else ""),
+                paramsJson = JSONObject().apply {
+                    put("targetId", targetId); put("targetRes", targetRes)
+                    put("sourceId", sourceId); put("sourceRes", sourceRes)
+                    put("syncUi", syncUi); put("syncConfig", syncConfig)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileLittleHeroAndUiBundles(log)
+        reconcileConfigPackage(log)
+        clearPreviewCache()
+        "已将小小精灵「$targetName」替换为「$sourceName」"
+    }
+
+    fun injectLittleHeroUiSlot(
+        playerId: String,
+        playerName: String,
+        slotPrefix: String,
+        slotLabel: String,
+        bitmap: Bitmap,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val key = "${slotPrefix}_$playerId"
+        val f = saveCustomPngFile("lh_ui_$key", bitmap)
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "lh_ui::$key",
+                domain = "littlehero",
+                kind = "lh_ui",
+                targetKey = key,
+                label = "小小精灵UI：$playerName",
+                detail = "$slotLabel 自定义图片",
+                paramsJson = JSONObject().apply {
+                    put("playerId", playerId); put("slotPrefix", slotPrefix); put("pngPath", f.absolutePath)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileLittleHeroAndUiBundles(log)
+        clearPreviewCache()
+        "已替换「$playerName」的 $slotLabel"
+    }
+
+    /**
+     * Top-tier LittleHero DIY assembly (mirrors PC v1.3.1):
+     * - Keeps shell's prefab & Timeline AnimationReferenceAssets intact;
+     * - Rewires shell's meta bundle to model's shared Spine bundle;
+     * - Clones missing shell animation names inside model's .skel;
+     * - Optionally clones a CV bundle into a virtual `art_autocard_audio_cv_littlehero_<targetId>` bundle;
+     * - Optionally binds a chosen淘汰大招 VideoClip & syncs UI 4 slots + autocardPlayer.bytes!
+     */
+    fun applyLittleHeroDiy(
+        targetId: String,
+        targetRes: String,
+        targetName: String,
+        modelId: String,
+        modelRes: String,
+        modelName: String,
+        shellId: String,
+        shellRes: String,
+        shellName: String,
+        cvSourcePlayerId: String = "",
+        videoClipName: String = "",
+        syncUiFromModel: Boolean = true,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val detail = buildString {
+            append("外观:$modelName + 特效壳:$shellName")
+            if (cvSourcePlayerId.isNotEmpty()) append(" + CV:#$cvSourcePlayerId")
+            if (videoClipName.isNotEmpty()) append(" + 大招视频")
+        }
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "lh_diy::$targetId",
+                domain = "littlehero",
+                kind = "lh_diy",
+                targetKey = targetId,
+                label = "顶配DIY：$targetName",
+                detail = detail,
+                paramsJson = JSONObject().apply {
+                    put("targetId", targetId); put("targetRes", targetRes)
+                    put("modelId", modelId); put("modelRes", modelRes)
+                    put("shellId", shellId); put("shellRes", shellRes)
+                    put("cvSourcePlayerId", cvSourcePlayerId)
+                    put("videoClipName", videoClipName)
+                    put("syncUiFromModel", syncUiFromModel)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileLittleHeroAndUiBundles(log)
+        reconcileConfigPackage(log)
+        clearPreviewCache()
+        "顶配 DIY 已生效：$targetName（$detail），请大退重启游戏体验！"
+    }
+
+    private fun reconcileLittleHeroAndUiBundles(log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val swapRecs = list.filter { it.kind == "ac_player" }
+        val diyRecs = list.filter { it.kind == "lh_diy" }
+        val uiRecs = list.filter { it.kind == "lh_ui" }
+
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val lhB = lm.parsed.bundleByName[ModesTables.AUTOCARD_LITTLEHERO_BUNDLE] ?: return
+        val mpB = lm.parsed.bundleByName[ModesTables.AUTOCARD_MINIPET_BUNDLE]
+
+        val bUpds = LinkedHashMap<String, Triple<String, String, Long>>()
+        val depUpds = LinkedHashMap<String, IntArray>()
+        val extraBundles = ArrayList<YooManifest.BundleRecord>()
+        val extraAssets = ArrayList<YooManifest.AssetRecord>()
+        val bundleRecordsMap = LinkedHashMap<String, ModeBundleRecord>()
+
+        fun origOf(bn: String): ModeBundleRecord? =
+            list.flatMap { it.bundles }.firstOrNull { it.bundleName == bn && !it.isVirtual }
+
+        // 1) art_autocard_littlehero prefab container remaps + video swaps
+        val lhKeyMap = LinkedHashMap<String, String>()
+        val videoClipOverrides = LinkedHashMap<String, Pair<String, Long>>()
+
+        for (r in swapRecs) {
+            val p = JSONObject(r.paramsJson)
+            val tPath = ModesTables.littleHeroPrefabPath(p.getString("targetRes"))
+            val sPath = ModesTables.littleHeroPrefabPath(p.getString("sourceRes"))
+            lhKeyMap[tPath] = sPath
+            lm.parsed.findAssetRecord(sPath)?.let { depUpds[tPath] = it.dependIds }
+        }
+
+        val vClipCache: Pair<String, Map<String, Long>>? by lazy {
+            val vb = lm.parsed.bundleByName[ModesTables.AUTOCARD_VIDEO_BUNDLE] ?: return@lazy null
+            val vBytes = skinEngine.ensureBundleCached(ModesTables.DEFAULT_PKG, vb, log)
+            UnityFsBundle.extractCabAndVideoClipPids(vBytes)
+        }
+
+        // Process DIY: rewire shell meta bundle -> model share bundle + clone .skel anims + optional virtual CV
+        for (r in diyRecs) {
+            val p = JSONObject(r.paramsJson)
+            val tId = p.getString("targetId")
+            val tRes = p.getString("targetRes")
+            val mRes = p.getString("modelRes")
+            val sRes = p.getString("shellRes")
+            val cvSrcId = p.optString("cvSourcePlayerId", "")
+            val vidClip = p.optString("videoClipName", "")
+
+            val tPath = ModesTables.littleHeroPrefabPath(tRes)
+            val sPath = ModesTables.littleHeroPrefabPath(sRes)
+            if (!tPath.equals(sPath, ignoreCase = true)) {
+                lhKeyMap[tPath] = sPath
+            }
+            val sDeps = lm.parsed.findAssetRecord(sPath)?.dependIds?.toMutableSet() ?: LinkedHashSet()
+
+            // Rewire shell meta bundle to point to model share bundle when model != shell
+            if (!mRes.equals(sRes, ignoreCase = true)) {
+                val sMetaBn = ModesTables.spineCharMetaBundle(sRes)
+                val mMetaBn = ModesTables.spineCharMetaBundle(mRes)
+                val mShareBn = ModesTables.spineCharShareBundle(mRes)
+                val (sMetaB, sMetaPristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, sMetaBn, log)
+                val (_, mMetaPristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, mMetaBn, log)
+                val (rewiredMeta, shellAnims) = UnityFsBundle.rewireLittleHeroMetaBundle(sMetaPristine, mMetaPristine)
+                val (mh, mc, ms) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, rewiredMeta)
+                bUpds[sMetaBn] = Triple(mh, mc, ms)
+                val origMeta = origOf(sMetaBn)
+                bundleRecordsMap[sMetaBn] = ModeBundleRecord(
+                    ModesTables.DEFAULT_PKG, sMetaBn,
+                    origMeta?.origFhash ?: sMetaB.fhash, origMeta?.origFcrc ?: sMetaB.fcrc, origMeta?.origFsize ?: sMetaB.fsize,
+                    mh, mc, ms,
+                )
+
+                // Clone missing shell animation names inside model's .skel so Timeline clips play smoothly
+                val (mShareB, mSharePristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, mShareBn, log)
+                val mShareUnpacked = UnityFsBundle.unpack(mSharePristine)
+                val skelEntry = UnityFsBundle.readAllTextAssets(mShareUnpacked)
+                    .entries.firstOrNull { it.key.lowercase().endsWith(".skel") }
+                if (skelEntry != null && shellAnims.isNotEmpty()) {
+                    val nativeAnims = ModesTables.Spine4BinaryTool.listSpine4Animations(skelEntry.value)
+                    val fallbackAttack = nativeAnims.firstOrNull { it == "attack" } ?: nativeAnims.firstOrNull { it == "stay" } ?: nativeAnims.firstOrNull() ?: ""
+                    val fallbackStay = nativeAnims.firstOrNull { it == "stay" } ?: nativeAnims.firstOrNull() ?: ""
+                    val aliasMap = LinkedHashMap<String, String>()
+                    for (an in shellAnims) {
+                        if (an !in nativeAnims) {
+                            val src = when {
+                                an.contains("attack", ignoreCase = true) || an.contains("sp", ignoreCase = true) -> fallbackAttack
+                                else -> fallbackStay
+                            }
+                            if (src.isNotEmpty()) aliasMap[an] = src
+                        }
+                    }
+                    if (aliasMap.isNotEmpty()) {
+                        val clonedSkel = ModesTables.Spine4BinaryTool.cloneSpine4Animations(skelEntry.value, aliasMap)
+                        UnityFsBundle.replaceTextAssetsInBundle(mShareUnpacked, mapOf(skelEntry.key to clonedSkel))
+                        val patchedShare = UnityFsBundle.pack(mShareUnpacked)
+                        val (sh, sc, ss) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patchedShare)
+                        bUpds[mShareBn] = Triple(sh, sc, ss)
+                        val origShare = origOf(mShareBn)
+                        bundleRecordsMap[mShareBn] = ModeBundleRecord(
+                            ModesTables.DEFAULT_PKG, mShareBn,
+                            origShare?.origFhash ?: mShareB.fhash, origShare?.origFcrc ?: mShareB.fcrc, origShare?.origFsize ?: mShareB.fsize,
+                            sh, sc, ss,
+                        )
+                    }
+                }
+                val sShareB = lm.parsed.bundleByName[ModesTables.spineCharShareBundle(sRes)]
+                val mMetaB = lm.parsed.bundleByName[mMetaBn]
+                if (mMetaB != null) sDeps.add(mMetaB.index)
+                sDeps.add(mShareB.index)
+                // Replace shell's own share bundle dependency with model's share bundle (mirrors PC modes_engine.py)
+                lm.parsed.assetRecords.filter { it.bundleId == sMetaB.index }.forEach { ar ->
+                    val newD = ArrayList<Int>(ar.dependIds.size + 1)
+                    var replaced = false
+                    for (did in ar.dependIds) {
+                        if (sShareB != null && did == sShareB.index) {
+                            if (mShareB.index !in newD) newD.add(mShareB.index)
+                            replaced = true
+                        } else if (did !in newD) {
+                            newD.add(did)
+                        }
+                    }
+                    if (!replaced && mShareB.index !in newD) newD.add(mShareB.index)
+                    depUpds[ar.assetPath] = newD.toIntArray()
+                }
+            }
+
+            // Only patch shell prefab VideoPlayer when user explicitly chose a different clip than shell's native video
+            val shellNativeVideo = ModesTables.LH_VIDEO_BY_PLAYER_ID[p.optString("shellId", "")] ?: ""
+            if (vidClip.isNotEmpty() && !vidClip.equals(shellNativeVideo, ignoreCase = true)) {
+                val vc = vClipCache
+                val clipPid = vc?.second?.get(vidClip.lowercase())
+                if (vc != null && clipPid != null) {
+                    videoClipOverrides[sRes] = vc.first to clipPid
+                    lm.parsed.bundleByName[ModesTables.AUTOCARD_VIDEO_BUNDLE]?.let { sDeps.add(it.index) }
+                }
+            }
+
+            // Optional virtual CV bundle registration (e.g. clone #4 -> #1)
+            if (cvSrcId.isNotEmpty() && cvSrcId != tId) {
+                val srcCvBn = ModesTables.cvBundleName(cvSrcId)
+                val dstCvBn = ModesTables.cvBundleName(tId)
+                if (lm.parsed.bundleByName.containsKey(srcCvBn)) {
+                    val (_, srcCvBytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, srcCvBn, log)
+                    val (retargetedCv, cvAssetPaths) = UnityFsBundle.retargetCvBundleBytes(srcCvBytes, tId, cvSrcId)
+                    val (ch, cc, cs) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, retargetedCv)
+                    val existingDst = lm.parsed.bundleByName[dstCvBn]
+                    if (existingDst != null) {
+                        bUpds[dstCvBn] = Triple(ch, cc, cs)
+                        val o = origOf(dstCvBn)
+                        bundleRecordsMap[dstCvBn] = ModeBundleRecord(
+                            ModesTables.DEFAULT_PKG, dstCvBn,
+                            o?.origFhash ?: existingDst.fhash, o?.origFcrc ?: existingDst.fcrc, o?.origFsize ?: existingDst.fsize,
+                            ch, cc, cs,
+                        )
+                    } else {
+                        val newBid = lm.parsed.bundles.size + extraBundles.size
+                        val srcRec = lm.parsed.bundleByName[srcCvBn]!!
+                        extraBundles.add(
+                            YooManifest.BundleRecord(
+                                index = newBid, name = dstCvBn, unityCrc = 0,
+                                fhash = ch, fcrc = cc, fsize = cs,
+                                isRaw = srcRec.isRaw, loadMethod = srcRec.loadMethod,
+                                tags = emptyList(), refIds = IntArray(0),
+                                off = 0, fhashOff = 0, fcrcOff = 0, fsizeOff = 0,
+                            )
+                        )
+                        for (ap in cvAssetPaths) {
+                            extraAssets.add(YooManifest.AssetRecord("", ap, "", newBid, IntArray(0)))
+                        }
+                        bundleRecordsMap[dstCvBn] = ModeBundleRecord(
+                            ModesTables.DEFAULT_PKG, dstCvBn, "", "", 0L, ch, cc, cs,
+                            isVirtual = true, addedAssets = cvAssetPaths,
+                        )
+                    }
+                }
+            }
+
+            depUpds[tPath] = sDeps.toIntArray()
+        }
+
+        // Apply art_autocard_littlehero changes if any
+        if (lhKeyMap.isNotEmpty() || videoClipOverrides.isNotEmpty()) {
+            val (_, lhPristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, lhB.name, log)
+            var bytes = lhPristine
+            if (videoClipOverrides.isNotEmpty()) bytes = UnityFsBundle.patchLittleHeroPrefabVideo(bytes, videoClipOverrides)
+            if (lhKeyMap.isNotEmpty()) bytes = UnityFsBundle.remapContainerKeysInBundle(bytes, lhKeyMap)
+            val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, bytes)
+            bUpds[lhB.name] = Triple(nh, nc, ns)
+            val origLh = origOf(lhB.name)
+            bundleRecordsMap[lhB.name] = ModeBundleRecord(
+                ModesTables.DEFAULT_PKG, lhB.name,
+                origLh?.origFhash ?: lhB.fhash, origLh?.origFcrc ?: lhB.fcrc, origLh?.origFsize ?: lhB.fsize,
+                nh, nc, ns,
+            )
+        } else {
+            origOf(lhB.name)?.let { bUpds[lhB.name] = Triple(it.origFhash, it.origFcrc, it.origFsize) }
+        }
+
+        // 2) art_autocard_texture_minipet UI 4-slot swaps & custom injections
+        if (mpB != null) {
+            val uiSwaps = LinkedHashMap<String, String>() // dstTexName -> srcTexName
+            for (r in swapRecs) {
+                val p = JSONObject(r.paramsJson)
+                if (!p.optBoolean("syncUi", true)) continue
+                val tid = p.getString("targetId"); val sid = p.getString("sourceId")
+                for (slot in ModesTables.LH_UI_SLOTS) uiSwaps["${slot.prefix}_$tid"] = "${slot.prefix}_$sid"
+            }
+            for (r in diyRecs) {
+                val p = JSONObject(r.paramsJson)
+                if (!p.optBoolean("syncUiFromModel", true)) continue
+                val tid = p.getString("targetId"); val mid = p.getString("modelId")
+                if (tid != mid) {
+                    for (slot in ModesTables.LH_UI_SLOTS) uiSwaps["${slot.prefix}_$tid"] = "${slot.prefix}_$mid"
+                }
+            }
+
+            if (uiSwaps.isNotEmpty() || uiRecs.isNotEmpty()) {
+                val (_, mpPristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, mpB.name, log)
+                val mpUnpacked = UnityFsBundle.unpack(mpPristine)
+                val rawSwaps = LinkedHashMap<String, UnityFsBundle.RawTextureEntry>()
+                for ((dstT, srcT) in uiSwaps) {
+                    try { rawSwaps[dstT] = UnityFsBundle.extractTextureRawEntry(mpUnpacked, srcT) } catch (_: Throwable) {}
+                }
+                val customs = LinkedHashMap<String, UnityFsBundle.CustomTextureSpec>()
+                val toRecycle = ArrayList<Bitmap>()
+                try {
+                    for (r in uiRecs) {
+                        val p = JSONObject(r.paramsJson)
+                        val pref = p.getString("slotPrefix")
+                        val spec = ModesTables.LH_UI_SLOTS.firstOrNull { it.prefix == pref } ?: continue
+                        val f = File(p.optString("pngPath", ""))
+                        if (f.isFile) {
+                            val bmp = BitmapFactory.decodeFile(f.absolutePath) ?: continue
+                            toRecycle.add(bmp)
+                            customs[r.targetKey] = UnityFsBundle.CustomTextureSpec(bmp, spec.width, spec.height, spec.fitMode)
+                            rawSwaps.remove(r.targetKey)
+                        }
+                    }
+                    val mpPatched = UnityFsBundle.patchTexturesInBundle(mpPristine, rawSwaps, customs)
+                    val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, mpPatched)
+                    bUpds[mpB.name] = Triple(nh, nc, ns)
+                    val origMp = origOf(mpB.name)
+                    bundleRecordsMap[mpB.name] = ModeBundleRecord(
+                        ModesTables.DEFAULT_PKG, mpB.name,
+                        origMp?.origFhash ?: mpB.fhash, origMp?.origFcrc ?: mpB.fcrc, origMp?.origFsize ?: mpB.fsize,
+                        nh, nc, ns,
+                    )
+                } finally {
+                    toRecycle.forEach { it.recycle() }
+                }
+            } else {
+                origOf(mpB.name)?.let { bUpds[mpB.name] = Triple(it.origFhash, it.origFcrc, it.origFsize) }
+            }
+        }
+
+        if (bUpds.isNotEmpty() || depUpds.isNotEmpty() || extraBundles.isNotEmpty()) {
+            skinEngine.commitManifestRebuilt(
+                lm,
+                bundleUpdates = bUpds,
+                extraAssets = extraAssets,
+                assetDependUpdates = depUpds,
+                extraBundles = extraBundles,
+            )
+        }
+
+        val allNewBundles = bundleRecordsMap.values.toList()
+        saveActiveModes(
+            list.map { r ->
+                if (r.kind == "ac_player" || r.kind == "lh_diy" || r.kind == "lh_ui") {
+                    val cfgParts = r.bundles.filter { it.pkg == ModesTables.CONFIG_PKG }
+                    r.copy(bundles = allNewBundles + cfgParts)
+                } else r
+            }
+        )
+        log("[小小精灵] 已同步更新 ${allNewBundles.size} 个资源包")
+    }
+
+    fun swapAutocardCard(
+        targetCardRes: String,
+        targetName: String,
+        sourceCardRes: String,
+        sourceName: String,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        require(targetCardRes != sourceCardRes) { "目标与来源卡牌不能相同" }
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "ac_card::$targetCardRes",
+                domain = "autocard",
+                kind = "ac_card",
+                targetKey = targetCardRes,
+                label = "群星牌卡面：$targetName",
+                detail = "→ $sourceName ($sourceCardRes)",
+                paramsJson = JSONObject().apply {
+                    put("mode", "swap"); put("sourceCardRes", sourceCardRes)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileAutocardCards(log)
+        clearPreviewCache()
+        "已将卡面「$targetName」替换为「$sourceName」"
+    }
+
+    fun injectAutocardCard(
+        targetCardRes: String,
+        targetName: String,
+        bitmap: Bitmap,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val f = saveCustomPngFile("ac_card_$targetCardRes", bitmap)
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "ac_card::$targetCardRes",
+                domain = "autocard",
+                kind = "ac_card",
+                targetKey = targetCardRes,
+                label = "自定义卡面：$targetName",
+                detail = "340×512 自定义图",
+                paramsJson = JSONObject().apply {
+                    put("mode", "custom"); put("pngPath", f.absolutePath)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileAutocardCards(log)
+        clearPreviewCache()
+        "已将「$targetName」卡面替换为自定义图片"
+    }
+
+    private fun reconcileAutocardCards(log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val recs = list.filter { it.kind == "ac_card" }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val prevCardBundles = list.filter { it.kind == "ac_card" }.flatMap { it.bundles }.associateBy { it.bundleName }
+
+        // Group card edits by target cards_N bundle
+        val byTargetBundle = LinkedHashMap<String, MutableList<ActiveModeRecord>>()
+        for (r in recs) {
+            val hit = lm.parsed.findAsset(ModesTables.cardAssetPath(r.targetKey)) ?: continue
+            byTargetBundle.getOrPut(hit.second.name) { ArrayList() }.add(r)
+        }
+
+        val bUpds = LinkedHashMap<String, Triple<String, String, Long>>()
+        val depUpds = LinkedHashMap<String, IntArray>()
+        val activeBundleRecs = LinkedHashMap<String, ModeBundleRecord>()
+        val staticLegendaryCards = LinkedHashMap<String, Pair<String, Long>>() // cardRes -> (cab, spritePid)
+        val foilKeyMap = LinkedHashMap<String, String>()
+        val matBundle = lm.parsed.bundleByName[ModesTables.AUTOCARD_MATERIAL_BUNDLE]
+        val matAssetsLower = if (matBundle != null) {
+            lm.parsed.assets.filter { it.second == matBundle.index }.map { it.first.lowercase() }.toSet()
+        } else emptySet()
+
+        val unpackedCache = HashMap<String, UnityFsBundle.Bundle>()
+        val toRecycle = ArrayList<Bitmap>()
+        try {
+            for ((bn, group) in byTargetBundle) {
+                val (tb, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, bn, log)
+                val rawSwaps = LinkedHashMap<String, UnityFsBundle.RawTextureEntry>()
+                val customs = LinkedHashMap<String, UnityFsBundle.CustomTextureSpec>()
+
+                for (r in group) {
+                    val p = JSONObject(r.paramsJson)
+                    if (p.optString("mode") == "swap") {
+                        val sRes = p.getString("sourceCardRes")
+                        val sHit = lm.parsed.findAsset(ModesTables.cardAssetPath(sRes))
+                            ?: throw IllegalStateException("未找到来源卡面: $sRes")
+                        val sUnpacked = unpackedCache.getOrPut(sHit.second.name) {
+                            UnityFsBundle.unpack(readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, sHit.second.name, log).second)
+                        }
+                        rawSwaps[r.targetKey] = UnityFsBundle.extractTextureRawEntry(sUnpacked, sRes)
+                        // Check epic foil material swap if both exist
+                        val tFoil = "assets/art/autocard/material/${r.targetKey.lowercase()}.mat"
+                        val sFoil = "assets/art/autocard/material/${sRes.lowercase()}.mat"
+                        if (tFoil in matAssetsLower && sFoil in matAssetsLower) foilKeyMap[tFoil] = sFoil
+                    } else {
+                        val f = File(p.optString("pngPath", ""))
+                        if (f.isFile) {
+                            val bmp = BitmapFactory.decodeFile(f.absolutePath) ?: continue
+                            toRecycle.add(bmp)
+                            customs[r.targetKey] = UnityFsBundle.CustomTextureSpec(bmp, 340, 512, fitMode = "cover")
+                        }
+                    }
+                    // If target card has a legendary Spine UI prefab, switch it to static branch so new card art shows!
+                    val uiPath = ModesTables.uiCardPrefabPath(r.targetKey)
+                    if (lm.parsed.findAsset(uiPath) != null) {
+                        val (cab, spPid) = UnityFsBundle.extractCabAndSpritePid(pristine, r.targetKey)
+                        staticLegendaryCards[r.targetKey] = cab to spPid
+                        val uiRec = lm.parsed.findAssetRecord(uiPath)
+                        if (uiRec != null && tb.index !in uiRec.dependIds) {
+                            depUpds[uiRec.assetPath] = uiRec.dependIds + tb.index
+                        }
+                        lm.parsed.findAssetRecord(ModesTables.uiCardBookPrefabPath(r.targetKey))?.let { bkRec ->
+                            if (tb.index !in bkRec.dependIds) depUpds[bkRec.assetPath] = bkRec.dependIds + tb.index
+                        }
+                    }
+                }
+
+                val patched = UnityFsBundle.patchTexturesInBundle(pristine, rawSwaps, customs)
+                val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patched)
+                bUpds[bn] = Triple(nh, nc, ns)
+                val prev = prevCardBundles[bn]
+                activeBundleRecs[bn] = ModeBundleRecord(
+                    ModesTables.DEFAULT_PKG, bn,
+                    prev?.origFhash ?: tb.fhash, prev?.origFcrc ?: tb.fcrc, prev?.origFsize ?: tb.fsize,
+                    nh, nc, ns,
+                )
+            }
+
+            // Switch legendary Spine card prefabs to static when overwritten
+            if (staticLegendaryCards.isNotEmpty()) {
+                lm.parsed.bundleByName[ModesTables.AUTOCARD_UI_CARD_PREFAB_BUNDLE]?.let { ub ->
+                    val (_, uPristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, ub.name, log)
+                    val uPatched = UnityFsBundle.patchAutocardUiPrefabsToStatic(uPristine, staticLegendaryCards)
+                    val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, uPatched)
+                    bUpds[ub.name] = Triple(nh, nc, ns)
+                    val prev = prevCardBundles[ub.name]
+                    activeBundleRecs[ub.name] = ModeBundleRecord(
+                        ModesTables.DEFAULT_PKG, ub.name,
+                        prev?.origFhash ?: ub.fhash, prev?.origFcrc ?: ub.fcrc, prev?.origFsize ?: ub.fsize,
+                        nh, nc, ns,
+                    )
+                }
+                lm.parsed.bundleByName[ModesTables.AUTOCARD_SCENE_CARD_PREFAB_BUNDLE]?.let { sb ->
+                    val (_, sPristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, sb.name, log)
+                    val sPatched = UnityFsBundle.patchAutocardScenePrefabsToStatic(sPristine, staticLegendaryCards.keys)
+                    val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, sPatched)
+                    bUpds[sb.name] = Triple(nh, nc, ns)
+                    val prev = prevCardBundles[sb.name]
+                    activeBundleRecs[sb.name] = ModeBundleRecord(
+                        ModesTables.DEFAULT_PKG, sb.name,
+                        prev?.origFhash ?: sb.fhash, prev?.origFcrc ?: sb.fcrc, prev?.origFsize ?: sb.fsize,
+                        nh, nc, ns,
+                    )
+                }
+            }
+
+            // Epic foil material remap
+            if (matBundle != null && foilKeyMap.isNotEmpty()) {
+                val (_, mPristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, matBundle.name, log)
+                val mPatched = UnityFsBundle.remapContainerKeysInBundle(mPristine, foilKeyMap)
+                val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, mPatched)
+                bUpds[matBundle.name] = Triple(nh, nc, ns)
+                val prev = prevCardBundles[matBundle.name]
+                activeBundleRecs[matBundle.name] = ModeBundleRecord(
+                    ModesTables.DEFAULT_PKG, matBundle.name,
+                    prev?.origFhash ?: matBundle.fhash, prev?.origFcrc ?: matBundle.fcrc, prev?.origFsize ?: matBundle.fsize,
+                    nh, nc, ns,
+                )
+            }
+
+            // Restore any previously touched card bundle that no longer has active edits
+            for ((oldBn, oldRec) in prevCardBundles) {
+                if (oldBn !in activeBundleRecs) {
+                    bUpds[oldBn] = Triple(oldRec.origFhash, oldRec.origFcrc, oldRec.origFsize)
+                }
+            }
+
+            if (bUpds.isNotEmpty() || depUpds.isNotEmpty()) {
+                skinEngine.commitManifestRebuilt(lm, bundleUpdates = bUpds, assetDependUpdates = depUpds)
+            }
+            val bundleList = activeBundleRecs.values.toList()
+            saveActiveModes(list.map { if (it.kind == "ac_card") it.copy(bundles = bundleList) else it })
+            log("[群星牌卡面] 已更新 ${recs.size} 张卡面（共 ${bundleList.size} 个包）")
+        } finally {
+            toRecycle.forEach { it.recycle() }
+        }
+    }
+
+    fun swapAutocardRole(
+        targetId: String,
+        targetName: String,
+        sourceId: String,
+        sourceName: String,
+        syncCard: Boolean = true,
+        syncHead: Boolean = true,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        require(targetId != sourceId) { "目标与来源英雄不能相同" }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val tBn = ModesTables.roleSpineBundle(targetId)
+        val sBn = ModesTables.roleSpineBundle(sourceId)
+        val tB = lm.parsed.bundleByName[tBn] ?: throw IllegalStateException("未找到目标英雄 Spine 包: $tBn")
+        val sB = lm.parsed.bundleByName[sBn] ?: throw IllegalStateException("未找到来源英雄 Spine 包: $sBn")
+
+        readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, tBn, log) // ensure backup
+        val (_, sBytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, sBn, log)
+        val tAssets = lm.parsed.assetRecords.filter { it.bundleId == tB.index }
+        val tAtlas = tAssets.firstOrNull { it.assetPath.lowercase().endsWith("_atlas.asset") }?.assetPath
+            ?: throw IllegalStateException("英雄包缺少 _atlas.asset")
+        val tSkel = tAssets.firstOrNull { it.assetPath.lowercase().endsWith("_skeletondata.asset") }?.assetPath
+            ?: throw IllegalStateException("英雄包缺少 _skeletondata.asset")
+
+        val retargeted = UnityFsBundle.retargetSpineBundleBytes(sBytes, tBn, tAtlas, tSkel)
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, retargeted)
+        val sDeps = lm.parsed.assetRecords.filter { it.bundleId == sB.index }.flatMap { it.dependIds.toList() }.distinct().toIntArray()
+        skinEngine.commitManifestRebuilt(
+            lm,
+            bundleUpdates = mapOf(tBn to Triple(nh, nc, ns)),
+            assetDependUpdates = tAssets.associate { it.assetPath to sDeps },
+        )
+
+        val prevOrig = loadActiveModes().flatMap { it.bundles }.firstOrNull { it.bundleName == tBn }
+        val mb = ModeBundleRecord(
+            ModesTables.DEFAULT_PKG, tBn,
+            prevOrig?.origFhash ?: tB.fhash, prevOrig?.origFcrc ?: tB.fcrc, prevOrig?.origFsize ?: tB.fsize,
+            nh, nc, ns,
+        )
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "ac_role::$targetId",
+                domain = "autocard",
+                kind = "ac_role",
+                targetKey = targetId,
+                label = "群星牌英雄：$targetName",
+                detail = "→ $sourceName" + if (syncCard || syncHead) "（含立绘/头像）" else "",
+                paramsJson = JSONObject().apply {
+                    put("targetId", targetId); put("sourceId", sourceId)
+                    put("syncCard", syncCard); put("syncHead", syncHead)
+                }.toString(),
+                bundles = listOf(mb),
+                timestamp = nowStr(),
+            )
+        )
+        if (syncCard || syncHead) {
+            reconcileRoleMediaBundles(log)
+        }
+        clearPreviewCache()
+        "已将英雄「$targetName」替换为「$sourceName」"
+    }
+
+    fun injectAutocardRoleImage(
+        roleId: String,
+        roleName: String,
+        isHead: Boolean,
+        bitmap: Bitmap,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val kind = if (isHead) "ac_role_head" else "ac_role_card"
+        val f = saveCustomPngFile("${kind}_$roleId", bitmap)
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "$kind::$roleId",
+                domain = "autocard",
+                kind = kind,
+                targetKey = roleId,
+                label = "英雄${if (isHead) "头像" else "卡面"}：$roleName",
+                detail = "自定义图片",
+                paramsJson = JSONObject().apply {
+                    put("roleId", roleId); put("pngPath", f.absolutePath)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileRoleMediaBundles(log)
+        clearPreviewCache()
+        "已替换英雄「$roleName」的${if (isHead) "头像" else "卡面"}"
+    }
+
+    private fun reconcileRoleMediaBundles(log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val roleSwaps = list.filter { it.kind == "ac_role" }
+        val cardCustoms = list.filter { it.kind == "ac_role_card" }
+        val headCustoms = list.filter { it.kind == "ac_role_head" }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val bUpds = LinkedHashMap<String, Triple<String, String, Long>>()
+        val newMediaRecs = LinkedHashMap<String, ModeBundleRecord>()
+        val toRecycle = ArrayList<Bitmap>()
+
+        fun processShared(bn: String, texPrefix: String, syncFlagKey: String, customRecs: List<ActiveModeRecord>) {
+            val b = lm.parsed.bundleByName[bn] ?: return
+            val existingOrig = list.flatMap { it.bundles }.firstOrNull { it.bundleName == bn }
+            val activeSwaps = roleSwaps.filter { JSONObject(it.paramsJson).optBoolean(syncFlagKey, true) }
+            if (activeSwaps.isEmpty() && customRecs.isEmpty()) {
+                if (existingOrig != null) bUpds[bn] = Triple(existingOrig.origFhash, existingOrig.origFcrc, existingOrig.origFsize)
+                return
+            }
+            val (_, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, bn, log)
+            val unpacked = UnityFsBundle.unpack(pristine)
+            val rawSwaps = LinkedHashMap<String, UnityFsBundle.RawTextureEntry>()
+            for (r in activeSwaps) {
+                val p = JSONObject(r.paramsJson)
+                try {
+                    rawSwaps["${texPrefix}_${p.getString("targetId")}"] =
+                        UnityFsBundle.extractTextureRawEntry(unpacked, "${texPrefix}_${p.getString("sourceId")}")
+                } catch (_: Throwable) {}
+            }
+            val customs = LinkedHashMap<String, UnityFsBundle.CustomTextureSpec>()
+            for (r in customRecs) {
+                val f = File(JSONObject(r.paramsJson).optString("pngPath", ""))
+                if (f.isFile) {
+                    val bmp = BitmapFactory.decodeFile(f.absolutePath) ?: continue
+                    toRecycle.add(bmp)
+                    val tname = "${texPrefix}_${r.targetKey}"
+                    customs[tname] = UnityFsBundle.CustomTextureSpec(bmp, 0, 0, fitMode = "cover")
+                    rawSwaps.remove(tname)
+                }
+            }
+            val patched = UnityFsBundle.patchTexturesInBundle(pristine, rawSwaps, customs)
+            val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patched)
+            bUpds[bn] = Triple(nh, nc, ns)
+            newMediaRecs[bn] = ModeBundleRecord(
+                ModesTables.DEFAULT_PKG, bn,
+                existingOrig?.origFhash ?: b.fhash, existingOrig?.origFcrc ?: b.fcrc, existingOrig?.origFsize ?: b.fsize,
+                nh, nc, ns,
+            )
+        }
+
+        try {
+            processShared(ModesTables.AUTOCARD_ROLE_CARD_BUNDLE, "role", "syncCard", cardCustoms)
+            processShared(ModesTables.AUTOCARD_ROLE_HEAD_BUNDLE, "head", "syncHead", headCustoms)
+            if (bUpds.isNotEmpty()) skinEngine.commitManifestRebuilt(lm, bundleUpdates = bUpds)
+            saveActiveModes(
+                list.map { r ->
+                    when (r.kind) {
+                        "ac_role_card" -> r.copy(bundles = listOfNotNull(newMediaRecs[ModesTables.AUTOCARD_ROLE_CARD_BUNDLE]))
+                        "ac_role_head" -> r.copy(bundles = listOfNotNull(newMediaRecs[ModesTables.AUTOCARD_ROLE_HEAD_BUNDLE]))
+                        "ac_role" -> {
+                            val ownSpine = r.bundles.filter { it.bundleName.startsWith("art_autocard_spine_roles_") }
+                            r.copy(bundles = ownSpine + newMediaRecs.values)
+                        }
+                        else -> r
+                    }
+                }
+            )
+        } finally {
+            toRecycle.forEach { it.recycle() }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 9. Selective Restore, Restore All & Weekly Update Live Check
+    // ------------------------------------------------------------------
+    fun inspectLiveStatus(): Map<String, Boolean> {
+        val list = loadActiveModes()
+        if (list.isEmpty()) return emptyMap()
+        val manifests = HashMap<String, YooManifest.ParsedManifest>()
+        fun getM(pkg: String) = manifests.getOrPut(pkg) { skinEngine.loadManifest(pkg).parsed }
+        val out = LinkedHashMap<String, Boolean>()
+        for (r in list) {
+            var ok = r.bundles.isNotEmpty()
+            for (b in r.bundles) {
+                val cur = getM(b.pkg).bundleByName[b.bundleName]
+                if (cur == null || !cur.fhash.equals(b.newFhash, ignoreCase = true)) {
+                    ok = false; break
+                }
+            }
+            out[r.id] = ok
+        }
+        return out
+    }
+
+    fun restoreModeRecord(recordId: String, log: (String) -> Unit = {}): String = synchronized(lock) {
+        val list = loadActiveModes()
+        val target = list.firstOrNull { it.id == recordId } ?: return "未找到记录"
+        list.removeAll { it.id == recordId }
+        saveActiveModes(list)
+
+        when (target.kind) {
+            "sumo_tuanzi", "ac_role" -> {
+                val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+                val bUpds = LinkedHashMap<String, Triple<String, String, Long>>()
+                for (b in target.bundles) {
+                    if (b.pkg == ModesTables.DEFAULT_PKG && !b.isVirtual && b.origFhash.isNotEmpty() &&
+                        (b.bundleName.startsWith("art_ui_tuanzi_") || b.bundleName.startsWith("art_autocard_spine_roles_"))
+                    ) {
+                        bUpds[b.bundleName] = Triple(b.origFhash, b.origFcrc, b.origFsize)
+                    }
+                }
+                if (bUpds.isNotEmpty()) skinEngine.commitManifestRebuilt(lm, bundleUpdates = bUpds)
+                if (target.kind == "ac_role") reconcileRoleMediaBundles(log)
+            }
+            "sumo_portrait" -> reconcileSumoPortraitBundle(log)
+            "sumo_diy" -> {
+                reconcileSumoMasterAndConfig(log)
+                cachedMasterFhash = ""; cachedMasterBundle = null; cachedMasterMeta = null
+            }
+            "sumo_dialogues" -> reconcileConfigPackage(log)
+            "ac_scene" -> reconcileAutocardScenes(log)
+            "ac_player", "lh_diy", "lh_ui" -> {
+                // Remove any virtual CV bundle created exclusively by this DIY record
+                val virtBundles = target.bundles.filter { it.isVirtual }
+                if (virtBundles.isNotEmpty()) {
+                    val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+                    skinEngine.commitManifestRebuilt(
+                        lm,
+                        bundleUpdates = emptyMap(),
+                        removeAssetPathsLower = virtBundles.flatMap { it.addedAssets }.map { it.lowercase() }.toSet(),
+                        removeBundleNames = virtBundles.map { it.bundleName }.toSet(),
+                    )
+                }
+                // Restore any non-virtual meta/share bundles owned by this DIY
+                val lm2 = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+                val restoreExtra = LinkedHashMap<String, Triple<String, String, Long>>()
+                for (b in target.bundles) {
+                    if (!b.isVirtual && b.pkg == ModesTables.DEFAULT_PKG &&
+                        b.bundleName != ModesTables.AUTOCARD_LITTLEHERO_BUNDLE &&
+                        b.bundleName != ModesTables.AUTOCARD_MINIPET_BUNDLE &&
+                        b.origFhash.isNotEmpty()
+                    ) {
+                        restoreExtra[b.bundleName] = Triple(b.origFhash, b.origFcrc, b.origFsize)
+                    }
+                }
+                if (restoreExtra.isNotEmpty()) skinEngine.commitManifestRebuilt(lm2, bundleUpdates = restoreExtra)
+                reconcileLittleHeroAndUiBundles(log)
+                reconcileConfigPackage(log)
+            }
+            "ac_card" -> reconcileAutocardCards(log)
+            "ac_role_card", "ac_role_head" -> reconcileRoleMediaBundles(log)
+            "lh_video" -> reconcileAutocardVideoBundle(log)
+            "lh_audio" -> {
+                val bn = JSONObject(target.paramsJson).optString("bundleName", "")
+                if (bn.isNotEmpty()) reconcileAudioBundle(bn, log)
+            }
+        }
+        clearPreviewCache()
+        log("[模式还原] 已撤销：${target.label}")
+        "已还原：${target.label}"
+    }
+
+    fun restoreAllModes(log: (String) -> Unit = {}): String = synchronized(lock) {
+        val list = loadActiveModes()
+        if (list.isEmpty()) return "当前没有已生效的苏摩/群星牌修改"
+        val byPkg = LinkedHashMap<String, LinkedHashMap<String, Triple<String, String, Long>>>()
+        val rmBundles = HashSet<String>()
+        val rmAssets = HashSet<String>()
+
+        for (r in list) {
+            for (b in r.bundles) {
+                if (b.isVirtual) {
+                    rmBundles.add(b.bundleName)
+                    rmAssets.addAll(b.addedAssets.map { it.lowercase() })
+                } else if (b.origFhash.isNotEmpty()) {
+                    byPkg.getOrPut(b.pkg) { LinkedHashMap() }
+                        .putIfAbsent(b.bundleName, Triple(b.origFhash, b.origFcrc, b.origFsize))
+                }
+            }
+        }
+
+        for ((pkg, upds) in byPkg) {
+            val lm = skinEngine.loadManifest(pkg)
+            skinEngine.commitManifestRebuilt(
+                lm,
+                bundleUpdates = upds,
+                removeAssetPathsLower = if (pkg == ModesTables.DEFAULT_PKG) rmAssets else emptySet(),
+                removeBundleNames = if (pkg == ModesTables.DEFAULT_PKG) rmBundles else emptySet(),
+            )
+        }
+        saveActiveModes(emptyList())
+        cachedMasterFhash = ""; cachedMasterBundle = null; cachedMasterMeta = null
+        clearPreviewCache()
+        log("[全部还原] 已恢复全部 ${list.size} 项苏摩/群星牌修改至官方状态")
+        "已还原全部 ${list.size} 项苏摩 / 群星牌修改"
+    }
+}

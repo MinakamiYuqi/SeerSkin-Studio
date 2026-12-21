@@ -193,6 +193,14 @@ class AndroidSkinEngine(
                     else -> false
                 }
                 val isEmptyShell = (pHit != null) && !hasAnim
+                val bundleFsize = pHit?.second?.fsize ?: 0L
+                var migratedTo = ""
+                if (isEmptyShell && pid < 10000) {
+                    val m10 = petManifest.findAsset(PET_PREFAB_FMT.format((pid + 10000).toString()))
+                    if (m10 != null && m10.second.fsize > EMPTY_SHELL_MAX_BYTES) {
+                        migratedTo = (pid + 10000).toString()
+                    }
+                }
 
                 val modelKind = when {
                     hasModel -> "ppets"
@@ -200,6 +208,10 @@ class AndroidSkinEngine(
                     realId > 0 && realId.toString() in cachedPpetsIds -> "real_id"
                     else -> "uncached"
                 }
+
+                val canFlashRevive = isEmptyShell && migratedTo.isEmpty() && pid < 10000
+                val canFlashRemaster = (pHit != null) && hasAnim && !isEmptyShell && modelKind != "skilltimeline"
+                val remasterRecommended = canFlashRemaster && bundleFsize in 1L until 2_500_000L
 
                 val hasHead = hasCachedHead(pid)
                 val realIdName = if (realId > 0) (monsters[realId]?.name ?: "") else ""
@@ -282,6 +294,11 @@ class AndroidSkinEngine(
                         avatarKind = avatarKind,
                         avatarPid = avatarPid,
                         specialNote = SPECIAL_MODEL_NOTES[pidS].orEmpty(),
+                        bundleFsize = bundleFsize,
+                        migratedTo = migratedTo,
+                        canFlashRevive = canFlashRevive,
+                        canFlashRemaster = canFlashRemaster,
+                        remasterRecommended = remasterRecommended,
                     )
                 )
             }
@@ -404,6 +421,11 @@ class AndroidSkinEngine(
         val avatarKind: String = "none",
         val avatarPid: String = "",
         val specialNote: String = "",
+        val bundleFsize: Long = 0L,
+        val migratedTo: String = "",
+        val canFlashRevive: Boolean = false,
+        val canFlashRemaster: Boolean = false,
+        val remasterRecommended: Boolean = false,
     )
 
     data class PetVideoItem(
@@ -521,10 +543,10 @@ class AndroidSkinEngine(
         return LoadedManifest(ver, bytesPath, hashPath, raw, parsed)
     }
 
-    private fun remoteBundleDataPath(pkg: String, fhash: String): String =
+    internal fun remoteBundleDataPath(pkg: String, fhash: String): String =
         "${StorageBridge.YOO_ROOT}/$pkg/CacheBundleFiles/${fhash.take(2)}/$fhash/__data"
 
-    private fun remoteBundleInfoPath(pkg: String, fhash: String): String =
+    internal fun remoteBundleInfoPath(pkg: String, fhash: String): String =
         "${StorageBridge.YOO_ROOT}/$pkg/CacheBundleFiles/${fhash.take(2)}/$fhash/__info"
 
     private fun findGameApkPath(): String? = try {
@@ -537,7 +559,7 @@ class AndroidSkinEngine(
      * Read official bundle bytes from sdcard YooAsset CacheBundleFiles first, falling back to
      * built-in `assets/yoo/<pkg>/<fhash>` inside the game's base.apk when not yet cached externally.
      */
-    private fun readBundleBytesOrApk(pkg: String, fhash: String): ByteArray? {
+    internal fun readBundleBytesOrApk(pkg: String, fhash: String): ByteArray? {
         val remote = remoteBundleDataPath(pkg, fhash)
         if (bridge.exists(remote)) {
             return bridge.readBytes(remote)
@@ -555,7 +577,12 @@ class AndroidSkinEngine(
         }
     }
 
-    private fun preserveOriginalBundle(pkg: String, origFhash: String, remoteDataPath: String): File {
+    internal fun isBundleLocallyAvailable(pkg: String, fhash: String, apkHashes: Set<String> = emptySet()): Boolean {
+        if (fhash in apkHashes) return true
+        return bridge.exists(remoteBundleDataPath(pkg, fhash))
+    }
+
+    internal fun preserveOriginalBundle(pkg: String, origFhash: String, remoteDataPath: String): File {
         val dst = File(backupDir, "$pkg/${origFhash.take(2)}/$origFhash/__data")
         if (!dst.isFile) {
             if (bridge.exists(remoteDataPath)) {
@@ -575,7 +602,7 @@ class AndroidSkinEngine(
      * Download an official uncached bundle from the NewSeer Android CDN, verify its MD5,
      * cache it into `<YOO_ROOT>/<pkg>/CacheBundleFiles`, and store a pristine backup copy.
      */
-    private fun downloadOfficialBundleFromCdn(
+    internal fun downloadOfficialBundleFromCdn(
         pkg: String,
         bundle: YooManifest.BundleRecord,
         log: (String) -> Unit = {},
@@ -630,7 +657,7 @@ class AndroidSkinEngine(
         return bytes
     }
 
-    private fun ensureBundleCached(
+    internal fun ensureBundleCached(
         pkg: String,
         bundle: YooManifest.BundleRecord,
         log: (String) -> Unit = {},
@@ -639,7 +666,7 @@ class AndroidSkinEngine(
         return downloadOfficialBundleFromCdn(pkg, bundle, log)
     }
 
-    private fun writePatchedCacheBundle(pkg: String, dataBytes: ByteArray): Triple<String, String, Long> {
+    internal fun writePatchedCacheBundle(pkg: String, dataBytes: ByteArray): Triple<String, String, Long> {
         val newHash = YooManifest.computeMd5(dataBytes)
         val newCrc = YooManifest.computeYooCrc(dataBytes)
         val newSize = dataBytes.size.toLong()
@@ -657,17 +684,23 @@ class AndroidSkinEngine(
         bridge.writeBytes(lm.hashPath, newMd5)
     }
 
-    private fun commitManifestRebuilt(
+    internal fun commitManifestRebuilt(
         lm: LoadedManifest,
         bundleUpdates: Map<String, Triple<String, String, Long>>,
         extraAssets: List<YooManifest.AssetRecord> = emptyList(),
         removeAssetPathsLower: Set<String> = emptySet(),
+        assetDependUpdates: Map<String, IntArray> = emptyMap(),
+        extraBundles: List<YooManifest.BundleRecord> = emptyList(),
+        removeBundleNames: Set<String> = emptySet(),
     ) {
         val newRaw = YooManifest.rebuildManifestBytes(
             manifest = lm.parsed,
             bundleUpdates = bundleUpdates,
             extraAssets = extraAssets,
             removeAssetPathsLower = removeAssetPathsLower,
+            assetDependUpdates = assetDependUpdates,
+            extraBundles = extraBundles,
+            removeBundleNames = removeBundleNames,
         )
         val newMd5 = YooManifest.computeMd5(newRaw).toByteArray(Charsets.US_ASCII)
         bridge.writeBytes(lm.bytesPath, newRaw)
@@ -1349,6 +1382,219 @@ class AndroidSkinEngine(
         val item = cachedCatalogById[pidS]
         if (item != null) return getCatalogAvatarBitmap(item)
         return getHeadBitmap(pidS) ?: getPetThumbBitmap(pidS)
+    }
+
+    /**
+     * Load a compiled local SWF custom `.bundle` for instant 60FPS interactive preview before installing.
+     */
+    fun loadLocalBundleAnimation(bundleFile: File, title: String = ""): PetAnimationEngine.LoadedPetAnimation {
+        if (!bundleFile.isFile) {
+            return PetAnimationEngine.LoadedPetAnimation.Unsupported(
+                pid = "local",
+                name = title.ifEmpty { bundleFile.name },
+                forms = emptyList(),
+                message = "模型包文件不存在：${bundleFile.name}",
+            )
+        }
+        val raw = bundleFile.readBytes()
+        val bundle = UnityFsBundle.unpack(raw)
+        val sf = UnityFsBundle.parseSerializedFile(bundle.mainSerializedNode().data)
+        val atlasTex = UnityFsBundle.listTexture2Ds(sf).firstOrNull()
+            ?: return PetAnimationEngine.LoadedPetAnimation.Unsupported(
+                pid = "local",
+                name = title.ifEmpty { bundleFile.name },
+                forms = emptyList(),
+                message = "模型包中未找到 Texture2D 贴图",
+            )
+        val clip = PetAnimationEngine.extractFullFTRuntime(
+            bundle = bundle,
+            texWidthOverride = atlasTex.width,
+            texHeightOverride = atlasTex.height,
+        ) ?: return PetAnimationEngine.LoadedPetAnimation.Unsupported(
+            pid = "local",
+            name = title.ifEmpty { bundleFile.name },
+            forms = emptyList(),
+            message = "未提取到有效 FTRuntime SwfClipAsset 序列",
+        )
+        val atlasBmp = UnityFsBundle.decodeTexture2D(
+            bundle = bundle,
+            tex = atlasTex,
+            premultiplyAlpha = true,
+            maxDim = 2048,
+        )
+        return PetAnimationEngine.LoadedPetAnimation.FTRuntime(
+            pid = "local",
+            name = title.ifEmpty { bundleFile.nameWithoutExtension },
+            forms = emptyList(),
+            clip = clip,
+            atlasBitmap = atlasBmp,
+            note = "本地自制工坊成品（未写入游戏 · ${atlasTex.width}×${atlasTex.height}）",
+        )
+    }
+
+    /**
+     * Read-only standby frame-0 bounding box measurement of an official `ppets_<pid>` bundle for single-pass alignment.
+     */
+    fun measureOfficialStandbyBounds(pid: String): FloatArray? {
+        val pidS = pid.trim().removePrefix("#").trim()
+        if (pidS.isEmpty() || !pidS.all { it.isDigit() }) return null
+        return try {
+            val petLm = loadManifest(PET_PKG)
+            val b = petLm.parsed.bundleByName["ppets_$pidS"] ?: return null
+            if (b.fsize <= EMPTY_SHELL_MAX_BYTES) return null
+            val bytes = readBundleBytesOrApk(PET_PKG, b.fhash) ?: return null
+            val bundle = UnityFsBundle.unpack(bytes)
+            val frame0 = PetThumbnailRenderer.extractStandbyFrame0(bundle) ?: return null
+            if (frame0.minX < frame0.maxX && frame0.minY < frame0.maxY) {
+                floatArrayOf(frame0.minX, frame0.minY, frame0.maxX, frame0.maxY)
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Locate a valid cached FTRuntime `ppets_*.bundle` template (with Texture2D + Sprite + SwfClipAsset + SwfClipController)
+     * or auto-pull a compact official bundle from CDN so SWF compilation works even on fresh installs.
+     */
+    fun findOrPullTemplatePpetsBytes(log: (String) -> Unit = {}): ByteArray {
+        val petLm = loadManifest(PET_PKG)
+        val cachedHashes = bridge.listCachedBundleHashes(PET_PKG) + listApkYooBundleHashes(PET_PKG)
+
+        fun isValidFTRuntimeTemplate(bytes: ByteArray): Boolean {
+            return try {
+                val u = UnityFsBundle.unpack(bytes)
+                val sf = UnityFsBundle.parseSerializedFile(u.mainSerializedNode().data)
+                val types = UnityTypeTree.parseTypesFromSerializedFile(u.mainSerializedNode().data)
+                val hasTex = sf.objects.any { it.classId == 28 }
+                val hasSprite = sf.objects.any { it.classId == 213 }
+                var hasClip = false
+                for (o in sf.objects) {
+                    if (o.classId != 114) continue
+                    val root = types.getOrNull(o.typeId)?.rootNode ?: continue
+                    if (root.children.any { it.name == "Sequences" }) {
+                        hasClip = true
+                        break
+                    }
+                }
+                hasTex && hasSprite && hasClip
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        // Prefer cached medium-sized ppets bundle first
+        val cachedCands = petLm.parsed.bundles
+            .filter { it.name.startsWith("ppets_") && it.fsize > EMPTY_SHELL_MAX_BYTES && it.fhash in cachedHashes }
+            .sortedBy { it.fsize }
+        for (b in cachedCands.take(8)) {
+            val bytes = readBundleBytesOrApk(PET_PKG, b.fhash) ?: continue
+            if (isValidFTRuntimeTemplate(bytes)) return bytes
+        }
+
+        // Fallback: pull a compact official template from CDN (prefer 4422 or smallest 500KB..3MB ppets)
+        val cdnCands = (listOfNotNull(petLm.parsed.bundleByName["ppets_4422"]) +
+            petLm.parsed.bundles.filter {
+                it.name.startsWith("ppets_") && it.fsize in (128 * 1024L)..(4 * 1024 * 1024L)
+            }.sortedBy { it.fsize }).distinctBy { it.name }
+
+        for (b in cdnCands.take(5)) {
+            try {
+                val bytes = ensureBundleCached(PET_PKG, b, log)
+                if (isValidFTRuntimeTemplate(bytes)) return bytes
+            } catch (_: Throwable) {
+            }
+        }
+        throw IllegalStateException("未找到可用的 FTRuntime 模型模板包，请先在游戏或图鉴内缓存任意一只经典精灵")
+    }
+
+    /**
+     * Install a compiled custom FTRuntime `.bundle` into any target pet ID (rewriting m_Container & CAB-),
+     * optionally syncing its 200x200 head icon to DefaultPackage.
+     */
+    fun installCustomModelBundle(
+        targetPid: String,
+        bundleFile: File,
+        skinLabel: String = "",
+        syncHead: Boolean = true,
+        headPngFile: File? = null,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        require(bundleFile.isFile) { "自定义模型包不存在：${bundleFile.name}" }
+        if (bridge.isGameRunning()) {
+            log("[进程] 检测到赛尔号正在运行，正在自动安全停止游戏...")
+            bridge.forceStopGame()
+            Thread.sleep(400)
+        }
+        val tPid = cleanPid(targetPid)
+        val petLm = loadManifest(PET_PKG)
+        val tPath = PET_PREFAB_FMT.format(tPid)
+        val tHit = petLm.parsed.findAsset(tPath) ?: run {
+            val rid = ensureRealIdMapLoaded()[tPid] ?: 0
+            if (rid > 0) {
+                throw IllegalArgumentException(
+                    "目标精灵 #$tPid (${getPetName(tPid)}) 在游戏内复用 #$rid 模型（无独立模型包），" +
+                        "请将目标设为 #$rid 或先在「多形态改调用」建立独立指向。"
+                )
+            }
+            throw IllegalArgumentException("PetAnimPackage 清单中未找到精灵 #$tPid")
+        }
+        val tBundle = tHit.second
+        val tRemote = remoteBundleDataPath(PET_PKG, tBundle.fhash)
+        ensureBundleCached(PET_PKG, tBundle, log)
+        val origBak = preserveOriginalBundle(PET_PKG, tBundle.fhash, tRemote)
+
+        val bundle = UnityFsBundle.unpack(bundleFile.readBytes())
+        UnityFsBundle.rewriteAssetBundleContainerPath(
+            bundle = bundle,
+            newAssetPathLower = tPath,
+            newBundleName = tBundle.name,
+        )
+        val packed = UnityFsBundle.pack(bundle)
+        val (newHash, newCrc, newSize) = writePatchedCacheBundle(PET_PKG, packed)
+        commitManifestUpdates(petLm, listOf(YooManifest.PatchUpdate(tBundle, newHash, newCrc, newSize)))
+
+        val lbl = skinLabel.ifEmpty { bundleFile.nameWithoutExtension }
+        val records = loadActiveSwaps()
+        val extra = JSONObject().apply {
+            put("bundlePath", bundleFile.absolutePath)
+            if (headPngFile != null && headPngFile.isFile) put("headPath", headPngFile.absolutePath)
+            put("skinLabel", lbl)
+        }.toString()
+        upsertRecord(records, PET_PKG, tPid, lbl, "custom_model", tBundle, newHash, origBak, extra)
+        log("[自定义模型] 已将「$lbl」装入 #$tPid (${getPetName(tPid)})（${newSize / 1024} KB）")
+
+        var headDone = false
+        var headReason = ""
+        if (syncHead && headPngFile != null && headPngFile.isFile) {
+            try {
+                val bmp = BitmapFactory.decodeFile(headPngFile.absolutePath)
+                if (bmp != null) {
+                    val headLm = loadManifest(HEAD_PKG)
+                    val hh = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(tPid))
+                    if (hh != null) {
+                        ensureBundleCached(HEAD_PKG, hh.second, log)
+                        injectHeadInternal(tPid, bmp, "$lbl(头像)", "custom_model", records, log)
+                        headDone = true
+                    } else {
+                        headReason = "清单中无 #$tPid 头像资源"
+                    }
+                    bmp.recycle()
+                }
+            } catch (e: Throwable) {
+                headReason = e.message ?: e.javaClass.simpleName
+                log("[头像] 跳过 #$tPid 专属头像同步：$headReason")
+            }
+        }
+        saveActiveSwaps(records)
+        buildString {
+            append("已将「$lbl」装入 #$tPid (${getPetName(tPid)})")
+            if (headDone) append("，并同步专属头像")
+            else if (syncHead && headReason.isNotEmpty()) append("（头像未同步：$headReason）")
+            append("，重启游戏生效！")
+        }
     }
 
     /**
@@ -2930,6 +3176,20 @@ class AndroidSkinEngine(
                 }
                 if (skinPid.isEmpty()) return "请回到「自由换肤」页重新选择 #$pidS 的目标皮肤。"
                 swapPets(listOf(pidS to skinPid), syncHead = records.any { it.pkg == HEAD_PKG }, log = log)
+            }
+            "custom_model" -> {
+                val bPath = extra.optString("bundlePath", "")
+                val hPath = extra.optString("headPath", "")
+                val bf = if (bPath.isNotEmpty()) File(bPath) else null
+                if (bf == null || !bf.isFile) return "本地自制模型包已删除，请在「⚡ Flash .swf」页重新编译并装入。"
+                installCustomModelBundle(
+                    targetPid = pidS,
+                    bundleFile = bf,
+                    skinLabel = extra.optString("skinLabel", primary.skinLabel),
+                    syncHead = records.any { it.pkg == HEAD_PKG },
+                    headPngFile = if (hPath.isNotEmpty()) File(hPath) else null,
+                    log = log,
+                )
             }
             else -> "该类型记录（${primary.kind}）请在对应工坊页重新写入。"
         }

@@ -466,6 +466,174 @@ fun PetAnimationPreviewDialog(
     }
 }
 
+/**
+ * 60FPS interactive preview dialog for a compiled local SWF custom `.bundle` before installing into the game.
+ */
+@Composable
+fun LocalBundleAnimationPreviewDialog(
+    bundleFile: java.io.File,
+    title: String,
+    vm: StudioViewModel,
+    onInstallClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var isLoading by remember(bundleFile.absolutePath) { mutableStateOf(true) }
+    var loadError by remember(bundleFile.absolutePath) { mutableStateOf<String?>(null) }
+    var loadedAnim by remember(bundleFile.absolutePath) { mutableStateOf<PetAnimationEngine.LoadedPetAnimation?>(null) }
+    var darkBg by remember { mutableStateOf(true) }
+
+    DisposableEffect(loadedAnim) {
+        val ft = loadedAnim as? PetAnimationEngine.LoadedPetAnimation.FTRuntime
+        onDispose {
+            if (ft != null && !ft.atlasBitmap.isRecycled) {
+                ft.atlasBitmap.recycle()
+            }
+        }
+    }
+
+    LaunchedEffect(bundleFile.absolutePath) {
+        isLoading = true
+        loadError = null
+        loadedAnim = null
+        try {
+            loadedAnim = withContext(Dispatchers.IO) { vm.loadLocalBundleAnimation(bundleFile, title) }
+        } catch (e: Throwable) {
+            loadError = e.message ?: e.javaClass.simpleName
+        } finally {
+            isLoading = false
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Card(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth(0.95f)
+                .wrapContentHeight(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+            border = BorderStroke(1.dp, Color(0xFF2B416E)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "🎬 试看成品：${title.ifEmpty { bundleFile.nameWithoutExtension }}",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.5.sp,
+                            color = Color(0xFFF1F5F9),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val note = (loadedAnim as? PetAnimationEngine.LoadedPetAnimation.FTRuntime)?.note
+                            ?: "本地自定义工坊模型包 · 未写游戏"
+                        Text(
+                            text = note,
+                            fontSize = 11.5.sp,
+                            color = Color(0xFF94A3B8),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { darkBg = !darkBg }) {
+                            Icon(
+                                if (darkBg) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                contentDescription = "切换背景",
+                                tint = Color(0xFF93C5FD),
+                            )
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "关闭", tint = Color(0xFF94A3B8))
+                        }
+                    }
+                }
+
+                when {
+                    isLoading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF0A0F1E)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(color = Color(0xFF38BDF8))
+                                Text("正在解包成品并解码 ASTC 图集...", fontSize = 12.5.sp, color = Color(0xFF94A3B8))
+                            }
+                        }
+                    }
+                    loadError != null -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF1F1621))
+                                .padding(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("加载失败：$loadError", color = Color(0xFFFCA5A5), fontSize = 12.5.sp)
+                        }
+                    }
+                    loadedAnim is PetAnimationEngine.LoadedPetAnimation.Unsupported -> {
+                        Text(
+                            (loadedAnim as PetAnimationEngine.LoadedPetAnimation.Unsupported).message,
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 12.5.sp,
+                        )
+                    }
+                    loadedAnim is PetAnimationEngine.LoadedPetAnimation.FTRuntime -> {
+                        FTRuntimePlayerView(
+                            anim = loadedAnim as PetAnimationEngine.LoadedPetAnimation.FTRuntime,
+                            darkBg = darkBg,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("关闭", fontSize = 12.5.sp) }
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onInstallClick()
+                        },
+                        enabled = vm.gameValid,
+                        modifier = Modifier.weight(1.4f),
+                    ) {
+                        Icon(Icons.Default.DownloadDone, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("装入任意精灵", fontSize = 12.5.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PetVideoTexturePlayer(video: AndroidSkinEngine.PetVideoPreviewInfo) {
     val file = video.mp4File ?: return

@@ -22,11 +22,29 @@ object UnityFsBundle {
     var lz4CompressFn: (ByteArray) -> ByteArray = { src ->
         NativeCodec.lz4Compress(src)
     }
+    var encodeRgbaToTexFn: (ByteArray, Int, Int, Int, Float) -> ByteArray = { rgba, w, h, fmt, qual ->
+        NativeCodec.encodeRgbaToTexture(rgba, w, h, fmt, qual)
+    }
 
     private const val BLOCK_SIZE = 128 * 1024 // 128 KiB standard Unity LZ4 chunk size
+    private const val CLASS_GAME_OBJECT = 1
+    private const val CLASS_TRANSFORM = 4
     private const val CLASS_TEXTURE2D = 28
     private const val CLASS_TEXT_ASSET = 49
+    private const val CLASS_AUDIO_CLIP = 83
+    private const val CLASS_MONO_BEHAVIOUR = 114
     private const val CLASS_ASSET_BUNDLE = 142
+    private const val CLASS_SPRITE = 213
+    private const val CLASS_RECT_TRANSFORM = 224
+    private const val CLASS_VIDEO_PLAYER = 328
+    private const val CLASS_VIDEO_CLIP = 329
+
+    data class FileExternal(
+        val tempEmpty: String = "",
+        val guid: ByteArray = ByteArray(16),
+        val type: Int = 0,
+        var path: String,
+    )
 
     data class DirNode(
         var name: String,
@@ -62,6 +80,11 @@ object UnityFsBundle {
         val raw: ByteArray,
         val dataOffset: Long,
         val objects: List<SfObject>,
+        val objectsEndOff: Int = 0,
+        val externalsStartOff: Int = 0,
+        val externalsEndOff: Int = 0,
+        val externals: List<FileExternal> = emptyList(),
+        val metadataEndOff: Int = 0,
     ) {
         fun objectBytes(obj: SfObject): ByteArray {
             val start = (dataOffset + obj.byteStart).toInt()
@@ -326,7 +349,119 @@ object UnityFsBundle {
                 )
             )
         }
-        return ParsedSerializedFile(raw, dataOffset, objects)
+        val objectsEndOff = pos
+        val metaSize = hdrBe.getInt(20)
+        val metadataEndOff = minOf(raw.size, 48 + metaSize)
+
+        // Parse scriptTypes -> externals (SerializedFile v22)
+        var externalsStartOff = pos
+        var externalsEndOff = pos
+        val externals = ArrayList<FileExternal>()
+        if (pos + 4 <= metadataEndOff) {
+            val scriptCnt = le.getInt(pos); pos += 4
+            for (si in 0 until scriptCnt) {
+                pos += 4 // localSerializedFileIndex
+                pos = (pos + 3) and 3.inv()
+                pos += 8 // localIdentifierInFile
+            }
+            externalsStartOff = pos
+            if (pos + 4 <= metadataEndOff) {
+                val extCnt = le.getInt(pos); pos += 4
+                fun readNulStr(): String {
+                    var e = pos
+                    while (e < metadataEndOff && raw[e] != 0.toByte()) e++
+                    val s = String(raw, pos, e - pos, Charsets.UTF_8)
+                    pos = if (e < metadataEndOff) e + 1 else e
+                    return s
+                }
+                for (ei in 0 until extCnt) {
+                    val tempEmpty = readNulStr()
+                    val guid = raw.copyOfRange(pos, pos + 16); pos += 16
+                    val type = le.getInt(pos); pos += 4
+                    val extPath = readNulStr()
+                    externals.add(FileExternal(tempEmpty, guid, type, extPath))
+                }
+                externalsEndOff = pos
+            }
+        }
+        return ParsedSerializedFile(
+            raw = raw,
+            dataOffset = dataOffset,
+            objects = objects,
+            objectsEndOff = objectsEndOff,
+            externalsStartOff = externalsStartOff,
+            externalsEndOff = externalsEndOff,
+            externals = externals,
+            metadataEndOff = metadataEndOff,
+        )
+    }
+
+    /**
+     * Rebuild SerializedFile v22 replacing object payloads and/or rewriting the m_Externals table.
+     */
+    fun rebuildSerializedFileWithExternals(
+        sf: ParsedSerializedFile,
+        replacements: Map<Long, ByteArray>,
+        newExternals: List<FileExternal>? = null,
+    ): ByteArray {
+        if (newExternals == null) return rebuildSerializedFile(sf, replacements)
+
+        val metaOut = ByteArrayOutputStream(sf.metadataEndOff + 256)
+        metaOut.write(sf.raw, 0, sf.externalsStartOff)
+        writeIntLE(metaOut, newExternals.size)
+        for (ex in newExternals) {
+            metaOut.write(ex.tempEmpty.toByteArray(Charsets.UTF_8))
+            metaOut.write(0)
+            val g = if (ex.guid.size == 16) ex.guid else ByteArray(16)
+            metaOut.write(g)
+            writeIntLE(metaOut, ex.type)
+            metaOut.write(ex.path.toByteArray(Charsets.UTF_8))
+            metaOut.write(0)
+        }
+        if (sf.externalsEndOff < sf.metadataEndOff) {
+            metaOut.write(sf.raw, sf.externalsEndOff, sf.metadataEndOff - sf.externalsEndOff)
+        }
+        val newMetaSize = metaOut.size() - 48
+        val paddedDataOffset = maxOf(
+            if (sf.dataOffset >= 4096L) 4096 else 0,
+            (metaOut.size() + 15) and 15.inv(),
+        )
+        if (paddedDataOffset > metaOut.size()) {
+            metaOut.write(ByteArray(paddedDataOffset - metaOut.size()))
+        }
+        val headerAndMeta = metaOut.toByteArray()
+
+        val dataOut = ByteArrayOutputStream()
+        val newStarts = LongArray(sf.objects.size)
+        val newSizes = IntArray(sf.objects.size)
+        for (i in sf.objects.indices) {
+            val obj = sf.objects[i]
+            val cur = dataOut.size()
+            val pad = ((cur + 7) and 7.inv()) - cur
+            if (pad > 0) dataOut.write(ByteArray(pad))
+            newStarts[i] = dataOut.size().toLong()
+            val payload = replacements[obj.pathId] ?: sf.objectBytes(obj)
+            newSizes[i] = payload.size
+            dataOut.write(payload)
+        }
+        val dataBytes = dataOut.toByteArray()
+        val totalFileSize = (headerAndMeta.size + dataBytes.size).toLong()
+
+        val le = ByteBuffer.wrap(headerAndMeta).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in sf.objects.indices) {
+            val eOff = sf.objects[i].entryOffInSf
+            le.putLong(eOff + 8, newStarts[i])
+            le.putInt(eOff + 16, newSizes[i])
+        }
+        val be = ByteBuffer.wrap(headerAndMeta).order(ByteOrder.BIG_ENDIAN)
+        be.putInt(20, newMetaSize)
+        be.putLong(24, totalFileSize)
+        be.putLong(32, headerAndMeta.size.toLong())
+
+        val out = ByteArray(totalFileSize.toInt())
+        System.arraycopy(headerAndMeta, 0, out, 0, headerAndMeta.size)
+        System.arraycopy(dataBytes, 0, out, headerAndMeta.size, dataBytes.size)
+        return out
     }
 
     /**
@@ -424,6 +559,939 @@ object UnityFsBundle {
             )
         }
         return out
+    }
+
+    // ------------------------------------------------------------------
+    // 4. Modes / Somua / AutoCard / LittleHero Binary Bundle Operations
+    // ------------------------------------------------------------------
+    fun readTextAssetNameAndPayload(objBytes: ByteArray): Pair<String, ByteArray> {
+        val (name, afterName) = readAlignedString(objBytes, 0)
+        val le = ByteBuffer.wrap(objBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val len = le.getInt(afterName)
+        return name to objBytes.copyOfRange(afterName + 4, afterName + 4 + len)
+    }
+
+    fun buildTextAssetBytes(origObjBytes: ByteArray, newPayload: ByteArray): ByteArray {
+        val (_, afterName) = readAlignedString(origObjBytes, 0)
+        val pad = (-newPayload.size) and 3
+        val out = ByteArrayOutputStream(afterName + 4 + newPayload.size + pad)
+        out.write(origObjBytes, 0, afterName)
+        writeIntLE(out, newPayload.size)
+        out.write(newPayload)
+        if (pad > 0) out.write(ByteArray(pad))
+        return out.toByteArray()
+    }
+
+    fun readAllTextAssets(bundle: Bundle, filterLower: Set<String>? = null): Map<String, ByteArray> {
+        val sf = parseSerializedFile(bundle.mainSerializedNode().data)
+        val out = LinkedHashMap<String, ByteArray>()
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_TEXT_ASSET) continue
+            val (nm, payload) = readTextAssetNameAndPayload(sf.objectBytes(obj))
+            if (filterLower == null || nm.lowercase() in filterLower) {
+                out[nm] = payload
+            }
+        }
+        return out
+    }
+
+    fun replaceTextAssetsInBundle(bundle: Bundle, overridesByName: Map<String, ByteArray>): Int {
+        if (overridesByName.isEmpty()) return 0
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val lowMap = overridesByName.entries.associate { (k, v) -> k.lowercase() to v }
+        val reps = LinkedHashMap<Long, ByteArray>()
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_TEXT_ASSET) continue
+            val ob = sf.objectBytes(obj)
+            val nm = readAlignedString(ob, 0).first
+            val repl = lowMap[nm.lowercase()] ?: continue
+            reps[obj.pathId] = buildTextAssetBytes(ob, repl)
+        }
+        if (reps.isEmpty()) return 0
+        mainNode.data = rebuildSerializedFile(sf, reps)
+        return reps.size
+    }
+
+    data class RawTextureEntry(
+        val name: String,
+        val width: Int,
+        val height: Int,
+        val textureFormat: Int,
+        val mipCount: Int,
+        val rawPixels: ByteArray,
+    )
+
+    fun extractTextureRawEntry(bundle: Bundle, texName: String): RawTextureEntry {
+        val sf = parseSerializedFile(bundle.mainSerializedNode().data)
+        val tex = resolveTexture2D(sf, texName)
+        val raw = readTextureRawBytes(bundle, tex)
+        return RawTextureEntry(tex.name, tex.width, tex.height, tex.textureFormat, tex.mipCount, raw)
+    }
+
+    data class CustomTextureSpec(
+        val bitmap: Bitmap,
+        val targetW: Int, // 0 = inherit existing
+        val targetH: Int,
+        val fitMode: String = "cover", // "cover" | "contain" | "stretch"
+        val premultiplyAlpha: Boolean = false,
+    )
+
+    private fun fitBitmapToRgba(spec: CustomTextureSpec, fallbackW: Int, fallbackH: Int): Triple<ByteArray, Int, Int> {
+        val tw = if (spec.targetW > 0) spec.targetW else fallbackW
+        val th = if (spec.targetH > 0) spec.targetH else fallbackH
+        val src = spec.bitmap
+        val srcW = maxOf(1, src.width)
+        val srcH = maxOf(1, src.height)
+        val outBmp = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(outBmp)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+        val premulSrc = if (!src.isPremultiplied) {
+            val copy = src.copy(Bitmap.Config.ARGB_8888, true)
+            val buf = ByteArray(copy.width * copy.height * 4)
+            copy.copyPixelsToBuffer(ByteBuffer.wrap(buf))
+            premultiplyRgbaInPlace(buf)
+            copy.isPremultiplied = true
+            copy.copyPixelsFromBuffer(ByteBuffer.wrap(buf))
+            copy
+        } else src
+        try {
+            when (spec.fitMode) {
+                "contain" -> {
+                    val scale = minOf(tw.toFloat() / srcW, th.toFloat() / srcH)
+                    val dw = maxOf(1f, srcW * scale)
+                    val dh = maxOf(1f, srcH * scale)
+                    val l = (tw - dw) * 0.5f
+                    val t = (th - dh) * 0.5f
+                    cv.drawBitmap(premulSrc, null, android.graphics.RectF(l, t, l + dw, t + dh), paint)
+                }
+                "stretch" -> {
+                    cv.drawBitmap(premulSrc, null, android.graphics.RectF(0f, 0f, tw.toFloat(), th.toFloat()), paint)
+                }
+                else -> { // cover (center-crop)
+                    val scale = maxOf(tw.toFloat() / srcW, th.toFloat() / srcH)
+                    val dw = srcW * scale
+                    val dh = srcH * scale
+                    val l = (tw - dw) * 0.5f
+                    val t = (th - dh) * 0.5f
+                    cv.drawBitmap(premulSrc, null, android.graphics.RectF(l, t, l + dw, t + dh), paint)
+                }
+            }
+        } finally {
+            if (premulSrc !== src) premulSrc.recycle()
+        }
+        val rgba = ByteArray(tw * th * 4)
+        outBmp.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
+        outBmp.recycle()
+        if (!spec.premultiplyAlpha) {
+            unpremultiplyRgbaInPlace(rgba)
+        }
+        return Triple(rgba, tw, th)
+    }
+
+    /**
+     * Patch one or more Texture2Ds inside a shared bundle:
+     * - `rawSwaps`: targetTexName -> RawTextureEntry (copies exact native ASTC/RGBA pixels, zero quality loss)
+     * - `customBitmaps`: targetTexName -> CustomTextureSpec (encodes into target's native ASTC/RGBA32 format)
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun patchTexturesInBundle(
+        origBundleBytes: ByteArray,
+        rawSwaps: Map<String, RawTextureEntry> = emptyMap(),
+        customBitmaps: Map<String, CustomTextureSpec> = emptyMap(),
+        astcQuality: Float = 10.0f,
+    ): ByteArray {
+        if (rawSwaps.isEmpty() && customBitmaps.isEmpty()) return origBundleBytes
+        val bundle = unpack(origBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val allTex = listTexture2Ds(sf)
+        val texByLow = allTex.associateBy { it.name.lowercase() }
+
+        var resNode = bundle.findNodeBySuffix(".resS")
+        val resOut = ByteArrayOutputStream((resNode?.data?.size ?: 0) + 65536)
+        if (resNode != null) resOut.write(resNode.data)
+        val resFileName = resNode?.name ?: "${mainNode.name}.resS"
+        val resArchivePath = "archive:/${mainNode.name}/$resFileName"
+
+        val reps = LinkedHashMap<Long, ByteArray>()
+
+        fun writeTexEntry(tex: Texture2DInfo, w: Int, h: Int, fmt: Int, mip: Int, encoded: ByteArray) {
+            val root = types.getOrNull(tex.obj.typeId)?.rootNode
+            // Fast in-place overwrite if dimensions/format/size match identically
+            if (w == tex.width && h == tex.height && fmt == tex.textureFormat && mip == tex.mipCount &&
+                encoded.size == tex.streamSize && resNode != null
+            ) {
+                val curBytes = resOut.toByteArray()
+                System.arraycopy(encoded, 0, curBytes, tex.streamOffset.toInt(), encoded.size)
+                resOut.reset()
+                resOut.write(curBytes)
+                return
+            }
+            // Append to .resS and rewrite Texture2D via TypeTree
+            val pad = (-resOut.size()) and 15
+            if (pad > 0) resOut.write(ByteArray(pad))
+            val newOff = resOut.size().toLong()
+            resOut.write(encoded)
+            if (root != null) {
+                val tt = UnityTypeTree.readObject(root, sf.objectBytes(tex.obj))
+                tt["m_Width"] = w
+                tt["m_Height"] = h
+                tt["m_CompleteImageSize"] = encoded.size
+                tt["m_TextureFormat"] = fmt
+                tt["m_MipCount"] = mip
+                tt["image data"] = ByteArray(0)
+                val sd = (tt["m_StreamData"] as? MutableMap<String, Any?>) ?: LinkedHashMap<String, Any?>().also {
+                    tt["m_StreamData"] = it
+                }
+                sd["offset"] = newOff
+                sd["size"] = encoded.size
+                sd["path"] = resArchivePath
+                reps[tex.obj.pathId] = UnityTypeTree.writeObject(root, tt)
+            } else {
+                val ob = sf.objectBytes(tex.obj).copyOf()
+                val le = ByteBuffer.wrap(ob).order(ByteOrder.LITTLE_ENDIAN)
+                le.putInt(tex.fieldBaseOff + 8, w)
+                le.putInt(tex.fieldBaseOff + 12, h)
+                le.putInt(tex.fieldBaseOff + 16, encoded.size)
+                le.putInt(tex.fieldBaseOff + 24, fmt)
+                le.putInt(tex.fieldBaseOff + 28, mip)
+                le.putLong(tex.streamBaseOff, newOff)
+                le.putInt(tex.streamBaseOff + 8, encoded.size)
+                reps[tex.obj.pathId] = ob
+            }
+        }
+
+        for ((tname, entry) in rawSwaps) {
+            val tex = texByLow[tname.lowercase()]
+                ?: throw IllegalArgumentException("目标合包中未找到贴图 '$tname'")
+            writeTexEntry(tex, entry.width, entry.height, entry.textureFormat, entry.mipCount, entry.rawPixels)
+        }
+
+        for ((tname, spec) in customBitmaps) {
+            val tex = texByLow[tname.lowercase()]
+                ?: throw IllegalArgumentException("目标合包中未找到贴图 '$tname'")
+            val (rgba, w, h) = fitBitmapToRgba(spec, tex.width, tex.height)
+            val targetFmt = if (NativeCodec.astcBlockSize(tex.textureFormat) != null || tex.textureFormat == 4) {
+                tex.textureFormat
+            } else {
+                4 // RGBA32 fallback
+            }
+            val encoded = encodeRgbaToTexFn(rgba, w, h, targetFmt, astcQuality)
+            writeTexEntry(tex, w, h, targetFmt, 1, encoded)
+        }
+
+        val finalRes = resOut.toByteArray()
+        if (resNode == null && finalRes.isNotEmpty()) {
+            resNode = DirNode(resFileName, 0, finalRes)
+            bundle.nodes.add(resNode)
+        } else if (resNode != null) {
+            resNode.data = finalRes
+        }
+        if (reps.isNotEmpty()) {
+            mainNode.data = rebuildSerializedFile(sf, reps)
+        }
+        return pack(bundle)
+    }
+
+    /**
+     * Remap AssetBundle.m_Container entries inside a shared bundle (targetKey -> sourceKey).
+     * Mirrors PC modes_engine._remap_container_keys_in_bundle.
+     */
+    fun remapContainerKeysInBundle(
+        origBundleBytes: ByteArray,
+        keyMap: Map<String, String>,
+    ): ByteArray {
+        if (keyMap.isEmpty()) return origBundleBytes
+        val bundle = unpack(origBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val abObj = sf.objects.firstOrNull { it.classId == CLASS_ASSET_BUNDLE }
+            ?: throw IllegalStateException("合包缺少 AssetBundle 对象")
+        val ob = sf.objectBytes(abObj)
+        val le = ByteBuffer.wrap(ob).order(ByteOrder.LITTLE_ENDIAN)
+
+        val (origName, p1) = readAlignedString(ob, 0)
+        val preloadCnt = le.getInt(p1)
+        val preloadEnd = p1 + 4 + preloadCnt * 12
+        val contCnt = le.getInt(preloadEnd)
+        var pos = preloadEnd + 4
+
+        val origEntries = ArrayList<Pair<String, ByteArray>>(contCnt)
+        val entriesByLow = LinkedHashMap<String, MutableList<ByteArray>>()
+        for (i in 0 until contCnt) {
+            val (key, afterKey) = readAlignedString(ob, pos)
+            val info = ob.copyOfRange(afterKey, afterKey + 20)
+            origEntries.add(key to info)
+            entriesByLow.getOrPut(key.lowercase()) { ArrayList() }.add(info)
+            pos = afterKey + 20
+        }
+
+        val normMap = keyMap.entries.associate { (k, v) -> k.lowercase() to v.lowercase() }
+        for ((dstK, srcK) in normMap) {
+            require(dstK in entriesByLow) { "合包中未找到目标容器项: $dstK" }
+            require(srcK in entriesByLow) { "合包中未找到来源容器项: $srcK" }
+        }
+
+        val newEntries = ArrayList<Pair<String, ByteArray>>(contCnt + 8)
+        val handled = HashSet<String>()
+        for ((k, info) in origEntries) {
+            val kl = k.lowercase()
+            if (kl in normMap) {
+                if (handled.add(kl)) {
+                    val srcK = normMap[kl]!!
+                    for (sv in entriesByLow[srcK]!!) {
+                        newEntries.add(k to sv)
+                    }
+                }
+            } else {
+                newEntries.add(k to info)
+            }
+        }
+
+        val out = ByteArrayOutputStream(ob.size + 128)
+        writeAlignedString(out, origName)
+        out.write(ob, p1, preloadEnd - p1)
+        writeIntLE(out, newEntries.size)
+        for ((k, info) in newEntries) {
+            writeAlignedString(out, k)
+            out.write(info)
+        }
+        if (pos < ob.size) out.write(ob, pos, ob.size - pos)
+        mainNode.data = rebuildSerializedFile(sf, mapOf(abObj.pathId to out.toByteArray()))
+        return pack(bundle)
+    }
+
+    /**
+     * Retarget an independent Spine AssetBundle (Somua tuanzi / AutoCard role) to a new target.
+     */
+    fun retargetSpineBundleBytes(
+        srcBundleBytes: ByteArray,
+        targetBundleName: String,
+        targetAtlasPath: String,
+        targetSkelPath: String,
+    ): ByteArray {
+        val bundle = unpack(srcBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val abObj = sf.objects.firstOrNull { it.classId == CLASS_ASSET_BUNDLE }
+            ?: throw IllegalStateException("来源 Spine 包缺少 AssetBundle 对象")
+        val ob = sf.objectBytes(abObj)
+        val le = ByteBuffer.wrap(ob).order(ByteOrder.LITTLE_ENDIAN)
+
+        val (_, p1) = readAlignedString(ob, 0)
+        val preloadCnt = le.getInt(p1)
+        val preloadEnd = p1 + 4 + preloadCnt * 12
+        val contCnt = le.getInt(preloadEnd)
+        var pos = preloadEnd + 4
+
+        val tAtlasLow = targetAtlasPath.lowercase()
+        val tSkelLow = targetSkelPath.lowercase()
+        var atlasDone = false
+        var skelDone = false
+
+        val out = ByteArrayOutputStream(ob.size + 128)
+        writeAlignedString(out, targetBundleName)
+        out.write(ob, p1, preloadEnd - p1)
+        writeIntLE(out, contCnt)
+        for (i in 0 until contCnt) {
+            val (key, afterKey) = readAlignedString(ob, pos)
+            val kl = key.lowercase()
+            val newKey = when {
+                !atlasDone && kl.endsWith("_atlas.asset") -> { atlasDone = true; tAtlasLow }
+                !skelDone && kl.endsWith("_skeletondata.asset") -> { skelDone = true; tSkelLow }
+                else -> key
+            }
+            writeAlignedString(out, newKey)
+            out.write(ob, afterKey, 20)
+            pos = afterKey + 20
+        }
+        require(atlasDone && skelDone) { "来源 Spine 模型包缺少 _atlas.asset 或 _skeletondata.asset 容器条目" }
+        if (pos + 28 <= ob.size) {
+            out.write(ob, pos, 24)
+            val (_, afterAbName) = readAlignedString(ob, pos + 24)
+            writeAlignedString(out, targetBundleName)
+            if (afterAbName < ob.size) out.write(ob, afterAbName, ob.size - afterAbName)
+        } else if (pos < ob.size) {
+            out.write(ob, pos, ob.size - pos)
+        }
+
+        mainNode.data = rebuildSerializedFile(sf, mapOf(abObj.pathId to out.toByteArray()))
+        renameCabArchive(bundle, salt = "mode:$targetBundleName")
+        return pack(bundle)
+    }
+
+    fun extractCabAndSpritePid(bundleBytes: ByteArray, spriteName: String): Pair<String, Long> {
+        val bundle = unpack(bundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val cab = mainNode.name
+        val sf = parseSerializedFile(mainNode.data)
+        val low = spriteName.lowercase()
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_SPRITE) continue
+            val nm = readAlignedString(sf.objectBytes(obj), 0).first
+            if (nm.lowercase() == low) return cab to obj.pathId
+        }
+        throw IllegalArgumentException("卡面贴图包中未找到 Sprite '$spriteName'")
+    }
+
+    fun extractCabAndVideoClipPids(videoBundleBytes: ByteArray): Pair<String, Map<String, Long>> {
+        val bundle = unpack(videoBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val cab = mainNode.name
+        val sf = parseSerializedFile(mainNode.data)
+        val map = LinkedHashMap<String, Long>()
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_VIDEO_CLIP) continue
+            val nm = readAlignedString(sf.objectBytes(obj), 0).first
+            map[nm.lowercase()] = obj.pathId
+        }
+        return cab to map
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun readAssetBundleRootGos(sf: ParsedSerializedFile, abObj: SfObject, objByPid: Map<Long, SfObject>): Map<String, Long> {
+        val ob = sf.objectBytes(abObj)
+        val le = ByteBuffer.wrap(ob).order(ByteOrder.LITTLE_ENDIAN)
+        val (_, p1) = readAlignedString(ob, 0)
+        val preloadCnt = le.getInt(p1)
+        val preloadEnd = p1 + 4 + preloadCnt * 12
+        val contCnt = le.getInt(preloadEnd)
+        var pos = preloadEnd + 4
+        val roots = LinkedHashMap<String, Long>()
+        for (i in 0 until contCnt) {
+            val (key, afterKey) = readAlignedString(ob, pos)
+            val pathId = le.getLong(afterKey + 12)
+            val kl = key.lowercase()
+            val o = objByPid[pathId]
+            if (o != null && o.classId == CLASS_GAME_OBJECT && kl !in roots) {
+                roots[kl] = pathId
+            }
+            pos = afterKey + 20
+        }
+        return roots
+    }
+
+    private fun toLongVal(v: Any?): Long = when (v) {
+        is Long -> v
+        is Int -> v.toLong()
+        is Number -> v.toLong()
+        else -> 0L
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun patchAutocardUiPrefabsToStatic(
+        origBundleBytes: ByteArray,
+        staticCards: Map<String, Pair<String, Long>>,
+    ): ByteArray {
+        if (staticCards.isEmpty()) return origBundleBytes
+        val bundle = unpack(origBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val abObj = sf.objects.firstOrNull { it.classId == CLASS_ASSET_BUNDLE }
+            ?: throw IllegalStateException("UICardPrefab 包缺少 AssetBundle 对象")
+        val objByPid = sf.objects.associateBy { it.pathId }
+        val rootGos = readAssetBundleRootGos(sf, abObj, objByPid)
+
+        val exts = sf.externals.map { it.copy(guid = it.guid.copyOf()) }.toMutableList()
+        val extCabToFid = HashMap<String, Int>()
+        exts.forEachIndexed { idx, ex ->
+            val cab = ex.path.substringAfterLast('/')
+            if (cab.isNotEmpty()) extCabToFid[cab] = idx + 1
+        }
+        var extChanged = false
+        fun ensureExternal(cab: String): Int {
+            extCabToFid[cab]?.let { return it }
+            val tmpl = exts.firstOrNull()
+            exts.add(
+                FileExternal(
+                    tempEmpty = tmpl?.tempEmpty ?: "",
+                    guid = ByteArray(16),
+                    type = tmpl?.type ?: 0,
+                    path = "archive:/$cab/$cab",
+                )
+            )
+            extChanged = true
+            val fid = exts.size
+            extCabToFid[cab] = fid
+            return fid
+        }
+
+        val reps = LinkedHashMap<Long, ByteArray>()
+        fun readTt(obj: SfObject): MutableMap<String, Any?>? {
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: return null
+            val bytes = reps[obj.pathId] ?: sf.objectBytes(obj)
+            return UnityTypeTree.readObject(root, bytes)
+        }
+        fun saveTt(obj: SfObject, tt: Map<String, Any?>) {
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: return
+            reps[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+        }
+
+        for ((cardRes, pair) in staticCards) {
+            val (cardsCab, spritePid) = pair
+            val fid = ensureExternal(cardsCab)
+            val keys = listOf(
+                ModesTables.uiCardPrefabPath(cardRes).lowercase(),
+                ModesTables.uiCardBookPrefabPath(cardRes).lowercase(),
+            )
+            for (kl in keys) {
+                val rootPid = rootGos[kl] ?: continue
+                val rootGo = objByPid[rootPid] ?: continue
+                val rootTt = readTt(rootGo) ?: continue
+
+                var imgPetPid: Long? = null
+                val comps = rootTt["m_Component"] as? List<Map<String, Any?>> ?: emptyList()
+                for (comp in comps) {
+                    val cPid = toLongVal((comp["component"] as? Map<String, Any?>)?.get("m_PathID"))
+                    val co = objByPid[cPid] ?: continue
+                    if (co.classId == CLASS_MONO_BEHAVIOUR) {
+                        val mtt = try { readTt(co) } catch (_: Throwable) { null } ?: continue
+                        val ip = (mtt["imgPet"] as? Map<String, Any?>)?.get("m_PathID")?.let { toLongVal(it) } ?: 0L
+                        if (ip != 0L) { imgPetPid = ip; break }
+                    }
+                }
+                if (imgPetPid != null) {
+                    val imgObj = objByPid[imgPetPid]
+                    if (imgObj != null) {
+                        val itt = readTt(imgObj)
+                        if (itt != null) {
+                            itt["m_Sprite"] = linkedMapOf("m_FileID" to fid, "m_PathID" to spritePid)
+                            itt["m_Material"] = linkedMapOf("m_FileID" to 0, "m_PathID" to 0L)
+                            itt["m_Enabled"] = 1
+                            saveTt(imgObj, itt)
+                            val petGoPid = toLongVal((itt["m_GameObject"] as? Map<String, Any?>)?.get("m_PathID"))
+                            val petGo = objByPid[petGoPid]
+                            if (petGo != null) {
+                                val ptt = readTt(petGo)
+                                if (ptt != null) {
+                                    ptt["m_IsActive"] = true
+                                    saveTt(petGo, ptt)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Walk subtree to disable SkeletonGraphic and M_StencilMask graphic
+                val stack = ArrayDeque<Long>()
+                val visited = HashSet<Long>()
+                stack.add(rootPid)
+                while (stack.isNotEmpty()) {
+                    val gpid = stack.removeLast()
+                    if (!visited.add(gpid)) continue
+                    val go = objByPid[gpid] ?: continue
+                    val gtt = readTt(go) ?: continue
+                    val nm = gtt["m_Name"]?.toString() ?: ""
+                    var isSpineGo = nm.lowercase().contains("skeletongraphic")
+                    val gComps = gtt["m_Component"] as? List<Map<String, Any?>> ?: emptyList()
+                    for (comp in gComps) {
+                        val cPid = toLongVal((comp["component"] as? Map<String, Any?>)?.get("m_PathID"))
+                        val co = objByPid[cPid] ?: continue
+                        if (co.classId == CLASS_TRANSFORM || co.classId == CLASS_RECT_TRANSFORM) {
+                            val ctt = readTt(co) ?: continue
+                            val chs = ctt["m_Children"] as? List<Map<String, Any?>> ?: emptyList()
+                            for (ch in chs) {
+                                val tr = objByPid[toLongVal(ch["m_PathID"])] ?: continue
+                                val trTt = readTt(tr) ?: continue
+                                val childGo = toLongVal((trTt["m_GameObject"] as? Map<String, Any?>)?.get("m_PathID"))
+                                if (childGo != 0L) stack.add(childGo)
+                            }
+                        } else if (co.classId == CLASS_MONO_BEHAVIOUR && !isSpineGo) {
+                            val mtt = try { readTt(co) } catch (_: Throwable) { null }
+                            if (mtt != null && mtt.containsKey("skeletonDataAsset")) isSpineGo = true
+                        }
+                    }
+                    if (isSpineGo && gtt["m_IsActive"] != false && gtt["m_IsActive"] != 0) {
+                        gtt["m_IsActive"] = false
+                        saveTt(go, gtt)
+                    }
+                    if (nm == "M_StencilMask") {
+                        for (comp in gComps) {
+                            val cPid = toLongVal((comp["component"] as? Map<String, Any?>)?.get("m_PathID"))
+                            val co = objByPid[cPid] ?: continue
+                            if (co.classId == CLASS_MONO_BEHAVIOUR) {
+                                val mtt = try { readTt(co) } catch (_: Throwable) { null } ?: continue
+                                if (mtt.containsKey("m_ShowMaskGraphic") && mtt["m_ShowMaskGraphic"] != 0 && mtt["m_ShowMaskGraphic"] != false) {
+                                    mtt["m_ShowMaskGraphic"] = 0
+                                    saveTt(co, mtt)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        mainNode.data = rebuildSerializedFileWithExternals(sf, reps, if (extChanged) exts else null)
+        return pack(bundle)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun patchAutocardScenePrefabsToStatic(
+        origBundleBytes: ByteArray,
+        staticCardNames: Collection<String>,
+    ): ByteArray {
+        if (staticCardNames.isEmpty()) return origBundleBytes
+        val bundle = unpack(origBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val abObj = sf.objects.firstOrNull { it.classId == CLASS_ASSET_BUNDLE }
+            ?: throw IllegalStateException("SceneCardPrefab 包缺少 AssetBundle 对象")
+        val objByPid = sf.objects.associateBy { it.pathId }
+        val rootGos = readAssetBundleRootGos(sf, abObj, objByPid)
+        val reps = LinkedHashMap<Long, ByteArray>()
+
+        fun readTt(obj: SfObject): MutableMap<String, Any?>? {
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: return null
+            return UnityTypeTree.readObject(root, reps[obj.pathId] ?: sf.objectBytes(obj))
+        }
+        fun saveTt(obj: SfObject, tt: Map<String, Any?>) {
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: return
+            reps[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+        }
+
+        for (cardRes in staticCardNames) {
+            val rootPid = rootGos[ModesTables.sceneCardPrefabPath(cardRes).lowercase()] ?: continue
+            val stack = ArrayDeque<Pair<Long, String>>()
+            val visited = HashSet<Long>()
+            stack.add(rootPid to "")
+            while (stack.isNotEmpty()) {
+                val (gpid, parentName) = stack.removeLast()
+                if (!visited.add(gpid)) continue
+                val go = objByPid[gpid] ?: continue
+                val gtt = readTt(go) ?: continue
+                val nm = gtt["m_Name"]?.toString() ?: ""
+                if (parentName == "Pet") {
+                    if (nm == "Spine" && gtt["m_IsActive"] != false && gtt["m_IsActive"] != 0) {
+                        gtt["m_IsActive"] = false
+                        saveTt(go, gtt)
+                    } else if (nm == "Texture" && (gtt["m_IsActive"] == false || gtt["m_IsActive"] == 0)) {
+                        gtt["m_IsActive"] = true
+                        saveTt(go, gtt)
+                    }
+                }
+                val gComps = gtt["m_Component"] as? List<Map<String, Any?>> ?: emptyList()
+                for (comp in gComps) {
+                    val cPid = toLongVal((comp["component"] as? Map<String, Any?>)?.get("m_PathID"))
+                    val co = objByPid[cPid] ?: continue
+                    if (co.classId == CLASS_TRANSFORM || co.classId == CLASS_RECT_TRANSFORM) {
+                        val ctt = readTt(co) ?: continue
+                        val chs = ctt["m_Children"] as? List<Map<String, Any?>> ?: emptyList()
+                        for (ch in chs) {
+                            val tr = objByPid[toLongVal(ch["m_PathID"])] ?: continue
+                            val trTt = readTt(tr) ?: continue
+                            val childGo = toLongVal((trTt["m_GameObject"] as? Map<String, Any?>)?.get("m_PathID"))
+                            if (childGo != 0L) stack.add(childGo to nm)
+                        }
+                    }
+                }
+            }
+        }
+        if (reps.isNotEmpty()) {
+            mainNode.data = rebuildSerializedFile(sf, reps)
+        }
+        return pack(bundle)
+    }
+
+    /**
+     * Rewire LittleHero shell meta bundle to point to model's shared Spine bundle while preserving
+     * shell's own SkeletonData PathID and all AnimationReferenceAssets (keeps all Timeline clips alive!).
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun rewireLittleHeroMetaBundle(shellMetaBytes: ByteArray, modelMetaBytes: ByteArray): Pair<ByteArray, List<String>> {
+        val mBundle = unpack(modelMetaBytes)
+        val mMain = mBundle.mainSerializedNode()
+        val mSf = parseSerializedFile(mMain.data)
+        val mTypes = UnityTypeTree.parseTypesFromSerializedFile(mMain.data)
+        val modelExtPath = mSf.externals.firstOrNull()?.path ?: ""
+        require(modelExtPath.isNotEmpty()) { "外观模型 Meta 包缺少共享 Spine 外部引用" }
+
+        var mSkelTt: Map<String, Any?>? = null
+        var mAtlasTt: Map<String, Any?>? = null
+        for (obj in mSf.objects) {
+            if (obj.classId != CLASS_MONO_BEHAVIOUR) continue
+            val root = mTypes.getOrNull(obj.typeId)?.rootNode ?: continue
+            val tt = try { UnityTypeTree.readObject(root, mSf.objectBytes(obj)) } catch (_: Throwable) { continue }
+            if (mSkelTt == null && tt.containsKey("skeletonJSON")) mSkelTt = tt
+            else if (mAtlasTt == null && tt.containsKey("atlasFile")) mAtlasTt = tt
+        }
+        require(mSkelTt != null && mAtlasTt != null) { "外观模型 Meta 包缺少 SkeletonDataAsset 或 AtlasAsset" }
+
+        val sBundle = unpack(shellMetaBytes)
+        val sMain = sBundle.mainSerializedNode()
+        val sSf = parseSerializedFile(sMain.data)
+        val sTypes = UnityTypeTree.parseTypesFromSerializedFile(sMain.data)
+        require(sSf.externals.isNotEmpty()) { "特效壳 Meta 包缺少外部引用槽位" }
+        val newExts = sSf.externals.mapIndexed { idx, ex ->
+            if (idx == 0) ex.copy(guid = ex.guid.copyOf(), path = modelExtPath) else ex.copy(guid = ex.guid.copyOf())
+        }
+
+        val shellAnims = LinkedHashSet<String>()
+        val reps = LinkedHashMap<Long, ByteArray>()
+        for (obj in sSf.objects) {
+            if (obj.classId != CLASS_MONO_BEHAVIOUR) continue
+            val root = sTypes.getOrNull(obj.typeId)?.rootNode ?: continue
+            val tt = try { UnityTypeTree.readObject(root, sSf.objectBytes(obj)) } catch (_: Throwable) { continue }
+            when {
+                tt.containsKey("skeletonJSON") -> {
+                    for (fk in listOf("skeletonJSON", "scale", "blendModeMaterials", "fromAnimation", "toAnimation", "duration", "defaultMix")) {
+                        if (fk in mSkelTt && fk in tt) tt[fk] = mSkelTt[fk]
+                    }
+                    reps[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+                }
+                tt.containsKey("atlasFile") -> {
+                    for (fk in listOf("atlasFile", "materials")) {
+                        if (fk in mAtlasTt && fk in tt) tt[fk] = mAtlasTt[fk]
+                    }
+                    reps[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+                }
+                tt.containsKey("animationName") -> {
+                    val an = tt["animationName"]?.toString()?.trim() ?: ""
+                    if (an.isNotEmpty()) shellAnims.add(an)
+                }
+            }
+        }
+        sMain.data = rebuildSerializedFileWithExternals(sSf, reps, newExts)
+        return pack(sBundle) to shellAnims.sorted()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun patchLittleHeroPrefabVideo(
+        origLhBundleBytes: ByteArray,
+        shellResToVideoClip: Map<String, Pair<String, Long>>,
+    ): ByteArray {
+        if (shellResToVideoClip.isEmpty()) return origLhBundleBytes
+        val bundle = unpack(origLhBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val abObj = sf.objects.firstOrNull { it.classId == CLASS_ASSET_BUNDLE }
+            ?: throw IllegalStateException("art_autocard_littlehero 缺少 AssetBundle 对象")
+        val objByPid = sf.objects.associateBy { it.pathId }
+        val rootGos = readAssetBundleRootGos(sf, abObj, objByPid)
+
+        val exts = sf.externals.map { it.copy(guid = it.guid.copyOf()) }.toMutableList()
+        val extCabToFid = HashMap<String, Int>()
+        exts.forEachIndexed { idx, ex ->
+            val cab = ex.path.substringAfterLast('/')
+            if (cab.isNotEmpty()) extCabToFid[cab] = idx + 1
+        }
+        var extChanged = false
+        fun ensureExternal(cab: String): Int {
+            extCabToFid[cab]?.let { return it }
+            val tmpl = exts.firstOrNull()
+            exts.add(FileExternal(tmpl?.tempEmpty ?: "", ByteArray(16), tmpl?.type ?: 0, "archive:/$cab/$cab"))
+            extChanged = true
+            val fid = exts.size
+            extCabToFid[cab] = fid
+            return fid
+        }
+
+        val reps = LinkedHashMap<Long, ByteArray>()
+        fun readTt(obj: SfObject): MutableMap<String, Any?>? {
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: return null
+            return UnityTypeTree.readObject(root, reps[obj.pathId] ?: sf.objectBytes(obj))
+        }
+        fun saveTt(obj: SfObject, tt: Map<String, Any?>) {
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: return
+            reps[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+        }
+
+        for ((shellRes, pair) in shellResToVideoClip) {
+            val (vCab, vPid) = pair
+            val vFid = ensureExternal(vCab)
+            val rootPid = rootGos[ModesTables.littleHeroPrefabPath(shellRes).lowercase()] ?: continue
+            val stack = ArrayDeque<Long>()
+            val visited = HashSet<Long>()
+            stack.add(rootPid)
+            while (stack.isNotEmpty()) {
+                val gp = stack.removeLast()
+                if (!visited.add(gp)) continue
+                val go = objByPid[gp] ?: continue
+                val gtt = readTt(go) ?: continue
+                val gComps = gtt["m_Component"] as? List<Map<String, Any?>> ?: emptyList()
+                for (comp in gComps) {
+                    val cPid = toLongVal((comp["component"] as? Map<String, Any?>)?.get("m_PathID"))
+                    val co = objByPid[cPid] ?: continue
+                    if (co.classId == CLASS_TRANSFORM || co.classId == CLASS_RECT_TRANSFORM) {
+                        val ctt = readTt(co) ?: continue
+                        val chs = ctt["m_Children"] as? List<Map<String, Any?>> ?: emptyList()
+                        for (ch in chs) {
+                            val tr = objByPid[toLongVal(ch["m_PathID"])] ?: continue
+                            val trTt = readTt(tr) ?: continue
+                            val childGo = toLongVal((trTt["m_GameObject"] as? Map<String, Any?>)?.get("m_PathID"))
+                            if (childGo != 0L) stack.add(childGo)
+                        }
+                    } else if (co.classId == CLASS_VIDEO_PLAYER) {
+                        val vtt = readTt(co) ?: continue
+                        vtt["m_VideoClip"] = linkedMapOf("m_FileID" to vFid, "m_PathID" to vPid)
+                        saveTt(co, vtt)
+                    }
+                }
+            }
+        }
+        if (reps.isNotEmpty() || extChanged) {
+            mainNode.data = rebuildSerializedFileWithExternals(sf, reps, if (extChanged) exts else null)
+        }
+        return pack(bundle)
+    }
+
+    /**
+     * Patch one or more AudioClips inside a Unity AssetBundle with custom PCM16 FSB5 banks.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun patchAudioClipsInBundle(
+        origBundleBytes: ByteArray,
+        clipFsb5Overrides: Map<String, Pair<ByteArray, Triple<Int, Int, Float>>>, // clipName -> (fsb5Bytes, (channels, sampleRate, durationSec))
+    ): ByteArray {
+        if (clipFsb5Overrides.isEmpty()) return origBundleBytes
+        val bundle = unpack(origBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val resNode = bundle.findNodeBySuffix(".resource")
+            ?: throw IllegalStateException("音频包内缺少 .resource 流文件")
+        val oldRes = resNode.data
+        val newRes = ByteArrayOutputStream(oldRes.size + 65536)
+        val normOv = clipFsb5Overrides.entries.associate { (k, v) -> k.lowercase() to v }
+        val reps = LinkedHashMap<Long, ByteArray>()
+        var matched = 0
+
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_AUDIO_CLIP) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            val tt = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            val nm = tt["m_Name"]?.toString() ?: ""
+            val mr = (tt["m_Resource"] as? MutableMap<String, Any?>) ?: LinkedHashMap<String, Any?>().also {
+                tt["m_Resource"] = it
+            }
+            val curOff = toLongVal(mr["m_Offset"]).toInt()
+            val curSz = toLongVal(mr["m_Size"]).toInt()
+            val alignPad = (-newRes.size()) and 15
+            if (alignPad > 0) newRes.write(ByteArray(alignPad))
+            val newOff = newRes.size().toLong()
+
+            val ov = normOv[nm.lowercase()]
+            if (ov != null) {
+                val (fsbBytes, meta) = ov
+                newRes.write(fsbBytes)
+                mr["m_Offset"] = newOff
+                mr["m_Size"] = fsbBytes.size.toLong()
+                tt["m_Channels"] = meta.first
+                tt["m_Frequency"] = meta.second
+                tt["m_BitsPerSample"] = 16
+                tt["m_Length"] = meta.third
+                tt["m_CompressionFormat"] = 0 // PCM
+                reps[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+                matched++
+            } else {
+                val safeEnd = minOf(oldRes.size, curOff + curSz)
+                val safeStart = minOf(safeEnd, maxOf(0, curOff))
+                newRes.write(oldRes, safeStart, safeEnd - safeStart)
+                mr["m_Offset"] = newOff
+                mr["m_Size"] = (safeEnd - safeStart).toLong()
+                reps[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+            }
+        }
+        require(matched > 0) { "音频包中未找到要替换的语音: ${clipFsb5Overrides.keys}" }
+        resNode.data = newRes.toByteArray()
+        mainNode.data = rebuildSerializedFile(sf, reps)
+        return pack(bundle)
+    }
+
+    /**
+     * Retarget a LittleHero CV AssetBundle (e.g. 4 -> 1) and return (bundleBytes, containerAssetPaths).
+     */
+    fun retargetCvBundleBytes(
+        srcBundleBytes: ByteArray,
+        targetPlayerId: String,
+        srcPlayerId: String,
+    ): Pair<ByteArray, List<String>> {
+        val bundle = unpack(srcBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val abObj = sf.objects.firstOrNull { it.classId == CLASS_ASSET_BUNDLE }
+            ?: throw IllegalStateException("来源 CV 语音包缺少 AssetBundle 对象")
+        val ob = sf.objectBytes(abObj)
+        val le = ByteBuffer.wrap(ob).order(ByteOrder.LITTLE_ENDIAN)
+
+        val tBn = ModesTables.cvBundleName(targetPlayerId)
+        val srcSeg = "/littlehero/$srcPlayerId/"
+        val dstSeg = "/littlehero/$targetPlayerId/"
+        val newPaths = ArrayList<String>()
+
+        val (_, p1) = readAlignedString(ob, 0)
+        val preloadCnt = le.getInt(p1)
+        val preloadEnd = p1 + 4 + preloadCnt * 12
+        val contCnt = le.getInt(preloadEnd)
+        var pos = preloadEnd + 4
+
+        val out = ByteArrayOutputStream(ob.size + 128)
+        writeAlignedString(out, tBn)
+        out.write(ob, p1, preloadEnd - p1)
+        writeIntLE(out, contCnt)
+        for (i in 0 until contCnt) {
+            val (key, afterKey) = readAlignedString(ob, pos)
+            val nk = key.replace(srcSeg, dstSeg, ignoreCase = true).lowercase()
+            writeAlignedString(out, nk)
+            out.write(ob, afterKey, 20)
+            if (nk.endsWith(".wav") && nk !in newPaths) newPaths.add(nk)
+            pos = afterKey + 20
+        }
+        if (pos + 28 <= ob.size) {
+            out.write(ob, pos, 24)
+            val (_, afterAbName) = readAlignedString(ob, pos + 24)
+            writeAlignedString(out, tBn)
+            if (afterAbName < ob.size) out.write(ob, afterAbName, ob.size - afterAbName)
+        } else if (pos < ob.size) {
+            out.write(ob, pos, ob.size - pos)
+        }
+
+        mainNode.data = rebuildSerializedFile(sf, mapOf(abObj.pathId to out.toByteArray()))
+        renameCabArchive(bundle, salt = "cv:$targetPlayerId:$srcPlayerId")
+        return pack(bundle) to newPaths
+    }
+
+    /**
+     * Build a valid FMOD FSB5 PCM16 sound bank from signed 16-bit LE PCM frames.
+     */
+    fun buildPcm16Fsb5(pcmBytes: ByteArray, sampleRate: Int = 48000, channels: Int = 1): ByteArray {
+        val ch = if (channels <= 1) 1 else 2
+        val freqMap = mapOf(8000 to 1, 11000 to 2, 11025 to 3, 16000 to 4, 22050 to 5, 24000 to 6, 32000 to 7, 44100 to 8, 48000 to 9)
+        val sr = if (sampleRate in freqMap) sampleRate else 48000
+        val freqIdx = freqMap[sr]!!
+        val chBits = if (ch == 1) 0L else 1L
+        val numFrames = (pcmBytes.size / (2 * ch)).toLong()
+        val sh = (freqIdx.toLong() shl 1) or (chBits shl 5) or (numFrames shl 34)
+        val pad = (-pcmBytes.size) and 15
+        val dataSize = pcmBytes.size + pad
+        val md = java.security.MessageDigest.getInstance("MD5")
+        md.update(pcmBytes, 0, minOf(4096, pcmBytes.size))
+        val digest = md.digest()
+
+        val hdr = ByteBuffer.allocate(60 + 8).order(ByteOrder.LITTLE_ENDIAN)
+        hdr.put("FSB5".toByteArray(Charsets.US_ASCII))
+        hdr.putInt(1) // version
+        hdr.putInt(1) // numSamples
+        hdr.putInt(8) // sampleHeadersSize
+        hdr.putInt(0) // nameTableSize
+        hdr.putInt(dataSize)
+        hdr.putInt(2) // FMOD_SOUND_FORMAT_PCM16
+        hdr.putInt(0) // zero
+        hdr.putInt(0) // flags
+        hdr.put(digest) // 16B hash
+        hdr.put(ByteArray(8)) // 8B zero
+        hdr.putLong(sh) // 8B sample header
+
+        val out = ByteArrayOutputStream(68 + dataSize)
+        out.write(hdr.array())
+        out.write(pcmBytes)
+        if (pad > 0) out.write(ByteArray(pad))
+        return out.toByteArray()
     }
 
     /**
@@ -598,14 +1666,125 @@ object UnityFsBundle {
         val mainNode = bundle.mainSerializedNode()
         val sf = parseSerializedFile(mainNode.data)
         val tex = resolveTexture2D(sf, texName)
-        val encoded = NativeCodec.encodeRgbaToTexture(
-            rgba = rgbaBytes,
-            targetWidth = tex.width,
-            targetHeight = tex.height,
-            unityTexFormat = tex.textureFormat,
-            astcQuality = astcQuality,
+        val encoded = encodeRgbaToTexFn(
+            rgbaBytes,
+            tex.width,
+            tex.height,
+            tex.textureFormat,
+            astcQuality,
         )
         return writeEncodedTexture(bundle, sf, mainNode, tex, encoded)
+    }
+
+    /**
+     * Replace the bundle's primary Texture2D with arbitrary new dimensions, name, and straight-alpha RGBA data,
+     * resetting `.resS` cleanly to hold only the new encoded texture so size never bloats from old assets.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun replaceTexture2DFull(
+        bundle: Bundle,
+        newName: String,
+        width: Int,
+        height: Int,
+        straightRgba: ByteArray,
+        targetTexFormat: Int = 49,
+        astcQuality: Float = 10.0f,
+    ): Map<Long, ByteArray> {
+        require(width > 0 && height > 0) { "无效的纹理尺寸: ${width}x${height}" }
+        require(straightRgba.size == width * height * 4) {
+            "RGBA 缓冲长度不匹配: ${straightRgba.size} != ${width * height * 4}"
+        }
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val texObj = sf.objects.firstOrNull { it.classId == CLASS_TEXTURE2D }
+            ?: throw IllegalStateException("模板模型包中未找到 Texture2D 对象")
+        val texRoot = types.getOrNull(texObj.typeId)?.rootNode
+            ?: throw IllegalStateException("模板包 Texture2D 缺少 TypeTree")
+
+        val texTree = UnityTypeTree.readObject(texRoot, sf.objectBytes(texObj))
+        val encoded = encodeRgbaToTexFn(straightRgba, width, height, targetTexFormat, astcQuality)
+
+        var resNode = bundle.findNodeBySuffix(".resS")
+        if (resNode == null) {
+            resNode = DirNode("${mainNode.name}.resS", 0, encoded)
+            bundle.nodes.add(resNode)
+        } else {
+            resNode.data = encoded
+        }
+
+        texTree["m_Name"] = newName
+        texTree["m_Width"] = width
+        texTree["m_Height"] = height
+        texTree["m_CompleteImageSize"] = encoded.size
+        texTree["m_TextureFormat"] = targetTexFormat
+        texTree["m_MipCount"] = 1
+        texTree["image data"] = ByteArray(0)
+        val sd = (texTree["m_StreamData"] as? MutableMap<String, Any?>) ?: LinkedHashMap<String, Any?>().also {
+            texTree["m_StreamData"] = it
+        }
+        sd["offset"] = 0L
+        sd["size"] = encoded.size
+        sd["path"] = "archive:/${mainNode.name}/${resNode.name}"
+
+        val newBytes = UnityTypeTree.writeObject(texRoot, texTree)
+        mainNode.data = rebuildSerializedFile(sf, mapOf(texObj.pathId to newBytes))
+        return mapOf(texObj.pathId to newBytes)
+    }
+
+    /**
+     * Rewrite Sprite & SwfClipAsset & SwfClipController inside a template FTRuntime bundle in a single rebuild pass.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun rewriteFTRuntimeClipObjects(
+        bundle: Bundle,
+        stem: String,
+        atlasSize: Int,
+        fps: Float,
+        sequences: List<Map<String, Any?>>,
+        initialSequenceName: String,
+    ) {
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val replacements = LinkedHashMap<Long, ByteArray>()
+
+        for (obj in sf.objects) {
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            when (obj.classId) {
+                CLASS_SPRITE -> {
+                    val sp = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+                    sp["m_Name"] = "swf_${stem}._Atlas_"
+                    val rect = (sp["m_Rect"] as? MutableMap<String, Any?>) ?: LinkedHashMap<String, Any?>().also {
+                        sp["m_Rect"] = it
+                    }
+                    rect["x"] = 0.0f
+                    rect["y"] = 0.0f
+                    rect["width"] = atlasSize.toFloat()
+                    rect["height"] = atlasSize.toFloat()
+                    replacements[obj.pathId] = UnityTypeTree.writeObject(root, sp)
+                }
+                CLASS_MONO_BEHAVIOUR -> {
+                    val hasSeq = root.children.any { it.name == "Sequences" }
+                    val hasCtrl = root.children.any { it.name == "_sequence" } && root.children.any { it.name == "_clip" }
+                    if (!hasSeq && !hasCtrl) continue
+                    val mb = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+                    if (hasSeq) {
+                        mb["m_Name"] = "swf_${stem}.pet"
+                        mb["Name"] = "pet"
+                        mb["FrameRate"] = fps
+                        mb["Sequences"] = sequences
+                        replacements[obj.pathId] = UnityTypeTree.writeObject(root, mb)
+                    } else if (hasCtrl) {
+                        mb["_sequence"] = initialSequenceName
+                        mb["_currentFrame"] = 0
+                        replacements[obj.pathId] = UnityTypeTree.writeObject(root, mb)
+                    }
+                }
+            }
+        }
+        require(replacements.isNotEmpty()) { "模板包中未找到可重写的 SwfClipAsset 对象" }
+        mainNode.data = rebuildSerializedFile(sf, replacements)
     }
 
     /**
