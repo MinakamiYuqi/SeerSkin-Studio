@@ -3,10 +3,6 @@ package com.minakami.seerskin.core
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.Rect
 import android.util.LruCache
 import com.minakami.seerskin.storage.StorageBridge
 import org.json.JSONArray
@@ -16,6 +12,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1894,16 +1891,13 @@ class AndroidSkinEngine(
             ?: UnityFsBundle.listTexture2Ds(sf).firstOrNull()
             ?: throw IllegalStateException("未在模型包中找到 Texture2D 贴图")
 
-        val atlasBmp = UnityFsBundle.decodeTexture2D(bundle, tex)
-        val mutableAtlas = atlasBmp.copy(Bitmap.Config.ARGB_8888, true)
-        atlasBmp.recycle()
+        val atlasRgba = UnityFsBundle.decodeTexture2DToRgba(bundle, tex)
 
         log("[作者自制] 正在无损合成 ${patches.length()} 个奶龙部件至 ${tex.width}×${tex.height} 图集...")
-        val canvas = Canvas(mutableAtlas)
-        val clearPaint = android.graphics.Paint().apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+        val opts = BitmapFactory.Options().apply {
+            inPremultiplied = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val opts = BitmapFactory.Options().apply { inPremultiplied = true }
 
         for (i in 0 until patches.length()) {
             val po = patches.getJSONObject(i)
@@ -1913,22 +1907,42 @@ class AndroidSkinEngine(
             val y0 = rectArr.getInt(1)
             val x1 = rectArr.getInt(2)
             val y1 = rectArr.getInt(3)
-            val dstRect = Rect(x0, y0, x1, y1)
-
-            // Clear target UV box first so transparent pixels erase original artwork cleanly
-            canvas.drawRect(dstRect, clearPaint)
+            val dstW = x1 - x0
+            val dstH = y1 - y0
+            if (dstW <= 0 || dstH <= 0) continue
 
             context.assets.open("builtin_skins/$skinId/patches/$pFile").use { ins ->
                 val partBmp = BitmapFactory.decodeStream(ins, null, opts)
                     ?: throw IllegalStateException("无法读取内置部件: $pFile")
-                canvas.drawBitmap(partBmp, null, dstRect, null)
-                partBmp.recycle()
+                val sized = NativeCodec.scaleBitmapSafe(partBmp, dstW, dstH)
+                val argb = if (sized.config != Bitmap.Config.ARGB_8888) {
+                    sized.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    sized
+                }
+                val patchRgba = ByteArray(dstW * dstH * 4)
+                argb.copyPixelsToBuffer(ByteBuffer.wrap(patchRgba))
+                val isPremul = argb.isPremultiplied
+                if (argb !== sized) argb.recycle()
+                if (sized !== partBmp) partBmp.recycle() else partBmp.recycle()
+                if (isPremul) {
+                    UnityFsBundle.unpremultiplyRgbaInPlace(patchRgba)
+                }
+                UnityFsBundle.stampRgbaPatchInPlace(
+                    atlasRgba = atlasRgba,
+                    atlasW = tex.width,
+                    atlasH = tex.height,
+                    patchRgba = patchRgba,
+                    patchW = dstW,
+                    patchH = dstH,
+                    dstX = x0,
+                    dstY = y0,
+                )
             }
         }
 
         log("[作者自制] 正在多核回编 ASTC_5x5 高清纹理并封装 UnityFS...")
-        UnityFsBundle.patchTexture2D(bundle, tex.name, mutableAtlas, astcQuality = 10.0f)
-        mutableAtlas.recycle()
+        UnityFsBundle.patchTexture2DFromRgba(bundle, tex.name, atlasRgba, astcQuality = 10.0f)
 
         val packed = UnityFsBundle.pack(bundle)
         val (newHash, newCrc, newSize) = writePatchedCacheBundle(PET_PKG, packed)

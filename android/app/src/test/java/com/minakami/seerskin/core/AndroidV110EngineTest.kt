@@ -691,6 +691,59 @@ class AndroidV110EngineTest {
         assertEquals(0, uncachedIds.size)
     }
 
+    @Test
+    fun test17_unpremultiplyAndStampRgbaPatchLossless() {
+        // 1. premultiply <-> unpremultiply preserves opaque, semi-transparent, and clears A=0 bleed
+        val px = byteArrayOf(
+            200.toByte(), 100.toByte(), 50.toByte(), 255.toByte(),  // opaque
+            200.toByte(), 100.toByte(), 50.toByte(), 128.toByte(),  // semi-transparent
+            240.toByte(), 180.toByte(), 90.toByte(), 0.toByte(),    // transparent with bleed
+        )
+        UnityFsBundle.premultiplyRgbaInPlace(px)
+        assertEquals(0, px[8].toInt() and 0xFF)
+        assertEquals(0, px[9].toInt() and 0xFF)
+        assertEquals(0, px[10].toInt() and 0xFF)
+
+        UnityFsBundle.unpremultiplyRgbaInPlace(px)
+        assertEquals(200, px[0].toInt() and 0xFF)
+        assertEquals(100, px[1].toInt() and 0xFF)
+        assertEquals(50, px[2].toInt() and 0xFF)
+        assertEquals(255, px[3].toInt() and 0xFF)
+        assertTrue(kotlin.math.abs((px[4].toInt() and 0xFF) - 200) <= 2)
+        assertTrue(kotlin.math.abs((px[5].toInt() and 0xFF) - 100) <= 2)
+        assertTrue(kotlin.math.abs((px[6].toInt() and 0xFF) - 50) <= 2)
+        assertEquals(128, px[7].toInt() and 0xFF)
+
+        // 2. stampRgbaPatchInPlace cleanly erases target box (including A=0) & keeps outside intact
+        val atlas = ByteArray(4 * 4 * 4) { 0x7F.toByte() }
+        val patch = byteArrayOf(
+            10, 20, 30, 255.toByte(),   0, 0, 0, 0,
+            40, 50, 60, 128.toByte(),   9, 8, 7, 255.toByte(),
+        )
+        UnityFsBundle.stampRgbaPatchInPlace(atlas, 4, 4, patch, 2, 2, dstX = 1, dstY = 1)
+        // Top-left (0,0) untouched
+        assertEquals(0x7F, atlas[0].toInt() and 0xFF)
+        assertEquals(0x7F, atlas[3].toInt() and 0xFF)
+        // (1,1) overwritten with opaque patch[0]
+        val o11 = (1 * 4 + 1) * 4
+        assertEquals(10, atlas[o11].toInt() and 0xFF)
+        assertEquals(255, atlas[o11 + 3].toInt() and 0xFF)
+        // (2,1) overwritten with transparent patch[1], clearing old 0x7F alpha cleanly
+        val o21 = (1 * 4 + 2) * 4
+        assertEquals(0, atlas[o21].toInt() and 0xFF)
+        assertEquals(0, atlas[o21 + 3].toInt() and 0xFF)
+        // (2,2) overwritten with semi-transparent patch[3]
+        val o22 = (2 * 4 + 2) * 4
+        assertEquals(9, atlas[o22].toInt() and 0xFF)
+        assertEquals(255, atlas[o22 + 3].toInt() and 0xFF)
+
+        // Out-of-bounds clamping does not throw
+        UnityFsBundle.stampRgbaPatchInPlace(atlas, 4, 4, patch, 2, 2, dstX = 3, dstY = 3)
+        val o33 = (3 * 4 + 3) * 4
+        assertEquals(10, atlas[o33].toInt() and 0xFF)
+        assertEquals(0x7F, atlas[(3 * 4 + 2) * 4].toInt() and 0xFF)
+    }
+
     private fun ByteArray.indexOfSequence(seq: ByteArray): Int {
         outer@ for (i in 0..(size - seq.size)) {
             for (j in seq.indices) {

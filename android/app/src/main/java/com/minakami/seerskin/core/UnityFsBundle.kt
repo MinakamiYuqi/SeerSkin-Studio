@@ -451,6 +451,70 @@ object UnityFsBundle {
         }
     }
 
+    /**
+     * Convert premultiplied-alpha RGBA bytes back to straight-alpha RGBA in-place.
+     */
+    fun unpremultiplyRgbaInPlace(rgba: ByteArray) {
+        var i = 0
+        val n = rgba.size - 3
+        while (i <= n) {
+            val a = rgba[i + 3].toInt() and 0xFF
+            if (a in 1..254) {
+                val half = a ushr 1
+                val r = rgba[i].toInt() and 0xFF
+                val g = rgba[i + 1].toInt() and 0xFF
+                val b = rgba[i + 2].toInt() and 0xFF
+                rgba[i] = minOf(255, (r * 255 + half) / a).toByte()
+                rgba[i + 1] = minOf(255, (g * 255 + half) / a).toByte()
+                rgba[i + 2] = minOf(255, (b * 255 + half) / a).toByte()
+            }
+            i += 4
+        }
+    }
+
+    /**
+     * Stamp a straight-alpha RGBA patch onto an atlas RGBA buffer with direct pixel overwrite
+     * (clearing previous pixels including A=0 regions without touching Android Skia Canvas).
+     */
+    fun stampRgbaPatchInPlace(
+        atlasRgba: ByteArray,
+        atlasW: Int,
+        atlasH: Int,
+        patchRgba: ByteArray,
+        patchW: Int,
+        patchH: Int,
+        dstX: Int,
+        dstY: Int,
+    ) {
+        if (atlasW <= 0 || atlasH <= 0 || patchW <= 0 || patchH <= 0) return
+        val xStart = maxOf(0, dstX)
+        val xEnd = minOf(atlasW, dstX + patchW)
+        val yStart = maxOf(0, dstY)
+        val yEnd = minOf(atlasH, dstY + patchH)
+        if (xStart >= xEnd || yStart >= yEnd) return
+
+        val copyW = xEnd - xStart
+        val rowBytes = copyW * 4
+        val srcXOff = xStart - dstX
+        val atlasStride = atlasW * 4
+        val patchStride = patchW * 4
+        for (y in yStart until yEnd) {
+            val srcOff = (y - dstY) * patchStride + srcXOff * 4
+            val dstOff = y * atlasStride + xStart * 4
+            System.arraycopy(patchRgba, srcOff, atlasRgba, dstOff, rowBytes)
+        }
+    }
+
+    fun decodeTexture2DToRgba(bundle: Bundle, tex: Texture2DInfo): ByteArray {
+        val rawTexBytes = readTextureRawBytes(bundle, tex)
+        return NativeCodec.decodeTextureToRgba(
+            rawBytes = rawTexBytes,
+            width = tex.width,
+            height = tex.height,
+            unityTexFormat = tex.textureFormat,
+        )
+    }
+
     fun decodeTexture2D(
         bundle: Bundle,
         tex: Texture2DInfo,
@@ -485,32 +549,20 @@ object UnityFsBundle {
         return ob.copyOfRange(tex.fieldBaseOff + 96, tex.fieldBaseOff + 96 + imgDataLen)
     }
 
-    /**
-     * Encode `newBitmap` into the texture's exact native Android ASTC format and write into `.resS`.
-     * Because ASTC block formats have strictly fixed byte sizes, in-place replacement keeps the
-     * SerializedFile 100% untouched!
-     */
-    fun patchTexture2D(
-        bundle: Bundle,
-        texName: String,
-        newBitmap: Bitmap,
-        astcQuality: Float = 10.0f,
-    ): Texture2DInfo {
-        val mainNode = bundle.mainSerializedNode()
-        val sf = parseSerializedFile(mainNode.data)
+    private fun resolveTexture2D(sf: ParsedSerializedFile, texName: String): Texture2DInfo {
         val allTex = listTexture2Ds(sf)
-        val tex = allTex.firstOrNull { it.name == texName }
+        return allTex.firstOrNull { it.name == texName }
             ?: allTex.firstOrNull { it.name.equals(texName, ignoreCase = true) }
             ?: throw IllegalArgumentException("模型包中未找到 Texture2D: $texName")
+    }
 
-        val encoded = NativeCodec.encodeBitmapToTexture(
-            bitmap = newBitmap,
-            targetWidth = tex.width,
-            targetHeight = tex.height,
-            unityTexFormat = tex.textureFormat,
-            astcQuality = astcQuality,
-        )
-
+    private fun writeEncodedTexture(
+        bundle: Bundle,
+        sf: ParsedSerializedFile,
+        mainNode: DirNode,
+        tex: Texture2DInfo,
+        encoded: ByteArray,
+    ): Texture2DInfo {
         val resName = tex.streamPath.substringAfterLast('/')
         val resNode = bundle.nodes.firstOrNull { it.name == resName }
             ?: bundle.findNodeBySuffix(".resS")
@@ -535,6 +587,49 @@ object UnityFsBundle {
             mainNode.data = rebuildSerializedFile(sf, mapOf(tex.obj.pathId to ob))
         }
         return tex
+    }
+
+    fun patchTexture2DFromRgba(
+        bundle: Bundle,
+        texName: String,
+        rgbaBytes: ByteArray,
+        astcQuality: Float = 10.0f,
+    ): Texture2DInfo {
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val tex = resolveTexture2D(sf, texName)
+        val encoded = NativeCodec.encodeRgbaToTexture(
+            rgba = rgbaBytes,
+            targetWidth = tex.width,
+            targetHeight = tex.height,
+            unityTexFormat = tex.textureFormat,
+            astcQuality = astcQuality,
+        )
+        return writeEncodedTexture(bundle, sf, mainNode, tex, encoded)
+    }
+
+    /**
+     * Encode `newBitmap` into the texture's exact native Android ASTC format and write into `.resS`.
+     * Because ASTC block formats have strictly fixed byte sizes, in-place replacement keeps the
+     * SerializedFile 100% untouched!
+     */
+    fun patchTexture2D(
+        bundle: Bundle,
+        texName: String,
+        newBitmap: Bitmap,
+        astcQuality: Float = 10.0f,
+    ): Texture2DInfo {
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val tex = resolveTexture2D(sf, texName)
+        val encoded = NativeCodec.encodeBitmapToTexture(
+            bitmap = newBitmap,
+            targetWidth = tex.width,
+            targetHeight = tex.height,
+            unityTexFormat = tex.textureFormat,
+            astcQuality = astcQuality,
+        )
+        return writeEncodedTexture(bundle, sf, mainNode, tex, encoded)
     }
 
     /**

@@ -65,6 +65,72 @@ object NativeCodec {
         else -> null
     }
 
+    fun decodeTextureToRgba(
+        rawBytes: ByteArray,
+        width: Int,
+        height: Int,
+        unityTexFormat: Int,
+    ): ByteArray {
+        val astc = astcBlockSize(unityTexFormat)
+        return when {
+            astc != null -> astcDecode(rawBytes, width, height, astc.first, astc.second, true)
+            unityTexFormat == 4 -> flipVerticalRgba(rawBytes, width, height)
+            unityTexFormat == 3 -> {
+                val out = ByteArray(width * height * 4)
+                val rowSrc = width * 3
+                val rowDst = width * 4
+                for (y in 0 until height) {
+                    val sy = (height - 1 - y) * rowSrc
+                    val dy = y * rowDst
+                    for (x in 0 until width) {
+                        out[dy + x * 4] = rawBytes[sy + x * 3]
+                        out[dy + x * 4 + 1] = rawBytes[sy + x * 3 + 1]
+                        out[dy + x * 4 + 2] = rawBytes[sy + x * 3 + 2]
+                        out[dy + x * 4 + 3] = 0xFF.toByte()
+                    }
+                }
+                out
+            }
+            else -> throw IllegalArgumentException("暂不支持的 Unity 纹理格式 ID=$unityTexFormat")
+        }
+    }
+
+    /**
+     * Scale any Bitmap safely even when `isPremultiplied == false`, avoiding Android Canvas'
+     * `trying to use a non-premultiplied bitmap` IllegalArgumentException.
+     */
+    fun scaleBitmapSafe(src: Bitmap, dstW: Int, dstH: Int): Bitmap {
+        if (src.width == dstW && src.height == dstH) return src
+        if (src.isPremultiplied) return Bitmap.createScaledBitmap(src, dstW, dstH, true)
+
+        val argb = if (src.config != Bitmap.Config.ARGB_8888) {
+            src.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            src
+        }
+        val inRgba = ByteArray(argb.width * argb.height * 4)
+        argb.copyPixelsToBuffer(ByteBuffer.wrap(inRgba))
+        val w = argb.width
+        val h = argb.height
+        if (argb !== src) argb.recycle()
+
+        UnityFsBundle.premultiplyRgbaInPlace(inRgba)
+        val preBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        preBmp.copyPixelsFromBuffer(ByteBuffer.wrap(inRgba))
+        val scaledPre = Bitmap.createScaledBitmap(preBmp, dstW, dstH, true)
+        if (scaledPre !== preBmp) preBmp.recycle()
+
+        val outRgba = ByteArray(dstW * dstH * 4)
+        scaledPre.copyPixelsToBuffer(ByteBuffer.wrap(outRgba))
+        scaledPre.recycle()
+
+        UnityFsBundle.unpremultiplyRgbaInPlace(outRgba)
+        val out = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        out.isPremultiplied = false
+        out.copyPixelsFromBuffer(ByteBuffer.wrap(outRgba))
+        return out
+    }
+
     fun decodeTextureToBitmap(
         rawBytes: ByteArray,
         width: Int,
@@ -87,36 +153,12 @@ object NativeCodec {
         val astc = astcBlockSize(unityTexFormat)
         var outW = width
         var outH = height
-        val rgba: ByteArray = when {
-            astc != null -> {
-                if (factor > 1) {
-                    outW = width / factor
-                    outH = height / factor
-                    astcDecodeDownsampled(rawBytes, width, height, astc.first, astc.second, true, factor)
-                } else {
-                    astcDecode(rawBytes, width, height, astc.first, astc.second, true)
-                }
-            }
-            unityTexFormat == 4 -> { // RGBA32
-                flipVerticalRgba(rawBytes, width, height)
-            }
-            unityTexFormat == 3 -> { // RGB24
-                val out = ByteArray(width * height * 4)
-                val rowSrc = width * 3
-                val rowDst = width * 4
-                for (y in 0 until height) {
-                    val sy = (height - 1 - y) * rowSrc
-                    val dy = y * rowDst
-                    for (x in 0 until width) {
-                        out[dy + x * 4] = rawBytes[sy + x * 3]
-                        out[dy + x * 4 + 1] = rawBytes[sy + x * 3 + 1]
-                        out[dy + x * 4 + 2] = rawBytes[sy + x * 3 + 2]
-                        out[dy + x * 4 + 3] = 0xFF.toByte()
-                    }
-                }
-                out
-            }
-            else -> throw IllegalArgumentException("暂不支持的 Unity 纹理格式 ID=$unityTexFormat")
+        val rgba: ByteArray = if (astc != null && factor > 1) {
+            outW = width / factor
+            outH = height / factor
+            astcDecodeDownsampled(rawBytes, width, height, astc.first, astc.second, true, factor)
+        } else {
+            decodeTextureToRgba(rawBytes, width, height, unityTexFormat)
         }
         if (premultiplyAlpha) {
             UnityFsBundle.premultiplyRgbaInPlace(rgba)
@@ -130,11 +172,26 @@ object NativeCodec {
             val scale = maxDim.toFloat() / maxOf(outW, outH).toFloat()
             val nw = maxOf(1, (outW * scale).toInt())
             val nh = maxOf(1, (outH * scale).toInt())
-            val scaled = Bitmap.createScaledBitmap(bmp, nw, nh, true)
+            val scaled = scaleBitmapSafe(bmp, nw, nh)
             if (scaled !== bmp) bmp.recycle()
             return scaled
         }
         return bmp
+    }
+
+    fun encodeRgbaToTexture(
+        rgba: ByteArray,
+        targetWidth: Int,
+        targetHeight: Int,
+        unityTexFormat: Int,
+        astcQuality: Float = 10.0f,
+    ): ByteArray {
+        val astc = astcBlockSize(unityTexFormat)
+        return when {
+            astc != null -> astcEncode(rgba, targetWidth, targetHeight, astc.first, astc.second, astcQuality, true)
+            unityTexFormat == 4 -> flipVerticalRgba(rgba, targetWidth, targetHeight)
+            else -> throw IllegalArgumentException("暂不支持回编的 Unity 纹理格式 ID=$unityTexFormat")
+        }
     }
 
     fun encodeBitmapToTexture(
@@ -144,11 +201,7 @@ object NativeCodec {
         unityTexFormat: Int,
         astcQuality: Float = 10.0f, // ASTCENC_PRE_FAST = 10.0f (crisp & ~1s for 4K)
     ): ByteArray {
-        val scaled = if (bitmap.width != targetWidth || bitmap.height != targetHeight) {
-            Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
-        } else {
-            bitmap
-        }
+        val scaled = scaleBitmapSafe(bitmap, targetWidth, targetHeight)
         val argb = if (scaled.config != Bitmap.Config.ARGB_8888) {
             scaled.copy(Bitmap.Config.ARGB_8888, false)
         } else {
@@ -156,15 +209,13 @@ object NativeCodec {
         }
         val rgba = ByteArray(targetWidth * targetHeight * 4)
         argb.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
+        val wasPremul = argb.isPremultiplied
         if (argb !== scaled) argb.recycle()
         if (scaled !== bitmap) scaled.recycle()
-
-        val astc = astcBlockSize(unityTexFormat)
-        return when {
-            astc != null -> astcEncode(rgba, targetWidth, targetHeight, astc.first, astc.second, astcQuality, true)
-            unityTexFormat == 4 -> flipVerticalRgba(rgba, targetWidth, targetHeight)
-            else -> throw IllegalArgumentException("暂不支持回编的 Unity 纹理格式 ID=$unityTexFormat")
+        if (wasPremul) {
+            UnityFsBundle.unpremultiplyRgbaInPlace(rgba)
         }
+        return encodeRgbaToTexture(rgba, targetWidth, targetHeight, unityTexFormat, astcQuality)
     }
 
     private fun flipVerticalRgba(src: ByteArray, width: Int, height: Int): ByteArray {
