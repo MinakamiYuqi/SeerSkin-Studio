@@ -267,6 +267,12 @@ def main() -> None:
             assert by_id["hunyuan_fuxing"]["target_pid"] == "290003788"
             assert by_id["hunyuan_fuxing"]["group_title"] == "混圆天尊（荒神双形态）"
             assert all("套装" not in (it.get("title", "") + it.get("group_title", "")) for it in cl_res["items"])
+            credited_ids = {
+                "chongsheng_ziyi", "hunyuan_ronghe", "hunyuan_fuxing", "shengdian_zhuzai",
+                "tianqi_dijun", "leike_yiya", "rexue_gaiya", "kaxiuluo", "bulaike0",
+                "bulaike2", "jiasiting", "dien", "yuansu", "puni_yuansu", "longwang_hamo",
+            }
+            assert all(by_id[cid].get("author") == "B站UP主 索子黄金葱" for cid in credited_ids)
 
             st_pv, _, pv_bytes = http_req(f"{base}/api/community_swf/preview/aolia_tw")
             assert st_pv == 200 and pv_bytes.startswith(b"\xff\xd8\xff"), (st_pv, pv_bytes[:8])

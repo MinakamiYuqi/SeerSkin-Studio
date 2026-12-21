@@ -249,13 +249,20 @@
     const sndTip = info.sound_count > 0
       ? `<span class="tag tag-skin">含 ${info.sound_count} 段内置语音</span>`
       : `<span class="tag">无内置音频</span>`;
+    const isCommunity = !!(state.officialMeta && state.officialMeta.community_id);
+    const isOfficialFetch = !!(state.officialMeta && state.officialMeta.official_pid && !isCommunity);
     const vecTip = info.is_bitmap_heavy
-      ? `<span class="tag tag-warn">⚠️ 位图偏多 (${info.bitmap_count || 0})</span>`
+      ? (isOfficialFetch
+          ? `<span class="tag tag-warn">⚠️ 位图偏多 (${info.bitmap_count || 0})</span>`
+          : `<span class="tag">含 ${info.bitmap_count || 0} 张位图</span>`)
       : `<span class="tag tag-ok">✅ 纯矢量 (${info.shape_count || 0} 曲线) · 极适合 8K 重制</span>`;
-    const offTag = (state.officialMeta && state.officialMeta.official_pid)
-      ? `<span class="tag tag-teal">🌐 官服 #${esc(state.officialMeta.official_pid)}${state.officialMeta.pet_name ? " " + esc(state.officialMeta.pet_name) : ""}</span>`
-      : "";
-    const hintHtml = info.remaster_hint
+    const offTag = (isCommunity && state.officialMeta.official_pid)
+      ? `<span class="tag tag-teal">🎭 玩家自制 · 适配 #${esc(state.officialMeta.official_pid)}${state.officialMeta.pet_name ? " " + esc(state.officialMeta.pet_name) : ""}</span>`
+      : (isOfficialFetch
+          ? `<span class="tag tag-teal">🌐 官服 #${esc(state.officialMeta.official_pid)}${state.officialMeta.pet_name ? " " + esc(state.officialMeta.pet_name) : ""}</span>`
+          : "");
+    const showHint = !!(info.remaster_hint && !(info.is_bitmap_heavy && !isOfficialFetch));
+    const hintHtml = showHint
       ? `<div style="margin-top:6px;padding:6px 10px;border-radius:8px;background:${info.is_bitmap_heavy ? "var(--amber-soft)" : "var(--teal-soft)"};color:${info.is_bitmap_heavy ? "var(--amber)" : "var(--teal)"};font-size:12px">${info.is_bitmap_heavy ? "⚠️" : "💎"} ${esc(info.remaster_hint)}</div>`
       : "";
     const warnHtml = info.filter_warning
@@ -724,7 +731,7 @@
       if (q) {
         const hay = (
           `${card.cardTitle || ""} ` +
-          card.forms.map(f => `${f.title || ""} ${f.form_label || ""} ${f.target_name || ""} ${f.target_pid || ""} ${f.category_label || ""} ${(f.tags || []).join(" ")} ${f.summary || ""}`).join(" ")
+          card.forms.map(f => `${f.title || ""} ${f.form_label || ""} ${f.author || ""} ${f.target_name || ""} ${f.target_pid || ""} ${f.category_label || ""} ${(f.tags || []).join(" ")} ${f.summary || ""}`).join(" ")
         ).toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -758,6 +765,9 @@
             return `<button type="button" class="cswf-form-tab${f.id === it.id ? " active" : ""}" onclick="swfStudio.selectCommunityForm('${esc(card.groupId)}','${esc(f.id)}')">${lbl}</button>`;
           }).join("")}</div>`
         : "";
+      const authorBadge = it.author
+        ? `<span class="tag tag-teal" title="皮肤原作者">🎬 ${esc(it.author)}</span>`
+        : "";
       const tgtBadge = it.target_pid
         ? `<span class="tag tag-skin" title="List.ini 适配目标">适配 #${esc(it.target_pid)} ${esc(it.target_name || "")}</span>`
         : "";
@@ -783,7 +793,7 @@
           <div class="builtin-body">
             <div style="font-weight:700;font-size:14.5px;color:var(--text-primary)">${esc(card.cardTitle)}</div>
             ${formTabsHtml}
-            <div class="row" style="gap:5px;flex-wrap:wrap">${tgtBadge}${vecBadge}${sndBadge}</div>
+            <div class="row" style="gap:5px;flex-wrap:wrap">${authorBadge}${tgtBadge}${vecBadge}${sndBadge}</div>
             <div style="font-size:12px;color:var(--text-sec);line-height:1.45">${esc(it.summary || "")}</div>
             <div class="row" style="gap:4px;flex-wrap:wrap">${tagsHtml} · <span style="font-size:11px;color:var(--text-muted)">${(it.sequences || []).length}动作 / ${it.total_frames || 0}帧</span></div>
             <div class="row" style="gap:6px;margin-top:auto;padding-top:6px;flex-wrap:wrap">

@@ -11,6 +11,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core import game_env as ge
 from tests.test_engine_sandbox import cleanup_extra_files, snapshot_tree
 from web.server import StudioController, start_local_server
 
@@ -42,6 +43,8 @@ def main() -> None:
         )
         server, base_url = start_local_server(ctrl)
         base = base_url.rstrip("/")
+        orig_detect_proc = ge.detect_running_game_process
+        ge.detect_running_game_process = lambda: None
         try:
             # 1. GET /
             st, _, body = http_req(base + "/")
@@ -97,6 +100,7 @@ def main() -> None:
             assert not mismatches, f"Mismatches: {mismatches}"
             print("[WEB PASS 6] /api/restore_all -> 100% byte-exact baseline restore verified")
         finally:
+            ge.detect_running_game_process = orig_detect_proc
             server.shutdown()
             server.server_close()
 
