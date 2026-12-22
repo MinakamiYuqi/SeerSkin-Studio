@@ -662,7 +662,7 @@ def _collect_frame_draws(
         cur_mask = mask_depth + len(active_clips)
 
         # Skip invisible nodes unless it is a mask setter
-        is_clip_setter = (not inside_filter) and inst.clip_depth > 0
+        is_clip_setter = inst.clip_depth > 0
         if not is_clip_setter:
             if eff_cx[3] <= 0.004 and eff_cx[7] <= 0:
                 continue
@@ -670,8 +670,10 @@ def _collect_frame_draws(
             if det < 1e-8:
                 continue
 
-        # Handle clip mask layer: emit mask_incr shapes, then clip subsequent depths up to inst.clip_depth
-        if is_clip_setter and (inst.cid in swf["shapes"] or inst.cid in swf["sprites"]):
+        # Handle clip mask layer:
+        # - Outside filter: emit FlashTools stencil mask_incr / mask_decr commands
+        # - Inside filter: emit mask_push / mask_pop for pure-Pillow alpha clipping during subtree bake
+        if is_clip_setter and (inst.cid in swf["shapes"] or inst.cid in swf["sprites"] or inst.cid in swf["morphs"]):
             incr_cmds: List[Dict[str, Any]] = []
             _collect_node_leaves(
                 inst,
@@ -688,9 +690,15 @@ def _collect_frame_draws(
                 inside_filter=True,
             )
             if incr_cmds:
-                out_cmds.extend(incr_cmds)
-                decr_cmds = [dict(c, blend="mask_decr") for c in reversed(incr_cmds)]
-                active_clips.append((inst.clip_depth, decr_cmds))
+                if inside_filter:
+                    mask_leaves = [c for c in incr_cmds if c["kind"] in ("shape", "morph")]
+                    if mask_leaves:
+                        out_cmds.append({"kind": "mask_push", "leaves": mask_leaves, "blend": "mask_push"})
+                        active_clips.append((inst.clip_depth, [{"kind": "mask_pop", "blend": "mask_pop"}]))
+                else:
+                    out_cmds.extend(incr_cmds)
+                    decr_cmds = [dict(c, blend="mask_decr") for c in reversed(incr_cmds)]
+                    active_clips.append((inst.clip_depth, decr_cmds))
             continue
 
         # Filtered node (not inside another filter) -> collapse local subtree into a cached filtered tile
@@ -715,9 +723,15 @@ def _collect_frame_draws(
             )
             if not sub_leaves:
                 continue
-            sub_sig = tuple(
-                (
-                    lf["kind"],
+
+            def _leaf_sig(lf: Dict[str, Any]) -> Tuple[Any, ...]:
+                k = lf["kind"]
+                if k == "mask_pop":
+                    return ("mask_pop",)
+                if k == "mask_push":
+                    return ("mask_push", tuple(_leaf_sig(ml) for ml in lf["leaves"]))
+                return (
+                    k,
                     lf["cid"],
                     lf.get("ratio", 0),
                     tuple(round(x, 3) for x in lf["matrix"]),
@@ -733,8 +747,8 @@ def _collect_frame_draws(
                     ),
                     lf["blend"],
                 )
-                for lf in sub_leaves
-            )
+
+            sub_sig = tuple(_leaf_sig(lf) for lf in sub_leaves)
             f_sig = _filter_sig(inst.filters)
             out_cmds.append(
                 {
@@ -1105,6 +1119,202 @@ def _pack_swf_tag(tid: int, td: bytes) -> bytes:
     return struct.pack("<H", (tid << 6) | l) + td
 
 
+def _sanitize_defineshape4_miter_join(td: bytes) -> bytes:
+    """Work around JPEXS FFDec's DefineShape4 LINESTYLE2 MiterJoin (miter-clip) stroke polygon bug.
+
+    In FFDec v24.x, DefineShape4 (tag 83) strokes with JoinStyle==2 (Miter) can explode their
+    miter-clip contour across the top-left bounding box at non-1x zoom (producing huge solid black/
+    brown rectangles over parts). Rewriting JoinStyle 2 -> 0 (Round) and dropping the 2-byte
+    MiterLimitFactor inside our temporary stripped SWF avoids the FFDec rasterizer bug cleanly
+    without ever modifying the user's original SWF.
+    """
+    try:
+        n = len(td)
+        if n < 12:
+            return td
+        bitpos = 0
+
+        def align() -> None:
+            nonlocal bitpos
+            r = bitpos & 7
+            if r:
+                bitpos += 8 - r
+
+        def read_ub(k: int) -> int:
+            nonlocal bitpos
+            v = 0
+            for _ in range(k):
+                bi = bitpos >> 3
+                b = (td[bi] >> (7 - (bitpos & 7))) & 1 if bi < n else 0
+                v = (v << 1) | b
+                bitpos += 1
+            return v
+
+        def read_sb(k: int) -> int:
+            v = read_ub(k)
+            if k > 0 and (v & (1 << (k - 1))):
+                v -= 1 << k
+            return v
+
+        def read_bytes(k: int) -> bytes:
+            nonlocal bitpos
+            align()
+            p = bitpos >> 3
+            if p + k > n:
+                raise ValueError("EOF")
+            bitpos += k * 8
+            return td[p : p + k]
+
+        def read_u8() -> int:
+            return read_bytes(1)[0]
+
+        def read_u16() -> int:
+            return struct.unpack("<H", read_bytes(2))[0]
+
+        def skip_rect() -> None:
+            nonlocal bitpos
+            align()
+            nb = read_ub(5)
+            bitpos += 4 * nb
+            align()
+
+        def skip_matrix() -> None:
+            nonlocal bitpos
+            align()
+            if read_ub(1):
+                nb = read_ub(5)
+                bitpos += 2 * nb
+            if read_ub(1):
+                nb = read_ub(5)
+                bitpos += 2 * nb
+            nb = read_ub(5)
+            bitpos += 2 * nb
+            align()
+
+        def skip_fillstyle() -> None:
+            ft = read_u8()
+            if ft == 0x00:
+                read_bytes(4)
+            elif ft in (0x10, 0x12, 0x13):
+                skip_matrix()
+                gh = read_u8()
+                num_g = gh & 0x0F
+                read_bytes(num_g * 5)
+                if ft == 0x13:
+                    read_bytes(2)
+            elif ft in (0x40, 0x41, 0x42, 0x43):
+                read_u16()
+                skip_matrix()
+            else:
+                raise ValueError(f"Unknown fillstyle 0x{ft:02x}")
+
+        def skip_fillstyle_array() -> None:
+            cnt = read_u8()
+            if cnt == 0xFF:
+                cnt = read_u16()
+            for _ in range(cnt):
+                skip_fillstyle()
+
+        out = bytearray()
+        changed = False
+
+        # ShapeId + ShapeBounds + EdgeBounds + Flags
+        read_u16()
+        skip_rect()
+        skip_rect()
+        read_u8()
+        out.extend(td[0 : bitpos >> 3])
+
+        def copy_fillstyle_array() -> None:
+            p0 = bitpos >> 3
+            skip_fillstyle_array()
+            out.extend(td[p0 : bitpos >> 3])
+
+        def rewrite_linestyle2_array() -> None:
+            nonlocal changed
+            cnt = read_u8()
+            if cnt == 0xFF:
+                cnt = read_u16()
+                out.append(0xFF)
+                out.extend(struct.pack("<H", cnt))
+            else:
+                out.append(cnt)
+            for _ in range(cnt):
+                w = read_u16()
+                out.extend(struct.pack("<H", w))
+                f0 = read_u8()
+                f1 = read_u8()
+                join_style = (f0 >> 4) & 0x03
+                has_fill = (f0 >> 3) & 0x01
+                if join_style == 2:
+                    _miter = read_u16()  # drop MiterLimitFactor when changing Miter -> Round
+                    f0 = f0 & ~0x30
+                    changed = True
+                out.append(f0)
+                out.append(f1)
+                if has_fill:
+                    fp0 = bitpos >> 3
+                    skip_fillstyle()
+                    out.extend(td[fp0 : bitpos >> 3])
+                else:
+                    out.extend(read_bytes(4))
+
+        copy_fillstyle_array()
+        rewrite_linestyle2_array()
+
+        rec_start = bitpos >> 3
+        nfb = read_ub(4)
+        nlb = read_ub(4)
+        while (bitpos >> 3) < n:
+            tflag = read_ub(1)
+            if tflag == 0:
+                flags = read_ub(5)
+                if flags == 0:
+                    break
+                s_new = (flags >> 4) & 1
+                s_ls = (flags >> 3) & 1
+                s_f1 = (flags >> 2) & 1
+                s_f0 = (flags >> 1) & 1
+                s_mv = flags & 1
+                if s_mv:
+                    mb = read_ub(5)
+                    read_sb(mb)
+                    read_sb(mb)
+                if s_f0:
+                    read_ub(nfb)
+                if s_f1:
+                    read_ub(nfb)
+                if s_ls:
+                    read_ub(nlb)
+                if s_new:
+                    align()
+                    out.extend(td[rec_start : bitpos >> 3])
+                    copy_fillstyle_array()
+                    rewrite_linestyle2_array()
+                    rec_start = bitpos >> 3
+                    nfb = read_ub(4)
+                    nlb = read_ub(4)
+            else:
+                straight = read_ub(1)
+                nb = read_ub(4) + 2
+                if straight:
+                    if read_ub(1):
+                        read_sb(nb)
+                        read_sb(nb)
+                    else:
+                        read_ub(1)
+                        read_sb(nb)
+                else:
+                    read_sb(nb)
+                    read_sb(nb)
+                    read_sb(nb)
+                    read_sb(nb)
+        out.extend(td[rec_start:n])
+        return bytes(out) if changed else td
+    except Exception:
+        return td
+
+
 def _build_stripped_shapes_swf(swf: Dict[str, Any]) -> bytes:
     """Create a tiny valid SWF keeping only shapes/bitmaps (no sprites/AS3) for rapid FFDec export."""
     ver = max(9, int(swf["ver"]))
@@ -1112,6 +1322,8 @@ def _build_stripped_shapes_swf(swf: Dict[str, Any]) -> bytes:
     kept: List[Tuple[int, bytes]] = []
     for tid, td in tags:
         if tid in (2, 6, 8, 9, 20, 21, 22, 32, 35, 36, 83):
+            if tid == 83:
+                td = _sanitize_defineshape4_miter_join(td)
             kept.append((tid, td))
     rect_b = struct.pack(">B", 0)  # empty minimal stage rect (nbits=0 -> 5 bits -> 1 byte)
     fps_b = struct.pack("<HH", max(256, int(round(float(swf["fps"] or 25.0) * 256.0))), 1)
@@ -1447,6 +1659,13 @@ def compile_swf_vector_parts_to_bundle(
                             tot = p_sc * _mat_axis_max(lf["matrix"])
                             if tot > shape_max_scale.get(lcid, 0.0):
                                 shape_max_scale[lcid] = tot
+                        elif lf["kind"] == "mask_push":
+                            for ml in lf.get("leaves") or []:
+                                if ml["kind"] == "shape":
+                                    lcid = ml["cid"]
+                                    tot = p_sc * _mat_axis_max(ml["matrix"])
+                                    if tot > shape_max_scale.get(lcid, 0.0):
+                                        shape_max_scale[lcid] = tot
 
     base_z = round(zoom, 3)
     shape_target_zoom: Dict[int, float] = {}
@@ -1604,9 +1823,13 @@ def compile_swf_vector_parts_to_bundle(
                         continue
                     leaves = cmd["leaves"]
                     minx, miny, maxx, maxy = 1e9, 1e9, -1e9, -1e9
-                    leaf_boxes = []
+                    leaf_ops = []
                     for lf in leaves:
-                        bt = base_tiles.get((lf["kind"], lf["cid"], lf.get("ratio", 0)))
+                        lk = lf["kind"]
+                        if lk in ("mask_push", "mask_pop"):
+                            leaf_ops.append((lf, None))
+                            continue
+                        bt = base_tiles.get((lk, lf["cid"], lf.get("ratio", 0)))
                         if not bt:
                             continue
                         _im, lx0, ly0, lx1, ly1, _lzoom = bt
@@ -1623,8 +1846,8 @@ def compile_swf_vector_parts_to_bundle(
                         maxx = max(maxx, *pxs)
                         miny = min(miny, *pys)
                         maxy = max(maxy, *pys)
-                        leaf_boxes.append((lf, bt))
-                    if not leaf_boxes or maxx <= minx or maxy <= miny:
+                        leaf_ops.append((lf, bt))
+                    if not leaf_ops or maxx <= minx or maxy <= miny:
                         continue
 
                     p_sc = max(1.0, filter_max_scale.get(fkey, 1.0))
@@ -1637,9 +1860,9 @@ def compile_swf_vector_parts_to_bundle(
                     ox_px = minx * sub_zoom - 2.0
                     oy_px = miny * sub_zoom - 2.0
 
-                    has_add_leaf = any(lf["blend"] in ("add", "screen") for lf, _ in leaf_boxes) and len(leaf_boxes) > 1
-                    for lf, (lim, lx0, ly0, lx1, ly1, leaf_zoom) in leaf_boxes:
-                        a, b, c, d, tx, ty = lf["matrix"]
+                    def _warp_leaf_to_sub(lf_item: Dict[str, Any], bt_item: Tuple[Any, ...]) -> Optional[Image.Image]:
+                        lim, lx0, ly0, _lx1, _ly1, leaf_zoom = bt_item
+                        a, b, c, d, tx, ty = lf_item["matrix"]
                         rz = sub_zoom / leaf_zoom
                         a_px = a * rz
                         b_px = b * rz
@@ -1649,11 +1872,42 @@ def compile_swf_vector_parts_to_bundle(
                         ty_px = (b * lx0 + d * ly0 + ty) * sub_zoom - oy_px
                         inv = _invert_affine_2d((a_px, b_px, c_px, d_px, tx_px, ty_px))
                         if inv is None:
+                            return None
+                        return lim.transform((cw, ch), Image.Transform.AFFINE, inv, resample=Image.Resampling.BICUBIC)
+
+                    mask_stack: List[Image.Image] = []
+                    for lf, bt in leaf_ops:
+                        lk = lf["kind"]
+                        if lk == "mask_push":
+                            m_alpha = Image.new("L", (cw, ch), 0)
+                            for ml in lf.get("leaves") or []:
+                                mbt = base_tiles.get((ml["kind"], ml["cid"], ml.get("ratio", 0)))
+                                if not mbt:
+                                    continue
+                                mw = _warp_leaf_to_sub(ml, mbt)
+                                if mw is not None:
+                                    m_alpha = ImageChops.lighter(m_alpha, mw.split()[3])
+                            if mask_stack:
+                                m_alpha = ImageChops.multiply(mask_stack[-1], m_alpha)
+                            mask_stack.append(m_alpha)
                             continue
-                        warped = lim.transform((cw, ch), Image.Transform.AFFINE, inv, resample=Image.Resampling.BICUBIC)
+                        if lk == "mask_pop":
+                            if mask_stack:
+                                mask_stack.pop()
+                            continue
+                        if bt is None:
+                            continue
+                        warped = _warp_leaf_to_sub(lf, bt)
+                        if warped is None:
+                            continue
                         warped = _apply_cxform_to_pil(warped, lf["cxform"])
-                        if has_add_leaf and lf["blend"] in ("add", "screen"):
-                            ap._composite_additive(sub_canvas, warped, 0, 0, lf["blend"])
+                        if mask_stack:
+                            wr, wg, wb, wa = warped.split()
+                            wa = ImageChops.multiply(wa, mask_stack[-1])
+                            warped = Image.merge("RGBA", (wr, wg, wb, wa))
+                        lf_blend = lf.get("blend") or "normal"
+                        if lf_blend != "normal":
+                            ap._composite_blend(sub_canvas, warped, 0, 0, lf_blend)
                         else:
                             sub_canvas = Image.alpha_composite(sub_canvas, warped)
 
@@ -2143,7 +2397,7 @@ def render_bundle_head_200(bundle_path: str, game_root: str = "") -> Optional[by
     cam_y = canvas_sz * 0.5 + cy * scale
     im = Image.new("RGBA", (canvas_sz, canvas_sz), (0, 0, 0, 0))
     for q in quads:
-        v0x, v0y, v1x, v1y, v3x, v3y, sx, sy, sw, sh, alpha, blend = q
+        v0x, v0y, v1x, v1y, v3x, v3y, sx, sy, sw, sh, alpha, blend = q[:12]
         if blend in ("mask_incr", "mask_decr") or alpha <= 0.004:
             continue
         x0 = min(sx, sx + sw)
@@ -2192,8 +2446,8 @@ def render_bundle_head_200(bundle_path: str, game_root: str = "") -> Optional[by
         if inv is None:
             continue
         patch = tile.transform((ox1 - ox0, oy1 - oy0), Image.Transform.AFFINE, inv, resample=Image.Resampling.BICUBIC)
-        if blend in ("add", "screen"):
-            ap._composite_additive(im, patch, ox0, oy0, blend)
+        if blend and blend != "normal":
+            ap._composite_blend(im, patch, ox0, oy0, blend)
         else:
             sub = im.crop((ox0, oy0, ox1, oy1))
             im.paste(Image.alpha_composite(sub, patch), (ox0, oy0))

@@ -844,6 +844,131 @@ def render_pet_atlas_png_bytes(
     return res
 
 
+_BLEND_LUTS: Dict[str, bytes] = {}
+
+
+def _get_blend_lut(mode: str) -> Optional[bytes]:
+    """Build 256x256 uint8 LUT indexed by (dst << 8) | src for Flash blend modes."""
+    lut = _BLEND_LUTS.get(mode)
+    if lut is not None:
+        return lut
+    if mode not in ("overlay", "hard-light", "multiply", "darken", "lighten", "subtract", "screen"):
+        return None
+    buf = bytearray(65536)
+    for d in range(256):
+        df = d / 255.0
+        base = d << 8
+        for s in range(256):
+            sf = s / 255.0
+            if mode == "overlay":
+                out = (2.0 * df * sf) if df < 0.5 else (1.0 - 2.0 * (1.0 - df) * (1.0 - sf))
+            elif mode == "hard-light":
+                out = (2.0 * sf * df) if sf < 0.5 else (1.0 - 2.0 * (1.0 - sf) * (1.0 - df))
+            elif mode == "multiply":
+                out = df * sf
+            elif mode == "darken":
+                out = df if df < sf else sf
+            elif mode == "lighten":
+                out = df if df > sf else sf
+            elif mode == "subtract":
+                out = df - sf
+                if out < 0.0:
+                    out = 0.0
+            else:  # screen
+                out = 1.0 - (1.0 - df) * (1.0 - sf)
+            v = int(out * 255.0 + 0.5)
+            buf[base | s] = 0 if v < 0 else (255 if v > 255 else v)
+    lut = bytes(buf)
+    _BLEND_LUTS[mode] = lut
+    return lut
+
+
+def _composite_blend(
+    canvas: Image.Image, patch: Image.Image, ox0: int, oy0: int, mode: str
+) -> None:
+    """Blend a transparent RGBA patch onto canvas using Flash/Porter-Duff blend modes."""
+    pw, ph = patch.size
+    if pw <= 0 or ph <= 0:
+        return
+    m = str(mode or "normal").lower()
+    if m == "normal":
+        canvas.alpha_composite(patch, (ox0, oy0))
+        return
+    if m in ("add", "screen"):
+        _composite_additive(canvas, patch, ox0, oy0, m)
+        return
+    lut = _get_blend_lut(m)
+    if lut is None:
+        canvas.alpha_composite(patch, (ox0, oy0))
+        return
+
+    # Tightly crop to non-zero alpha region of patch for speed
+    bb = patch.getbbox()
+    if not bb:
+        return
+    bx0, by0, bx1, by1 = bb
+    # Clamp to canvas bounds
+    cw, ch = canvas.size
+    dx0 = max(0, ox0 + bx0)
+    dy0 = max(0, oy0 + by0)
+    dx1 = min(cw, ox0 + bx1)
+    dy1 = min(ch, oy0 + by1)
+    if dx1 <= dx0 or dy1 <= dy0:
+        return
+    sx0 = dx0 - ox0
+    sy0 = dy0 - oy0
+    sx1 = dx1 - ox0
+    sy1 = dy1 - oy0
+
+    dst_sub = canvas.crop((dx0, dy0, dx1, dy1))
+    src_sub = patch.crop((sx0, sy0, sx1, sy1))
+    db = bytearray(dst_sub.tobytes("raw", "RGBA"))
+    sb = src_sub.tobytes("raw", "RGBA")
+    n = len(db)
+    for i in range(0, n, 4):
+        sa = sb[i + 3]
+        if sa == 0:
+            continue
+        da = db[i + 3]
+        sr = sb[i]
+        sg = sb[i + 1]
+        sb_c = sb[i + 2]
+        if da == 0:
+            db[i] = sr
+            db[i + 1] = sg
+            db[i + 2] = sb_c
+            db[i + 3] = sa
+            continue
+        dr = db[i]
+        dg = db[i + 1]
+        db_c = db[i + 2]
+        br = lut[(dr << 8) | sr]
+        bg = lut[(dg << 8) | sg]
+        bb_c = lut[(db_c << 8) | sb_c]
+        if sa == 255 and da == 255:
+            db[i] = br
+            db[i + 1] = bg
+            db[i + 2] = bb_c
+            db[i + 3] = 255
+        else:
+            # Standard Porter-Duff source-over with non-separable/separable blend B(Cd, Cs):
+            # ao = as + ad * (1 - as)
+            # Co * ao = as*(1-ad)*Cs + ad*(1-as)*Cd + as*ad*B(Cd, Cs)
+            w_s = sa * (255 - da)
+            w_d = da * (255 - sa)
+            w_b = sa * da
+            ao_num = sa * 255 + w_d  # ao * 255 * 255
+            if ao_num <= 0:
+                db[i + 3] = 0
+                continue
+            half = ao_num >> 1
+            db[i] = (w_s * sr + w_d * dr + w_b * br + half) // ao_num
+            db[i + 1] = (w_s * sg + w_d * dg + w_b * bg + half) // ao_num
+            db[i + 2] = (w_s * sb_c + w_d * db_c + w_b * bb_c + half) // ao_num
+            db[i + 3] = (ao_num + 127) // 255
+    canvas.paste(Image.frombytes("RGBA", (dx1 - dx0, dy1 - dy0), bytes(db)), (dx0, dy0))
+
+
 def _composite_additive(
     canvas: Image.Image, patch: Image.Image, ox0: int, oy0: int, mode: str
 ) -> None:
@@ -1104,8 +1229,8 @@ def render_pet_thumbnail_png(
                 al = al.point(lambda px, k=alpha: int(round(px * k)))
                 warped = Image.merge("RGBA", (r, g, bl, al))
 
-            if blend in ("add", "screen"):
-                _composite_additive(canvas, warped, ox0, oy0, blend)
+            if blend and blend != "normal":
+                _composite_blend(canvas, warped, ox0, oy0, blend)
             else:
                 canvas.alpha_composite(warped, (ox0, oy0))
 
