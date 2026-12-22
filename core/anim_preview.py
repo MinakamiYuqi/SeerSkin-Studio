@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+from collections import OrderedDict
+from datetime import datetime
 import io
 import math
 import os
-from typing import Any, Dict, List, Optional, Tuple
+import re
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageChops
 import UnityPy
@@ -40,31 +44,49 @@ SEQ_LABELS: Dict[str, str] = {
     "appear": "登场",
 }
 
-# Known FlashTools shared material path_id -> compact blend code
-DEFAULT_MAT_BLEND: Dict[int, str] = {
-    -8829651964785685189: "normal",
-    5153968912407617786: "normal",
-    5600891845394965287: "normal",
-    -8568644747829339649: "add",
-    3268775101824798928: "add",
-    3865382328993057323: "add",
-    1023332466469250313: "screen",
-    8253945722365281607: "screen",
-    4633647443067385665: "multiply",
-    6149604684880814196: "multiply",
-    -5825414419149354349: "lighten",
-    6389445892409629393: "darken",
-    4302686352228801527: "overlay",
-    -6221287246330516382: "overlay",
-    3693667136763282965: "hard-light",
-    1208344322948866379: "hard-light",
-    -1443089619299642038: "normal",
-    7822116813309631363: "mask_incr",
-    -6851080937741916819: "mask_decr",
+# Known FlashTools shared material path_id -> (blend, mask_ref)
+DEFAULT_MAT_META: Dict[int, Tuple[str, int]] = {
+    -8829651964785685189: ("normal", 0),
+    5153968912407617786: ("normal", 1),
+    5600891845394965287: ("normal", 2),
+    -8568644747829339649: ("add", 0),
+    3268775101824798928: ("add", 1),
+    3865382328993057323: ("add", 2),
+    1023332466469250313: ("screen", 0),
+    8253945722365281607: ("screen", 1),
+    4633647443067385665: ("multiply", 0),
+    6149604684880814196: ("multiply", 1),
+    -5825414419149354349: ("lighten", 0),
+    6389445892409629393: ("darken", 0),
+    4302686352228801527: ("overlay", 0),
+    -6221287246330516382: ("overlay", 1),
+    3693667136763282965: ("hard-light", 0),
+    1208344322948866379: ("hard-light", 1),
+    -1443089619299642038: ("subtract", 0),
+    7822116813309631363: ("mask_incr", 0),
+    -6851080937741916819: ("mask_decr", 0),
 }
+DEFAULT_MAT_BLEND: Dict[int, str] = {k: v[0] for k, v in DEFAULT_MAT_META.items()}
 
 _MAT_MAP_CACHE: Dict[str, Dict[int, str]] = {}
+_MAT_META_CACHE: Dict[str, Dict[int, Tuple[str, int]]] = {}
 _FORM_PAIRS_CACHE: Dict[str, Tuple[float, Dict[str, List[Dict[str, str]]]]] = {}
+_ATLAS_PNG_CACHE: "OrderedDict[Tuple[Any, ...], Tuple[bytes, float]]" = OrderedDict()
+_ATLAS_PNG_CACHE_MAX = 4
+
+
+def _atlas_cache_get(key: Tuple[Any, ...]) -> Optional[Tuple[bytes, float]]:
+    hit = _ATLAS_PNG_CACHE.get(key)
+    if hit is not None:
+        _ATLAS_PNG_CACHE.move_to_end(key)
+    return hit
+
+
+def _atlas_cache_put(key: Tuple[Any, ...], val: Tuple[bytes, float]) -> None:
+    _ATLAS_PNG_CACHE[key] = val
+    _ATLAS_PNG_CACHE.move_to_end(key)
+    while len(_ATLAS_PNG_CACHE) > _ATLAS_PNG_CACHE_MAX:
+        _ATLAS_PNG_CACHE.popitem(last=False)
 
 
 def _get_dual_form_lookup(game_root: str) -> Dict[str, List[Dict[str, str]]]:
@@ -118,6 +140,8 @@ def _blend_from_mat_name(name: str) -> str:
         return "mask_incr"
     if "decrmask" in low:
         return "mask_decr"
+    if "_subtract" in low:
+        return "subtract"
     if "_add" in low:
         return "add"
     if "_screen" in low:
@@ -135,11 +159,26 @@ def _blend_from_mat_name(name: str) -> str:
     return "normal"
 
 
-def _load_material_blend_map(game_root: str, pet_m: ym.ParsedManifest, pet_cdir: str) -> Dict[int, str]:
-    cached = _MAT_MAP_CACHE.get(game_root)
+def _blend_and_mask_from_mat_name(name: str) -> Tuple[str, int]:
+    blend = _blend_from_mat_name(name)
+    mask_ref = 0
+    low = name.lower()
+    if "masked" in low:
+        m = re.search(r"_(\d+)$", low)
+        if m:
+            mask_ref = max(0, min(8, int(m.group(1))))
+        else:
+            mask_ref = 1
+    return blend, mask_ref
+
+
+def _load_material_meta_map(
+    game_root: str, pet_m: ym.ParsedManifest, pet_cdir: str
+) -> Dict[int, Tuple[str, int]]:
+    cached = _MAT_META_CACHE.get(game_root)
     if cached is not None:
         return cached
-    mapping = dict(DEFAULT_MAT_BLEND)
+    mapping = dict(DEFAULT_MAT_META)
     mb = pet_m.bundle_by_name.get(SHARED_MAT_BUNDLE)
     if mb:
         _, dp, _ = ym.bundle_cache_paths(pet_cdir, mb.fhash)
@@ -149,11 +188,20 @@ def _load_material_blend_map(game_root: str, pet_m: ym.ParsedManifest, pet_cdir:
                 for obj in env.objects:
                     if obj.type.name == "Material":
                         m = obj.read()
-                        mapping[int(obj.path_id)] = _blend_from_mat_name(str(m.m_Name))
+                        mapping[int(obj.path_id)] = _blend_and_mask_from_mat_name(str(m.m_Name))
             except Exception:
                 pass
-    _MAT_MAP_CACHE[game_root] = mapping
+    _MAT_META_CACHE[game_root] = mapping
+    _MAT_MAP_CACHE[game_root] = {k: v[0] for k, v in mapping.items()}
     return mapping
+
+
+def _load_material_blend_map(game_root: str, pet_m: ym.ParsedManifest, pet_cdir: str) -> Dict[int, str]:
+    cached = _MAT_MAP_CACHE.get(game_root)
+    if cached is not None:
+        return cached
+    meta = _load_material_meta_map(game_root, pet_m, pet_cdir)
+    return {k: v[0] for k, v in meta.items()}
 
 
 def _unpack_uv(val: int) -> Tuple[float, float]:
@@ -164,6 +212,28 @@ def _unpack_alpha_mul(mul_c0: int, mul_c1: int) -> float:
     # FlashTools packs R/G in c0 (hi16/lo16) and B/A in c1 (hi16/lo16), scale=512
     a = (mul_c1 & 0xFFFF) / 512.0
     return max(0.0, min(1.0, a))
+
+
+def _unpack_color_mul(mul_c0: int, mul_c1: int) -> Tuple[float, float, float, float]:
+    r = max(0.0, min(2.0, ((mul_c0 >> 16) & 0xFFFF) / 512.0))
+    g = max(0.0, min(2.0, (mul_c0 & 0xFFFF) / 512.0))
+    b = max(0.0, min(2.0, ((mul_c1 >> 16) & 0xFFFF) / 512.0))
+    a = max(0.0, min(1.0, (mul_c1 & 0xFFFF) / 512.0))
+    return r, g, b, a
+
+
+def _unpack_s16(v: int) -> int:
+    v &= 0xFFFF
+    return v - 65536 if v >= 32768 else v
+
+
+def _unpack_color_add(add_c0: int, add_c1: int) -> Tuple[float, float, float]:
+    if add_c0 == 0 and add_c1 == 0:
+        return 0.0, 0.0, 0.0
+    r = max(-1.0, min(1.0, _unpack_s16(add_c0 >> 16) / 512.0))
+    g = max(-1.0, min(1.0, _unpack_s16(add_c0) / 512.0))
+    b = max(-1.0, min(1.0, _unpack_s16(add_c1 >> 16) / 512.0))
+    return r, g, b
 
 
 def _locate_pet_bundle(game_root: str, pid: str) -> Tuple[str, ym.BundleRecord, ym.ParsedManifest, str]:
@@ -245,7 +315,7 @@ def extract_pet_animation_data(
     """Extract compact animation data for Canvas (FTRuntime) or WebGL (Spine 4.0) playback + video meta."""
     pid_s = str(int(str(pid).strip()))
     dp, bundle, pet_m, pet_cdir = _locate_pet_bundle(game_root, pid_s)
-    mat_map = _load_material_blend_map(game_root, pet_m, pet_cdir)
+    mat_meta_map = _load_material_meta_map(game_root, pet_m, pet_cdir)
     form_lookup = _get_dual_form_lookup(game_root)
     forms = form_lookup.get(pid_s, [])
     video_info = _probe_pet_video_meta(game_root, data_root, pid_s)
@@ -345,7 +415,7 @@ def extract_pet_animation_data(
         tex_w,
         tex_h,
         tex_name,
-        mat_map,
+        mat_meta_map,
         pid=str(pid),
         bundle_name=bundle.name,
         fhash=bundle.fhash,
@@ -359,7 +429,7 @@ def _build_ft_animation_payload(
     tex_w: int,
     tex_h: int,
     tex_name: str,
-    mat_map: Dict[int, str],
+    mat_meta_map: Dict[int, Any],
     *,
     pid: str,
     bundle_name: str,
@@ -394,27 +464,36 @@ def _build_ft_animation_payload(
             verts = md.get("Vertices") or []
             uvs = md.get("UVs") or []
             muls = md.get("MulColors") or []
+            adds = md.get("AddColors") or []
             submeshes = md.get("SubMeshes") or []
             mats = fr.get("Materials") or []
 
-            # Build per-quad blend mode from SubMeshes + Materials
+            # Build per-quad (blend, mask_ref) from SubMeshes + Materials
             quad_count = min(len(verts) // 4, len(uvs) // 2)
             quad_blends = ["normal"] * quad_count
+            quad_masks = [0] * quad_count
             for sm_idx, sm in enumerate(submeshes):
                 sv = int(sm.get("StartVertex", 0))
                 ic = int(sm.get("IndexCount", 0))
                 q_start = sv // 4
                 q_end = min(quad_count, q_start + (ic // 6))
                 blend = "normal"
+                mask_ref = 0
                 if sm_idx < len(mats):
                     mpid = int(mats[sm_idx].get("m_PathID", 0))
-                    blend = mat_map.get(mpid, "normal")
+                    mm = mat_meta_map.get(mpid, ("normal", 0))
+                    if isinstance(mm, tuple):
+                        blend, mask_ref = mm[0], int(mm[1])
+                    else:
+                        blend, mask_ref = str(mm), 0
                 for qi in range(q_start, q_end):
                     quad_blends[qi] = blend
+                    quad_masks[qi] = mask_ref
 
             f_quads: List[List[Any]] = []
             for q in range(quad_count):
                 blend = quad_blends[q]
+                mask_ref = quad_masks[q]
                 # Skip mask stencil helper quads from normal draw if alpha=0
                 v0 = verts[4 * q]
                 v1 = verts[4 * q + 1]
@@ -435,11 +514,15 @@ def _build_ft_animation_payload(
                 if abs(sw) < 0.5 or abs(sh) < 0.5:
                     continue
 
-                alpha = 1.0
+                mr, mg, mb, alpha = 1.0, 1.0, 1.0, 1.0
                 if 2 * q + 1 < len(muls):
-                    alpha = _unpack_alpha_mul(int(muls[2 * q]), int(muls[2 * q + 1]))
+                    mr, mg, mb, alpha = _unpack_color_mul(int(muls[2 * q]), int(muls[2 * q + 1]))
                 if alpha <= 0.004 and blend not in ("mask_incr", "mask_decr"):
                     continue
+
+                ar, ag, ab = 0.0, 0.0, 0.0
+                if 2 * q + 1 < len(adds):
+                    ar, ag, ab = _unpack_color_add(int(adds[2 * q]), int(adds[2 * q + 1]))
 
                 # Update camera bounds on visible non-mask quads
                 if blend not in ("mask_incr", "mask_decr"):
@@ -461,22 +544,40 @@ def _build_ft_animation_payload(
                         standby_bounds[2] = max(standby_bounds[2], *xs)
                         standby_bounds[3] = max(standby_bounds[3], *ys)
 
-                f_quads.append(
-                    [
-                        round(v0x, 4),
-                        round(v0y, 4),
-                        round(v1x, 4),
-                        round(v1y, 4),
-                        round(v3x, 4),
-                        round(v3y, 4),
-                        round(sx, 2),
-                        round(sy_top, 2),
-                        round(sw, 2),
-                        round(sh, 2),
-                        round(alpha, 3),
-                        blend,
-                    ]
+                q_item: List[Any] = [
+                    round(v0x, 4),
+                    round(v0y, 4),
+                    round(v1x, 4),
+                    round(v1y, 4),
+                    round(v3x, 4),
+                    round(v3y, 4),
+                    round(sx, 2),
+                    round(sy_top, 2),
+                    round(sw, 2),
+                    round(sh, 2),
+                    round(alpha, 3),
+                    blend,
+                ]
+                has_cx = (
+                    abs(mr - 1.0) > 0.006
+                    or abs(mg - 1.0) > 0.006
+                    or abs(mb - 1.0) > 0.006
+                    or abs(ar) > 0.006
+                    or abs(ag) > 0.006
+                    or abs(ab) > 0.006
                 )
+                if mask_ref > 0 or has_cx:
+                    q_item.append(mask_ref)
+                    if has_cx:
+                        q_item.append([
+                            round(mr, 3),
+                            round(mg, 3),
+                            round(mb, 3),
+                            round(ar, 3),
+                            round(ag, 3),
+                            round(ab, 3),
+                        ])
+                f_quads.append(q_item)
             frames_out.append(f_quads)
 
         sequences_out.append(
@@ -519,13 +620,13 @@ def extract_bundle_animation_data(
     if not bundle_path or not os.path.isfile(bundle_path):
         raise RuntimeError(f"模型文件不存在：{bundle_path}")
 
-    mat_map = dict(DEFAULT_MAT_BLEND)
+    mat_meta_map = dict(DEFAULT_MAT_META)
     norm = ge.normalize_game_root(game_root) if game_root else None
     if norm:
         try:
             _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
             _, pet_cdir = ym.package_dirs(norm, PET_PKG)
-            mat_map = _load_material_blend_map(norm, pet_m, pet_cdir)
+            mat_meta_map = _load_material_meta_map(norm, pet_m, pet_cdir)
         except Exception:
             pass
 
@@ -567,7 +668,7 @@ def extract_bundle_animation_data(
         tex_w,
         tex_h,
         tex_name,
-        mat_map,
+        mat_meta_map,
         pid=os.path.splitext(bn)[0],
         bundle_name=bn,
         fhash="",
@@ -577,11 +678,20 @@ def extract_bundle_animation_data(
 
 
 def render_bundle_atlas_png_bytes(
-    bundle_path: str, max_dim: int = 2048
+    bundle_path: str, max_dim: int = 0
 ) -> Tuple[bytes, float]:
-    """Read Texture2D from a local .bundle and return scaled PNG bytes + scale ratio."""
+    """Read Texture2D from a local .bundle and return lossless native-res (or max_dim-capped) PNG bytes + scale."""
     if not bundle_path or not os.path.isfile(bundle_path):
         raise RuntimeError(f"模型文件不存在：{bundle_path}")
+    try:
+        mtime = os.path.getmtime(bundle_path)
+    except OSError:
+        mtime = 0.0
+    ckey = ("bundle", os.path.abspath(bundle_path), int(max_dim or 0), mtime)
+    hit = _atlas_cache_get(ckey)
+    if hit is not None:
+        return hit
+
     atlas_im: Optional[Image.Image] = None
     with open(bundle_path, "rb") as f:
         env = UnityPy.load(f.read())
@@ -599,8 +709,10 @@ def render_bundle_atlas_png_bytes(
         nh = max(1, int(round(orig_h * scale)))
         atlas_im = atlas_im.resize((nw, nh), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    atlas_im.save(buf, format="PNG", compress_level=3)
-    return buf.getvalue(), scale
+    atlas_im.save(buf, format="PNG", compress_level=1)
+    res = (buf.getvalue(), scale)
+    _atlas_cache_put(ckey, res)
+    return res
 
 
 def render_pet_spine_tex_png(
@@ -642,7 +754,7 @@ def render_pet_spine_tex_png(
     if atlas_im is None:
         return None
     buf = io.BytesIO()
-    atlas_im.save(buf, format="PNG", compress_level=3)
+    atlas_im.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
 
 
@@ -651,16 +763,36 @@ def render_pet_atlas_png_bytes(
     data_root: str,
     pid: str,
     mode: str = "live",
-    max_dim: int = 2048,
+    max_dim: int = 0,
 ) -> Tuple[bytes, float]:
-    """Return PNG bytes of the pet's atlas for Canvas playback + scale ratio (out_w / orig_w).
+    """Return PNG bytes of the pet's atlas for WebGL/Canvas playback + scale ratio (out_w / orig_w).
 
+    max_dim=0 (default) returns native full-resolution 4K/8K texture with zero downscaling.
     mode='live'  -> reads directly from game's current PetAnimPackage bundle.
     mode='parts' -> merges any modified workshop part PNGs in memory WITHOUT writing to the game!
     """
     atlas_im: Optional[Image.Image] = None
+    ckey: Optional[Tuple[Any, ...]] = None
 
-    if mode == "parts":
+    if mode != "parts":
+        dp, _pb, ppet_m, ppet_cdir = _locate_pet_bundle(game_root, pid)
+        try:
+            mtime = os.path.getmtime(dp)
+        except OSError:
+            mtime = 0.0
+        ckey = ("pet_live", os.path.abspath(dp), int(max_dim or 0), mtime)
+        hit = _atlas_cache_get(ckey)
+        if hit is not None:
+            return hit
+        with open(dp, "rb") as f:
+            env = UnityPy.load(f.read())
+        for obj in env.objects:
+            if obj.type.name == "Texture2D":
+                atlas_im = obj.read().image.convert("RGBA")
+                break
+        if atlas_im is None:
+            atlas_im, _, _, _tn = _load_texture_from_dep_bundles(str(int(str(pid).strip())), ppet_m, ppet_cdir)
+    else:
         meta = ap.load_pet_parts_status(data_root, pid)
         if meta and meta.get("base_atlases"):
             first_tex = next(iter(meta["base_atlases"].keys()))
@@ -682,17 +814,16 @@ def render_pet_atlas_png_bytes(
                     clear_box = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
                     atlas_im.paste(clear_box, (x0, y0))
                     atlas_im.paste(pim, (x0, y0), pim)
-
-    if atlas_im is None:
-        dp, _pb, ppet_m, ppet_cdir = _locate_pet_bundle(game_root, pid)
-        with open(dp, "rb") as f:
-            env = UnityPy.load(f.read())
-        for obj in env.objects:
-            if obj.type.name == "Texture2D":
-                atlas_im = obj.read().image.convert("RGBA")
-                break
         if atlas_im is None:
-            atlas_im, _, _, _tn = _load_texture_from_dep_bundles(str(int(str(pid).strip())), ppet_m, ppet_cdir)
+            dp, _pb, ppet_m, ppet_cdir = _locate_pet_bundle(game_root, pid)
+            with open(dp, "rb") as f:
+                env = UnityPy.load(f.read())
+            for obj in env.objects:
+                if obj.type.name == "Texture2D":
+                    atlas_im = obj.read().image.convert("RGBA")
+                    break
+            if atlas_im is None:
+                atlas_im, _, _, _tn = _load_texture_from_dep_bundles(str(int(str(pid).strip())), ppet_m, ppet_cdir)
 
     if atlas_im is None:
         raise RuntimeError(f"未找到精灵 #{pid} 的 Texture2D 图集")
@@ -706,8 +837,11 @@ def render_pet_atlas_png_bytes(
         atlas_im = atlas_im.resize((nw, nh), Image.Resampling.LANCZOS)
 
     buf = io.BytesIO()
-    atlas_im.save(buf, format="PNG", compress_level=3)
-    return buf.getvalue(), scale
+    atlas_im.save(buf, format="PNG", compress_level=1)
+    res = (buf.getvalue(), scale)
+    if ckey is not None:
+        _atlas_cache_put(ckey, res)
+    return res
 
 
 def _composite_additive(
@@ -983,3 +1117,229 @@ def render_pet_thumbnail_png(
     finally:
         atlas_im = None
         clip_tree = None
+
+
+# ------------------------------------------------------------------
+# High-Quality Pet Animation GIF & PNG Exporter (FTRuntime & Spine 4.0)
+# ------------------------------------------------------------------
+_BG_SOLID_COLORS: Dict[str, Tuple[int, int, int, int]] = {
+    "dark": (14, 21, 38, 255),
+    "light": (248, 250, 252, 255),
+}
+
+
+def _decode_png_data_url(data_url: str) -> bytes:
+    s = str(data_url or "").strip()
+    if "," in s and s.startswith("data:"):
+        s = s.split(",", 1)[1]
+    return base64.b64decode(s)
+
+
+def _union_alpha_bbox(frames: Sequence[Image.Image], alpha_min: int = 16) -> Optional[Tuple[int, int, int, int]]:
+    ux0 = uy0 = 10**9
+    ux1 = uy1 = -1
+    for im in frames:
+        a = im.getchannel("A")
+        mask = a.point(lambda v, t=alpha_min: 255 if v >= t else 0)
+        bb = mask.getbbox()
+        if bb:
+            ux0 = min(ux0, bb[0])
+            uy0 = min(uy0, bb[1])
+            ux1 = max(ux1, bb[2])
+            uy1 = max(uy1, bb[3])
+    if ux1 <= ux0 or uy1 <= uy0:
+        return None
+    return ux0, uy0, ux1, uy1
+
+
+def _prepare_pet_export_frames(
+    rgba_frames: Sequence[Image.Image],
+    *,
+    target_size: int = 512,
+    auto_crop: bool = True,
+) -> List[Image.Image]:
+    if not rgba_frames:
+        return []
+    tsize = max(160, min(1024, int(target_size or 512)))
+    src_w, src_h = rgba_frames[0].size
+
+    if auto_crop:
+        ubox = _union_alpha_bbox(rgba_frames, alpha_min=16)
+    else:
+        ubox = None
+
+    if ubox:
+        x0, y0, x1, y1 = ubox
+        bw = max(1, x1 - x0)
+        bh = max(1, y1 - y0)
+        pad_x = max(6, int(round(bw * 0.045)))
+        pad_y = max(6, int(round(bh * 0.045)))
+        cx0 = max(0, x0 - pad_x)
+        cy0 = max(0, y0 - pad_y)
+        cx1 = min(src_w, x1 + pad_x)
+        cy1 = min(src_h, y1 + pad_y)
+        cropped = [im.crop((cx0, cy0, cx1, cy1)) for im in rgba_frames]
+    else:
+        cropped = list(rgba_frames)
+
+    cw0, ch0 = cropped[0].size
+    max_side = max(cw0, ch0)
+    if max_side <= 0:
+        return cropped
+    scale = tsize / float(max_side)
+    new_w = max(32, int(round(cw0 * scale)))
+    new_h = max(32, int(round(ch0 * scale)))
+    if (new_w, new_h) == (cw0, ch0):
+        return cropped
+    return [im.resize((new_w, new_h), Image.Resampling.LANCZOS) for im in cropped]
+
+
+def _encode_gif_frame(
+    im: Image.Image,
+    *,
+    bg_mode: str = "transparent",
+    alpha_threshold: int = 64,
+) -> Tuple[Image.Image, Optional[int]]:
+    rgba = im.convert("RGBA")
+    solid = _BG_SOLID_COLORS.get(bg_mode)
+    if solid is not None:
+        bg = Image.new("RGBA", rgba.size, solid)
+        comp = Image.alpha_composite(bg, rgba).convert("RGB")
+        # 256-color full palette with Floyd-Steinberg dithering keeps glowing VFX gradients super smooth
+        q = comp.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.FLOYDSTEINBERG)
+        return q, None
+
+    # Transparent GIF89a: 255 colors + dedicated index 255 transparency, clean anti-halo matte
+    alpha = rgba.getchannel("A")
+    mask = alpha.point(lambda a, t=alpha_threshold: 255 if a < t else 0)
+    matte = Image.new("RGBA", rgba.size, (242, 244, 248, 255))
+    comp = Image.alpha_composite(matte, rgba).convert("RGB")
+    q = comp.quantize(colors=255, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+    q.paste(255, mask=mask)
+    return q, 255
+
+
+def export_pet_anim_gif(
+    data_root: str,
+    frames_b64: Sequence[str],
+    *,
+    fps: int = 24,
+    filename_prefix: str = "pet",
+    target_size: int = 512,
+    bg_mode: str = "transparent",
+    auto_crop: bool = True,
+    alpha_threshold: int = 64,
+    out_subdir: str = "pet_gifs",
+) -> Dict[str, Any]:
+    """Encode rendered pet animation RGBA frames into a crisp looping GIF (transparent or solid bg)."""
+    if not frames_b64:
+        raise RuntimeError("没有收到任何动画帧数据")
+    fps_clamped = max(5, min(50, int(fps or 24)))
+    # GIF delay granularity is 10ms (centiseconds)
+    duration_ms = max(20, int(round(1000.0 / fps_clamped / 10.0) * 10))
+    bg_norm = bg_mode if bg_mode in ("transparent", "dark", "light") else "transparent"
+    a_thr = max(12, min(200, int(alpha_threshold or 64)))
+
+    rgba_frames: List[Image.Image] = []
+    for raw_b64 in frames_b64:
+        raw = _decode_png_data_url(raw_b64)
+        with Image.open(io.BytesIO(raw)) as im0:
+            rgba_frames.append(im0.convert("RGBA"))
+
+    prepared = _prepare_pet_export_frames(
+        rgba_frames,
+        target_size=int(target_size or 512),
+        auto_crop=bool(auto_crop),
+    )
+    encoded = [_encode_gif_frame(im, bg_mode=bg_norm, alpha_threshold=a_thr) for im in prepared]
+    pil_frames = [x[0] for x in encoded]
+    trans_idx = encoded[0][1]
+
+    subdir = out_subdir or "pet_gifs"
+    out_dir = os.path.join(os.path.abspath(data_root), "exports", subdir)
+    os.makedirs(out_dir, exist_ok=True)
+    safe_prefix = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]+", "_", filename_prefix or "pet").strip("_") or "pet"
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = f"{safe_prefix}_{ts}.gif"
+    out_path = os.path.join(out_dir, fname)
+
+    buf = io.BytesIO()
+    save_kwargs: Dict[str, Any] = {
+        "format": "GIF",
+        "save_all": True,
+        "append_images": pil_frames[1:],
+        "duration": duration_ms,
+        "loop": 0,
+        "disposal": 2,
+        "optimize": False,
+    }
+    if trans_idx is not None:
+        save_kwargs["transparency"] = trans_idx
+    pil_frames[0].save(buf, **save_kwargs)
+    gif_bytes = buf.getvalue()
+    ge.atomic_write_bytes(out_path, gif_bytes)
+
+    return {
+        "file": out_path,
+        "filename": fname,
+        "out_dir": out_dir,
+        "url": f"/api/exported_media/{subdir}/{fname}",
+        "frames": len(pil_frames),
+        "fps": fps_clamped,
+        "duration_ms": duration_ms,
+        "bg_mode": bg_norm,
+        "size_bytes": len(gif_bytes),
+        "width": pil_frames[0].width,
+        "height": pil_frames[0].height,
+    }
+
+
+def export_pet_anim_png(
+    data_root: str,
+    frame_b64: str,
+    *,
+    filename_prefix: str = "pet",
+    target_size: int = 720,
+    bg_mode: str = "transparent",
+    auto_crop: bool = True,
+    out_subdir: str = "pet_gifs",
+) -> Dict[str, Any]:
+    """Save a crisp tightly-cropped PNG snapshot from the pet animation preview."""
+    if not frame_b64:
+        raise RuntimeError("没有收到快照帧数据")
+    bg_norm = bg_mode if bg_mode in ("transparent", "dark", "light") else "transparent"
+    raw = _decode_png_data_url(frame_b64)
+    with Image.open(io.BytesIO(raw)) as im0:
+        prepared = _prepare_pet_export_frames(
+            [im0.convert("RGBA")],
+            target_size=int(target_size or 720),
+            auto_crop=bool(auto_crop),
+        )
+        im = prepared[0]
+        solid = _BG_SOLID_COLORS.get(bg_norm)
+        if solid is not None:
+            bg = Image.new("RGBA", im.size, solid)
+            im = Image.alpha_composite(bg, im)
+
+        subdir = out_subdir or "pet_gifs"
+        out_dir = os.path.join(os.path.abspath(data_root), "exports", subdir)
+        os.makedirs(out_dir, exist_ok=True)
+        safe_prefix = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]+", "_", filename_prefix or "pet").strip("_") or "pet"
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fname = f"{safe_prefix}_{ts}.png"
+        out_path = os.path.join(out_dir, fname)
+
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        ge.atomic_write_bytes(out_path, png_bytes)
+        return {
+            "file": out_path,
+            "filename": fname,
+            "out_dir": out_dir,
+            "url": f"/api/exported_media/{subdir}/{fname}",
+            "bg_mode": bg_norm,
+            "size_bytes": len(png_bytes),
+            "width": im.width,
+            "height": im.height,
+        }

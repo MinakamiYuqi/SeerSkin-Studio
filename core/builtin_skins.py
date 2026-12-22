@@ -166,9 +166,9 @@ def render_builtin_atlas_png_bytes(
     game_root: str,
     data_root: str,
     skin_id: str,
-    max_dim: int = 2048,
+    max_dim: int = 0,
 ) -> Tuple[bytes, float]:
-    """Return scaled PNG bytes for live Canvas animation preview without touching game files."""
+    """Return lossless native-res (or max_dim-capped) PNG bytes for live WebGL/Canvas animation preview."""
     _, _, atlas_im, _ = build_builtin_patched_atlas(game_root, data_root, skin_id)
     orig_w, orig_h = atlas_im.size
     scale = 1.0
@@ -179,7 +179,7 @@ def render_builtin_atlas_png_bytes(
             Image.Resampling.LANCZOS,
         )
     buf = io.BytesIO()
-    atlas_im.save(buf, format="PNG", compress_level=3)
+    atlas_im.save(buf, format="PNG", compress_level=1)
     return buf.getvalue(), scale
 
 

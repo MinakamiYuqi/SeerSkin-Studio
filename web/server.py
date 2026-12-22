@@ -160,7 +160,7 @@ class StudioController:
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.5.0",
+            "version": "1.5.1",
             "browser_mode": bool(self.browser_mode),
             "game_root": self.game_root,
             "game_root_valid": valid,
@@ -662,6 +662,50 @@ class StudioController:
         return anim_p.extract_pet_animation_data(
             self.game_root, pid, data_root=self.engine.data_root
         )
+
+    def api_pet_export_gif(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        frames = payload.get("frames") or []
+        fps = int(payload.get("fps", 24) or 24)
+        prefix = str(payload.get("filename_prefix", "pet")).strip() or "pet"
+        target_size = int(payload.get("target_size", 512) or 512)
+        bg_mode = str(payload.get("bg_mode", "transparent") or "transparent").strip()
+        auto_crop = bool(payload.get("auto_crop", True))
+        alpha_threshold = int(payload.get("alpha_threshold", 64) or 64)
+        res = anim_p.export_pet_anim_gif(
+            self.engine.data_root,
+            frames,
+            fps=fps,
+            filename_prefix=prefix,
+            target_size=target_size,
+            bg_mode=bg_mode,
+            auto_crop=auto_crop,
+            alpha_threshold=alpha_threshold,
+            out_subdir="pet_gifs",
+        )
+        bg_lbl = {"transparent": "透明底", "dark": "深色底", "light": "浅色底"}.get(res["bg_mode"], res["bg_mode"])
+        self.log(
+            f"[动画GIF] 已导出：{res['filename']}（{res['width']}×{res['height']} / {res['frames']} 帧 / "
+            f"{res['fps']} FPS / {bg_lbl} / {max(1, res['size_bytes'] // 1024)} KB）"
+        )
+        return res
+
+    def api_pet_export_png(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        frame = str(payload.get("frame", "")).strip()
+        prefix = str(payload.get("filename_prefix", "pet")).strip() or "pet"
+        target_size = int(payload.get("target_size", 720) or 720)
+        bg_mode = str(payload.get("bg_mode", "transparent") or "transparent").strip()
+        auto_crop = bool(payload.get("auto_crop", True))
+        res = anim_p.export_pet_anim_png(
+            self.engine.data_root,
+            frame,
+            filename_prefix=prefix,
+            target_size=target_size,
+            bg_mode=bg_mode,
+            auto_crop=auto_crop,
+            out_subdir="pet_gifs",
+        )
+        self.log(f"[动画快照] 已导出 PNG：{res['filename']}（{res['width']}×{res['height']}）")
+        return res
 
     def api_pet_videos(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         if not ge.is_valid_game_root(self.game_root):
@@ -2318,6 +2362,7 @@ def start_local_server(
                 "/static/sumo_studio.js",
                 "/static/littlehero_studio.js",
                 "/static/swf_studio.js",
+                "/static/pet_anim_hd.js",
             ):
                 static_map = {
                     "/favicon.ico": ("icon.ico", "image/x-icon"),
@@ -2339,6 +2384,10 @@ def start_local_server(
                         "swf_studio.js",
                         "application/javascript; charset=utf-8",
                     ),
+                    "/static/pet_anim_hd.js": (
+                        "pet_anim_hd.js",
+                        "application/javascript; charset=utf-8",
+                    ),
                 }
                 fname, ct_type = static_map[path]
                 fp = os.path.join(ge.resource_root(), "web", "static", fname)
@@ -2350,11 +2399,44 @@ def start_local_server(
                     self.send_header("Content-Length", str(len(data)))
                     self.send_header(
                         "Cache-Control",
-                        "no-store" if fname.endswith("_studio.js") else "public, max-age=3600",
+                        "no-store" if fname.endswith(".js") and not fname.startswith("vendor") else "public, max-age=3600",
                     )
                     self.end_headers()
                     self.wfile.write(data)
                     return
+
+            if path.startswith("/api/exported_media/"):
+                rest = unquote(path[len("/api/exported_media/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2 or segs[0] not in ("pet_gifs", "sumo_gifs", "lh_gifs"):
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid media path")
+                    return
+                subdir, fn = segs[0], os.path.basename(segs[1])
+                fp = os.path.join(ctrl.engine.data_root, "exports", subdir, fn)
+                if not fn or not os.path.isfile(fp):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                qs = parse_qs(urlparse(self.path).query)
+                is_dl = (qs.get("download") or ["0"])[0] in ("1", "true", "yes")
+                ext = os.path.splitext(fn)[1].lower()
+                ct_type = "image/gif" if ext == ".gif" else ("image/png" if ext == ".png" else "application/octet-stream")
+                with open(fp, "rb") as f:
+                    data = f.read()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ct_type)
+                self.send_header("Content-Length", str(len(data)))
+                if is_dl:
+                    from urllib.parse import quote as _url_quote
+                    self.send_header(
+                        "Content-Disposition",
+                        f"attachment; filename=\"export{ext}\"; filename*=UTF-8''{_url_quote(fn)}",
+                    )
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
 
             if path.startswith("/api/swf/bundle_atlas/"):
                 bn = os.path.basename(unquote(path[len("/api/swf/bundle_atlas/") :]).strip("/"))
@@ -2364,8 +2446,13 @@ def start_local_server(
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                qs = parse_qs(urlparse(self.path).query)
                 try:
-                    png_bytes, scale = anim_p.render_bundle_atlas_png_bytes(fp, max_dim=2048)
+                    req_max_dim = max(0, min(16384, int((qs.get("max_dim") or ["0"])[0] or 0)))
+                except ValueError:
+                    req_max_dim = 0
+                try:
+                    png_bytes, scale = anim_p.render_bundle_atlas_png_bytes(fp, max_dim=req_max_dim)
                 except Exception as e:
                     self.send_response(HTTPStatus.NOT_FOUND)
                     self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -2781,13 +2868,17 @@ def start_local_server(
                 mode = (qs.get("mode") or ["live"])[0]
                 skin_id = (qs.get("skin_id") or [""])[0]
                 try:
+                    req_max_dim = max(0, min(16384, int((qs.get("max_dim") or ["0"])[0] or 0)))
+                except ValueError:
+                    req_max_dim = 0
+                try:
                     if mode == "builtin" and skin_id:
                         png_bytes, scale = bskins.render_builtin_atlas_png_bytes(
-                            ctrl.game_root, ctrl.engine.data_root, skin_id, max_dim=2048
+                            ctrl.game_root, ctrl.engine.data_root, skin_id, max_dim=req_max_dim
                         )
                     else:
                         png_bytes, scale = anim_p.render_pet_atlas_png_bytes(
-                            ctrl.game_root, ctrl.engine.data_root, pid_s, mode=mode, max_dim=2048
+                            ctrl.game_root, ctrl.engine.data_root, pid_s, mode=mode, max_dim=req_max_dim
                         )
                 except Exception as e:
                     self.send_response(HTTPStatus.NOT_FOUND)

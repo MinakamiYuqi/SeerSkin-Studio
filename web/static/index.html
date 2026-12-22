@@ -432,12 +432,17 @@ html, body {
 /* Animation Stage */
 .anim-stage-wrap {
   position: relative;
-  width: 100%; height: 470px;
+  width: 100%; height: 540px;
   border-radius: 12px;
   border: 1px solid var(--border);
   overflow: hidden;
   cursor: grab;
+  transition: height 0.18s ease;
   background: radial-gradient(circle at 50% 62%, #1d2a44 0%, #0d1320 75%);
+}
+.anim-stage-wrap.expanded {
+  height: 74vh;
+  min-height: 540px;
 }
 .anim-stage-wrap:active { cursor: grabbing; }
 .anim-stage-wrap.bg-checker {
@@ -453,7 +458,7 @@ html, body {
 .anim-stage-wrap.bg-light {
   background: radial-gradient(circle at 50% 62%, #ffffff 0%, #e5ecf7 80%);
 }
-#anim-canvas { width: 100%; height: 100%; display: block; }
+#anim-canvas, #anim-gl-canvas { width: 100%; height: 100%; display: block; }
 .anim-hud {
   position: absolute; left: 12px; top: 10px;
   font-size: 11.5px; color: #dbe7ff;
@@ -465,6 +470,20 @@ html, body {
 .anim-controls {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   margin-top: 12px;
+}
+.anim-export-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 12px; padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.anim-export-result {
+  display: none; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 10px; padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(20, 184, 166, 0.08);
+  border: 1px solid rgba(20, 184, 166, 0.35);
 }
 .anim-slider { flex: 1; min-width: 160px; accent-color: var(--accent); cursor: pointer; }
 
@@ -621,6 +640,7 @@ html, body {
 }
 </style>
 <script src="/static/vendor/spine-webgl-4.0.js"></script>
+<script src="/static/pet_anim_hd.js"></script>
 </head>
 <body>
 <div class="shell">
@@ -1204,6 +1224,11 @@ html, body {
             <button class="btn btn-primary" id="btn-load-anim" onclick="loadPetAnim('live')">▶️ 加载游戏当前动画</button>
             <button class="btn btn-teal" onclick="loadPetAnim('parts')">🧪 试看工坊已改部件（不写游戏）</button>
             <div style="margin-left:auto" class="row">
+              <select class="input" id="anim-quality" style="width:128px;padding:5px 8px;font-size:12px" title="图集渲染画质（超清原画将按原始 4K/8K 图集 + WebGL Mipmap 渲染）" onchange="onAnimQualityChange()">
+                <option value="0" selected>✨ 超清原画</option>
+                <option value="4096">⚡ 均衡 (4K)</option>
+                <option value="2048">🪶 省内存 (2K)</option>
+              </select>
               <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-sec);cursor:pointer">
                 <input type="checkbox" id="chk-anim-fit-seq" checked onchange="drawAnimFrame()" /> 适配动作全景
               </label>
@@ -1211,6 +1236,7 @@ html, body {
               <button class="btn btn-sm" onclick="setAnimBg('checker')">🏁 网格</button>
               <button class="btn btn-sm" onclick="setAnimBg('light')">☀️ 浅色</button>
               <button class="btn btn-sm" onclick="resetAnimCamera()">🎯 居中</button>
+              <button class="btn btn-sm" id="btn-anim-expand" onclick="toggleAnimStageExpand()">⛶ 放大</button>
             </div>
           </div>
 
@@ -1219,6 +1245,7 @@ html, body {
           <div class="filter-tabs" id="anim-seq-tabs" style="margin-bottom:12px;flex-wrap:wrap"></div>
 
           <div class="anim-stage-wrap" id="anim-stage">
+            <canvas id="anim-gl-canvas" style="display:none"></canvas>
             <canvas id="anim-canvas"></canvas>
             <canvas id="anim-spine-canvas" style="display:none;width:100%;height:100%"></canvas>
             <div class="anim-hud" id="anim-hud">输入精灵序号并点击「加载游戏当前动画」，或从图鉴/自制工坊直接跳转预览</div>
@@ -1238,6 +1265,30 @@ html, body {
               <option value="2">2.0x</option>
             </select>
           </div>
+
+          <div class="anim-export-bar">
+            <span style="font-size:12.5px;font-weight:700;color:var(--text)">🎞️ 动图导出</span>
+            <select class="input" id="anim-gif-bg" style="width:170px;padding:5px 8px;font-size:12px" title="带半透明炫光大招推荐选深色炫光底，发QQ/微信表情包选透明底">
+              <option value="transparent" selected>🏁 透明底（表情包推荐）</option>
+              <option value="dark">🌌 深色底（光效更炫）</option>
+              <option value="light">☀️ 浅色纯白底</option>
+            </select>
+            <select class="input" id="anim-gif-size" style="width:128px;padding:5px 8px;font-size:12px" title="导出 GIF / PNG 的最长边分辨率（自动紧裁留白）">
+              <option value="320">320px 轻量</option>
+              <option value="480">480px 表情包</option>
+              <option value="640" selected>640px 高清</option>
+              <option value="800">800px 超清</option>
+            </select>
+            <select class="input" id="anim-gif-fps" style="width:112px;padding:5px 8px;font-size:12px" title="导出 GIF 帧率">
+              <option value="15">15 FPS 省体积</option>
+              <option value="20">20 FPS 均衡</option>
+              <option value="24" selected>24 FPS 原速</option>
+              <option value="30">30 FPS 丝滑</option>
+            </select>
+            <button class="btn btn-sm btn-primary" id="btn-anim-export-gif" onclick="exportCurrentPetGif()">🎞️ 导出当前动作 GIF</button>
+            <button class="btn btn-sm" id="btn-anim-export-png" onclick="exportCurrentPetPng()">📸 当前帧 PNG</button>
+          </div>
+          <div class="anim-export-result" id="anim-export-result"></div>
 
           <div id="anim-video-panel" style="display:none;margin-top:16px;padding:14px;border-radius:12px;background:var(--bg);border:1px solid var(--border)">
             <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
@@ -2201,7 +2252,7 @@ html, body {
           <div class="notice-banner-box" style="max-height:220px">
             <img src="/static/notice_banner.jpg" alt="SeerSkin Studio 公告配图" />
             <div class="notice-banner-overlay">
-              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.5.0</div>
+              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.5.1</div>
               <div style="font-size:20px;font-weight:800;color:#fff;margin-bottom:6px">公告与联合制作说明</div>
               <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">联合制作：<b style="color:#fde68a">Minakami佑栖</b> × <b style="color:#c4b5fd">哈基米（Gemini）</b></div>
               <div>
@@ -2258,7 +2309,7 @@ html, body {
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.5.0</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.5.1</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -2268,7 +2319,7 @@ html, body {
     </div>
     <div class="notice-body">
       <ul class="notice-list">
-        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.5.0 重磅上线「🌐 官服 F 端一键拉取 · 老精灵 8K 矢量高清重制 &amp; 绝版空壳复活」与「🎭 玩家自制 SWF 云端皮肤库」</b>：工坊新增 23 款台服未和谐与怀旧玩家自制 SWF 展板浏览器（按需从 Git 下载并校验 SHA-256），同时支持图鉴卡片直接发起复活（✨）、8K 高清重制（💎）或跳转已迁真身（↪），搭配匿名时间轴命中帧自动识别、官服站位自动对齐与宽屏全屏幕布延展！</li>
+        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.5.1 全面升级动画实时预览至游戏同款 WebGL 超清渲染并新增全动作 GIF / PNG 导出</b>：解除 2048 缩图限制直出原生 4K / 8K 图集，支持三线性 Mipmap + 16x 各向异性过滤 + 2x 超采样 + Stencil 遮罩与染色还原，FTRuntime / Spine 4.0 全模式一键导出透明底/深色炫光底高清动图与快照；同时保留 <b>v1.5.0 官服 F 端 SWF 8K 矢量重制/复活与 23 款玩家自制 SWF 云端皮肤库</b>！</li>
         <li><b>全玩法覆盖</b>：现已全面支持<b>精灵换肤与自制工坊（含次世代 SkillTimeline Spine 4.0 预览/拆件与 1080p 技能演出视频替换）</b>、<b>🍡 苏摩大作战总骨架 68 只全员自定义贴图与按部位拆件工坊（含全部 12 只新苏摩与多页贴图）</b>、<b>老版独立团子动态 Spine / 大作战立绘换肤</b>，以及<b>🃏 群星牌 3D 棋盘 / 24 位小小精灵 / 410 张卡面与异画 / 55 位赛尔换肤</b>！</li>
         <li><b>彩蛋皮肤合集</b>：「🎨 自制皮肤工坊 → ✨ 作者自制」内置 3 款自制奶龙联动皮肤（东辉 / 盖亚 / 嬴政），欢迎先试看动画再一键体验！</li>
         <li><b>使用提醒</b>：写入皮肤前请先关闭赛尔号客户端，替换完成后重启游戏生效；若游戏周更重置清单，可在「📦 已生效 &amp; 方案」一键重施。</li>
@@ -3095,6 +3146,10 @@ const ANIM_STATE = {
   panX: 0,
   panY: 0,
   mode: "live",
+  builtinSkinId: "",
+  builtinTitle: "",
+  bundleName: "",
+  bundleTitle: "",
   videoPid: "",
   lastTs: 0,
   rafId: null,
@@ -3102,6 +3157,31 @@ const ANIM_STATE = {
   dragX: 0,
   dragY: 0,
 };
+
+let PET_FT_GL = null;
+function ensureFTGL() {
+  if (PET_FT_GL !== null) return PET_FT_GL;
+  const glCanvas = document.getElementById("anim-gl-canvas");
+  if (glCanvas && window.PetAnimHD && window.PetAnimHD.FTRuntimeWebGLRenderer) {
+    PET_FT_GL = new window.PetAnimHD.FTRuntimeWebGLRenderer(glCanvas);
+  }
+  return PET_FT_GL;
+}
+
+function getAnimRenderScale() {
+  return (window.PetAnimHD && window.PetAnimHD.getRenderScale)
+    ? window.PetAnimHD.getRenderScale()
+    : Math.max(window.devicePixelRatio || 1, 2);
+}
+
+function getAnimAtlasMaxDim() {
+  const sel = document.getElementById("anim-quality");
+  const req = parseInt((sel && sel.value) || "0", 10) || 0;
+  const ftgl = ensureFTGL();
+  const gpuCap = (ftgl && ftgl.ready && ftgl.maxTextureSize) ? ftgl.maxTextureSize : 8192;
+  if (req > 0) return Math.min(req, gpuCap);
+  return gpuCap;
+}
 
 // Spine 4.0 WebGL Player for SkillTimeline pets (e.g. #1400871 / #2900871 / #4000 / #1400837)
 const PET_SPINE = {
@@ -3252,12 +3332,16 @@ const PET_SPINE = {
           if (this.atlas) {
             const page = this.atlas.pages.find(p => p.name === pn);
             if (page) {
-              const tex = new spine.GLTexture(this.gl, img, false);
+              const canMip = ((img.naturalWidth & (img.naturalWidth - 1)) === 0) && ((img.naturalHeight & (img.naturalHeight - 1)) === 0);
+              const tex = new spine.GLTexture(this.gl, img, canMip);
               if (page.width > 0 && page.height > 0) {
                 const pw = page.width, ph = page.height;
                 tex.getImage = () => ({ width: pw, height: ph });
               }
               page.setTexture(tex);
+              if (window.PetAnimHD && window.PetAnimHD.boostSpineTexture) {
+                window.PetAnimHD.boostSpineTexture(this.gl, tex, img);
+              }
               this._refreshMeshUVsForPage(pn);
             }
           }
@@ -3304,12 +3388,12 @@ const PET_SPINE = {
     gl.clear(gl.COLOR_BUFFER_BIT);
     const { x, y, w, h } = this.bounds;
     const aspect = W / Math.max(1, H);
-    const pad = 1.24;
+    const pad = 1.18;
     const viewH = Math.max(h * pad, (w * pad) / aspect) / Math.max(0.2, ANIM_STATE.zoom);
     const viewW = viewH * aspect;
-    const dpr = window.devicePixelRatio || 1;
-    const panWorldX = (ANIM_STATE.panX * dpr / Math.max(1, W)) * viewW;
-    const panWorldY = (ANIM_STATE.panY * dpr / Math.max(1, H)) * viewH;
+    const rScale = getAnimRenderScale();
+    const panWorldX = (ANIM_STATE.panX * rScale / Math.max(1, W)) * viewW;
+    const panWorldY = (ANIM_STATE.panY * rScale / Math.max(1, H)) * viewH;
     this.mvp.ortho2d(x - panWorldX - viewW * 0.5, y + panWorldY - viewH * 0.5, viewW, viewH);
 
     this.shader.bind();
@@ -3340,16 +3424,60 @@ const BLEND_TO_CANVAS = {
 function resizeAnimCanvas() {
   const stage = document.getElementById("anim-stage");
   const canvas = document.getElementById("anim-canvas");
+  const glCanvas = document.getElementById("anim-gl-canvas");
   const spCanvas = document.getElementById("anim-spine-canvas");
   if (!stage) return;
   const rect = stage.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
+  const rScale = getAnimRenderScale();
   if (rect.width > 0 && rect.height > 0) {
-    const rw = Math.round(rect.width * dpr);
-    const rh = Math.round(rect.height * dpr);
+    const rw = Math.round(rect.width * rScale);
+    const rh = Math.round(rect.height * rScale);
     if (canvas) { canvas.width = rw; canvas.height = rh; }
+    if (glCanvas) { glCanvas.width = rw; glCanvas.height = rh; }
     if (spCanvas) { spCanvas.width = rw; spCanvas.height = rh; }
   }
+}
+
+function toggleAnimStageExpand() {
+  const stage = document.getElementById("anim-stage");
+  const btn = document.getElementById("btn-anim-expand");
+  if (!stage) return;
+  const exp = stage.classList.toggle("expanded");
+  if (btn) btn.textContent = exp ? "🗗 还原" : "⛶ 放大";
+  setTimeout(() => { resizeAnimCanvas(); drawAnimFrame(); }, 200);
+}
+
+function onAnimQualityChange() {
+  if (!ANIM_STATE.data || ANIM_STATE.kind === "SPINE4") return;
+  if (ANIM_STATE.mode === "swf_bundle" && ANIM_STATE.bundleName) {
+    loadCustomBundleAnim(ANIM_STATE.bundleName, ANIM_STATE.bundleTitle);
+  } else {
+    loadPetAnim(ANIM_STATE.mode || "live", ANIM_STATE.builtinSkinId, ANIM_STATE.builtinTitle);
+  }
+}
+
+function exportCurrentPetGif() {
+  if (!window.PetAnimHD) return toast("导出模块未就绪", true);
+  return window.PetAnimHD.exportGif({
+    animState: ANIM_STATE,
+    petSpine: PET_SPINE,
+    ftGL: PET_FT_GL,
+    nameMap: NAME_MAP,
+    api,
+    toast,
+  });
+}
+
+function exportCurrentPetPng() {
+  if (!window.PetAnimHD) return toast("导出模块未就绪", true);
+  return window.PetAnimHD.exportPng({
+    animState: ANIM_STATE,
+    petSpine: PET_SPINE,
+    ftGL: PET_FT_GL,
+    nameMap: NAME_MAP,
+    api,
+    toast,
+  });
 }
 
 function setAnimBg(mode) {
@@ -3416,6 +3544,7 @@ async function loadCustomBundleAnim(bundleName, title = "") {
   try {
     const data = await api("swf_preview_data", { bundle_name: bundleName });
     const ftCanvas = document.getElementById("anim-canvas");
+    const glCanvas = document.getElementById("anim-gl-canvas");
     const spCanvas = document.getElementById("anim-spine-canvas");
     if (!data.supported) {
       ANIM_STATE.data = null;
@@ -3428,6 +3557,10 @@ async function loadCustomBundleAnim(bundleName, title = "") {
     ANIM_STATE.data = data;
     ANIM_STATE.kind = "FTRUNTIME";
     ANIM_STATE.mode = "swf_bundle";
+    ANIM_STATE.bundleName = bundleName;
+    ANIM_STATE.bundleTitle = title || "";
+    ANIM_STATE.builtinSkinId = "";
+    ANIM_STATE.builtinTitle = "";
     ANIM_STATE.seqIdx = 0;
     ANIM_STATE.frameFloat = 0;
     ANIM_STATE.playing = true;
@@ -3440,19 +3573,27 @@ async function loadCustomBundleAnim(bundleName, title = "") {
     renderAnimFormBar([], "");
     resizeAnimCanvas();
     spCanvas.style.display = "none";
-    ftCanvas.style.display = "block";
     const img = new Image();
-    const atlasUrl = `/api/swf/bundle_atlas/${encodeURIComponent(bundleName)}?t=${Date.now()}`;
+    const maxDim = getAnimAtlasMaxDim();
+    const atlasUrl = `/api/swf/bundle_atlas/${encodeURIComponent(bundleName)}?max_dim=${maxDim}&t=${Date.now()}`;
     await new Promise((resolve, reject) => {
       img.onload = resolve;
       img.onerror = () => reject(new Error("自定义模型图集加载失败"));
       img.src = atlasUrl;
     });
     ANIM_STATE.atlasImg = img;
+    const ftgl = ensureFTGL();
+    if (ftgl && ftgl.ready && ftgl.uploadAtlas(img)) {
+      ftCanvas.style.display = "none";
+      if (glCanvas) glCanvas.style.display = "block";
+    } else {
+      if (glCanvas) glCanvas.style.display = "none";
+      ftCanvas.style.display = "block";
+    }
     renderAnimSeqTabs();
     selectAnimSeq(0);
     startAnimLoop();
-    toast(`已加载成品预览（${data.sequences.length} 个动作，${Math.round(data.fps)} FPS）`);
+    toast(`已加载高清成品预览（${img.naturalWidth}×${img.naturalHeight}，${data.sequences.length} 个动作）`);
   } catch (e) {
     document.getElementById("anim-hud").textContent = "加载失败：" + e.message;
     toast(e.message, true);
@@ -3498,6 +3639,7 @@ async function loadPetAnim(mode = "live", builtinSkinId = "", builtinTitle = "")
     const data = await api("pet_anim_data", { pid });
     updateAnimVideoPanel(pid, data.video);
     const ftCanvas = document.getElementById("anim-canvas");
+    const glCanvas = document.getElementById("anim-gl-canvas");
     const spCanvas = document.getElementById("anim-spine-canvas");
 
     if (!data.supported) {
@@ -3512,6 +3654,10 @@ async function loadPetAnim(mode = "live", builtinSkinId = "", builtinTitle = "")
     ANIM_STATE.data = data;
     ANIM_STATE.kind = data.kind || "FTRUNTIME";
     ANIM_STATE.mode = mode;
+    ANIM_STATE.builtinSkinId = builtinSkinId || "";
+    ANIM_STATE.builtinTitle = builtinTitle || "";
+    ANIM_STATE.bundleName = "";
+    ANIM_STATE.bundleTitle = "";
     ANIM_STATE.seqIdx = 0;
     ANIM_STATE.frameFloat = 0;
     ANIM_STATE.playing = true;
@@ -3529,6 +3675,7 @@ async function loadPetAnim(mode = "live", builtinSkinId = "", builtinTitle = "")
 
     if (data.kind === "SPINE4") {
       ftCanvas.style.display = "none";
+      if (glCanvas) glCanvas.style.display = "none";
       spCanvas.style.display = "block";
       ANIM_STATE.atlasImg = null;
       await PET_SPINE.load(data, mode);
@@ -3538,26 +3685,34 @@ async function loadPetAnim(mode = "live", builtinSkinId = "", builtinTitle = "")
       renderAnimSeqTabs();
       selectAnimSeq(curIdx);
       startAnimLoop();
-      toast(`已加载 Spine 4.0 精灵 #${pid}（${anims.length} 个动作）`);
+      toast(`已加载 Spine 4.0 精灵 #${pid}（${anims.length} 个动作，Mipmap 超采高清）`);
       return;
     }
 
-    // FTRuntime Canvas path
+    // FTRuntime WebGL (primary) / Canvas 2D (fallback) path
     spCanvas.style.display = "none";
-    ftCanvas.style.display = "block";
     const img = new Image();
     const extra = (mode === "builtin" && builtinSkinId) ? `&skin_id=${encodeURIComponent(builtinSkinId)}` : "";
-    const atlasUrl = `/api/pet_atlas/${encodeURIComponent(pid)}?mode=${encodeURIComponent(mode)}${extra}&t=${Date.now()}`;
+    const maxDim = getAnimAtlasMaxDim();
+    const atlasUrl = `/api/pet_atlas/${encodeURIComponent(pid)}?mode=${encodeURIComponent(mode)}${extra}&max_dim=${maxDim}&t=${Date.now()}`;
     await new Promise((resolve, reject) => {
       img.onload = resolve;
       img.onerror = () => reject(new Error("图集加载失败（请确认本地已缓存该精灵）"));
       img.src = atlasUrl;
     });
     ANIM_STATE.atlasImg = img;
+    const ftgl = ensureFTGL();
+    if (ftgl && ftgl.ready && ftgl.uploadAtlas(img)) {
+      ftCanvas.style.display = "none";
+      if (glCanvas) glCanvas.style.display = "block";
+    } else {
+      if (glCanvas) glCanvas.style.display = "none";
+      ftCanvas.style.display = "block";
+    }
     renderAnimSeqTabs();
     selectAnimSeq(0);
     startAnimLoop();
-    toast(`已加载 #${pid}（${data.sequences.length} 个动作，${Math.round(data.fps)} FPS）`);
+    toast(`已加载 #${pid}（${img.naturalWidth}×${img.naturalHeight}，${data.sequences.length} 个动作，${Math.round(data.fps)} FPS）`);
   } catch (e) {
     document.getElementById("anim-hud").textContent = "加载失败：" + e.message;
     toast(e.message, true);
@@ -3702,20 +3857,27 @@ function drawAnimFrame() {
     document.getElementById("anim-frame-label").textContent = `${curT.toFixed(2)}s / ${dur.toFixed(2)}s`;
     const pname = NAME_MAP[ANIM_STATE.data.pid] || ("#" + ANIM_STATE.data.pid);
     const aObj = (ANIM_STATE.data.animations || [])[ANIM_STATE.seqIdx];
+    const rScale = getAnimRenderScale();
     document.getElementById("anim-hud").textContent =
-      `${pname} (#${ANIM_STATE.data.pid}) · Spine 4.0 · ${aObj ? aObj.label : PET_SPINE.curAnim} · 缩放 ${Math.round(ANIM_STATE.zoom * 100)}%`;
+      `${pname} (#${ANIM_STATE.data.pid}) · Spine 4.0·Mipmap·${rScale.toFixed(1)}x · ${aObj ? aObj.label : PET_SPINE.curAnim} · 缩放 ${Math.round(ANIM_STATE.zoom * 100)}%`;
     return;
   }
-  const canvas = document.getElementById("anim-canvas");
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  const W = canvas.width, H = canvas.height;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, W, H);
 
   const data = ANIM_STATE.data;
   const img = ANIM_STATE.atlasImg;
-  if (!data || !img) return;
+  const ftgl = PET_FT_GL;
+  const useGL = !!(ftgl && ftgl.ready && ftgl.tex && ftgl.canvas);
+  const canvas = useGL ? ftgl.canvas : document.getElementById("anim-canvas");
+  if (!canvas) return;
+  const W = canvas.width, H = canvas.height;
+  if (!data || !img) {
+    if (!useGL) {
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+    }
+    return;
+  }
   const seq = data.sequences[ANIM_STATE.seqIdx];
   if (!seq || !seq.frames || !seq.frames.length) return;
 
@@ -3729,8 +3891,10 @@ function drawAnimFrame() {
     : (NAME_MAP[data.pid] || ("#" + data.pid));
   const hitMark = (seq.hit_frames || []).includes(fi) ? " · 💥命中帧" : "";
   const endMark = (fi === seq.frame_count - 1 && seq.has_end_label) ? " · 🏁action_end" : "";
+  const rScale = getAnimRenderScale();
+  const engineTag = useGL ? `${ftgl.getStatusTag()}·${rScale.toFixed(1)}x` : `Canvas2D·${img.naturalWidth}×${img.naturalHeight}·${rScale.toFixed(1)}x`;
   document.getElementById("anim-hud").textContent =
-    `${pname}${ANIM_STATE.mode === "swf_bundle" ? "" : " (#" + data.pid + ")"} · ${seq.label} · 第 ${fi + 1}/${seq.frame_count} 帧${hitMark}${endMark} · ${Math.round(data.fps)} FPS · 缩放 ${Math.round(ANIM_STATE.zoom * 100)}%`;
+    `${pname}${ANIM_STATE.mode === "swf_bundle" ? "" : " (#" + data.pid + ")"} · ${seq.label} · 第 ${fi + 1}/${seq.frame_count} 帧${hitMark}${endMark} · ${Math.round(data.fps)} FPS · ${engineTag} · 缩放 ${Math.round(ANIM_STATE.zoom * 100)}%`;
 
   // Compute world-to-canvas camera (auto-fit current action bounds or standby bounds)
   const fitSeq = document.getElementById("chk-anim-fit-seq") && document.getElementById("chk-anim-fit-seq").checked;
@@ -3739,13 +3903,20 @@ function drawAnimFrame() {
   const bh = Math.max(0.5, maxY - minY);
   const cx = (minX + maxX) * 0.5;
   const cy = (minY + maxY) * 0.5;
-  const baseScale = Math.min((W * 0.78) / bw, (H * 0.78) / bh);
+  const baseScale = Math.min((W * 0.84) / bw, (H * 0.84) / bh);
   const scale = baseScale * ANIM_STATE.zoom;
 
-  const dpr = window.devicePixelRatio || 1;
-  const camX = W * 0.5 + ANIM_STATE.panX * dpr - cx * scale;
-  const camY = H * 0.54 + ANIM_STATE.panY * dpr + cy * scale;
+  const camX = W * 0.5 + ANIM_STATE.panX * rScale - cx * scale;
+  const camY = H * 0.53 + ANIM_STATE.panY * rScale + cy * scale;
 
+  if (useGL) {
+    ftgl.renderFrame(data, quads, scale, camX, camY);
+    return;
+  }
+
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, W, H);
   const sScale = img.naturalWidth / data.tex_width;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
