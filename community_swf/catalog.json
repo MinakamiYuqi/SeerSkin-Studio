@@ -1,8 +1,8 @@
 {
-  "version": 1,
+  "version": 2,
   "repo": "MinakamiYuqi/SeerSkin-Studio",
   "branch": "main",
-  "updated_at": "2026-12-21",
+  "updated_at": "2026-12-22",
   "categories": [
     {
       "id": "taiwan",
@@ -1377,6 +1377,520 @@
         "纯矢量"
       ],
       "summary": "初代龙王哈莫怀旧造型，纯矢量曲线支持 2.0x 锐化重制。"
+    },
+    {
+      "id": "jiangxin_xumei",
+      "title": "【自制】匠心皮肤·旭美",
+      "original_filename": "【自制】匠心皮肤 旭美.swf",
+      "filename": "jiangxin_xumei.swf",
+      "preview": "jiangxin_xumei.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 4711980,
+      "sha256": "672acfc49be1cfd1a10bea295e3d37127f39df1c0bd5e80e0739ede47f1ef58f",
+      "target_pid": "",
+      "target_name": "",
+      "recommended_zoom": 1.5,
+      "total_frames": 344,
+      "fps": 24.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 36
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 109
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 102
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 89
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 309,
+      "morph_count": 0,
+      "bitmap_count": 287,
+      "sound_count": 0,
+      "filter_hits": 14,
+      "is_bitmap_heavy": true,
+      "tags": [
+        "匠心系列",
+        "整活自制",
+        "全动作"
+      ],
+      "summary": "玩家自制匠心主题暗影少女魔改皮肤，附带铭文光环与专属旗帜特效，5 套完整战斗动作。",
+      "author": "小米饭"
+    },
+    {
+      "id": "jiangxin_daxu_couple",
+      "title": "【自制】匠心皮肤·大旭情侣皮",
+      "original_filename": "【自制】匠心皮肤 大旭情侣皮.swf",
+      "filename": "jiangxin_daxu_couple.swf",
+      "preview": "jiangxin_daxu_couple.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 1229373,
+      "sha256": "f3fe66b1482979f185d0bd66962a3f805d75aae6551bec6c7eb9cfc61e52c78c",
+      "target_pid": "",
+      "target_name": "",
+      "recommended_zoom": 1.5,
+      "total_frames": 336,
+      "fps": 23.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 24
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 125
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 94
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 85
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 230,
+      "morph_count": 0,
+      "bitmap_count": 46,
+      "sound_count": 0,
+      "filter_hits": 992,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "匠心系列",
+        "纯矢量",
+        "冰火双翼"
+      ],
+      "summary": "冰火双龙情侣主题自制皮肤，纯矢量为主、体积轻巧（1.17 MB），水火特效层次分明。",
+      "author": "小米饭"
+    },
+    {
+      "id": "donghui_chenrui",
+      "title": "天奔流·陈睿",
+      "original_filename": "天奔流·陈睿.swf",
+      "filename": "donghui_chenrui.swf",
+      "preview": "donghui_chenrui.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 5427578,
+      "sha256": "07564f1bdd5636556444d2f0efe4d3329756893e1d701ea042d6c2d08dc854c6",
+      "target_pid": "4422",
+      "target_name": "天奔流·东辉",
+      "recommended_zoom": 1.5,
+      "total_frames": 394,
+      "fps": 21.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 27
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 133
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 117
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 110
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 7
+        }
+      ],
+      "shape_count": 233,
+      "morph_count": 0,
+      "bitmap_count": 230,
+      "sound_count": 0,
+      "filter_hits": 240,
+      "is_bitmap_heavy": true,
+      "tags": [
+        "东辉整活",
+        "换脸魔改",
+        "高人气"
+      ],
+      "summary": "天奔流·东辉爆笑整活换脸皮肤，保留全套蓝焰奔流光环与 394 帧完整技能动作。",
+      "author": "小米饭"
+    },
+    {
+      "id": "jiangxin_shiyue_zhixu",
+      "title": "匠心·誓约之旭",
+      "original_filename": "匠心 誓约之旭.swf",
+      "filename": "jiangxin_shiyue_zhixu.swf",
+      "preview": "jiangxin_shiyue_zhixu.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 4553880,
+      "sha256": "8767026b341bc8b4f90d2138b33f20845aff06b957cd3e883199f59da0df81ac",
+      "target_pid": "",
+      "target_name": "",
+      "recommended_zoom": 1.5,
+      "total_frames": 401,
+      "fps": 24.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 34
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 107
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 117
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 91
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 7
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 45
+        }
+      ],
+      "shape_count": 172,
+      "morph_count": 0,
+      "bitmap_count": 172,
+      "sound_count": 0,
+      "filter_hits": 676,
+      "is_bitmap_heavy": true,
+      "tags": [
+        "匠心系列",
+        "国风屏风",
+        "含登场动画"
+      ],
+      "summary": "古风屏风坐姿红发书生造型，自带完整登场动画（共 6 动作 401 帧），细节考究。",
+      "author": "小米饭"
+    },
+    {
+      "id": "jiang_yilai",
+      "title": "匠伊莱",
+      "original_filename": "匠伊莱.swf",
+      "filename": "jiang_yilai.swf",
+      "preview": "jiang_yilai.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 1703238,
+      "sha256": "20807d1e4c50cfd7fd51f2dccea11e5b9a78ca5e0479c198ba847b96757fe2e8",
+      "target_pid": "4275",
+      "target_name": "命运之轮·莫伊莱",
+      "recommended_zoom": 1.5,
+      "total_frames": 340,
+      "fps": 23.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 24
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 135
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 91
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 82
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 123,
+      "morph_count": 0,
+      "bitmap_count": 62,
+      "sound_count": 0,
+      "filter_hits": 131,
+      "is_bitmap_heavy": true,
+      "tags": [
+        "匠心系列",
+        "时钟星环",
+        "莫伊莱"
+      ],
+      "summary": "命运之轮·莫伊莱匠心主题改模，金色大表盘星环配铭文光效，5 套动作完整流畅。",
+      "author": "小米饭"
+    },
+    {
+      "id": "longlong_jutuan",
+      "title": "龙龙剧团",
+      "original_filename": "龙龙剧团.swf",
+      "filename": "longlong_jutuan.swf",
+      "preview": "longlong_jutuan.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 659095,
+      "sha256": "ac2191965641a1f3232424994f022a152be2c8ba47833ba47b79661607f07f79",
+      "target_pid": "4157",
+      "target_name": "鳗鳗军团",
+      "recommended_zoom": 1.5,
+      "total_frames": 408,
+      "fps": 26.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 28
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 159
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 122
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 91
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 114,
+      "morph_count": 0,
+      "bitmap_count": 17,
+      "sound_count": 0,
+      "filter_hits": 5669,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "鳗鳗军团",
+        "纯矢量",
+        "爆笑整活"
+      ],
+      "summary": "鳗鳗军团爆笑整活魔改版，仅 643 KB 极速编译，26 FPS 408 帧丝滑动作。",
+      "author": "小米饭"
+    },
+    {
+      "id": "longhun_jiuqing",
+      "title": "【龙魂皮肤】九青元者",
+      "original_filename": "【龙魂皮肤】九青元者.swf",
+      "filename": "longhun_jiuqing.swf",
+      "preview": "longhun_jiuqing.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 3124115,
+      "sha256": "f769e814ee9f0bec85a14d51931488ea6693f07d99111fbd04553cec87a545c0",
+      "target_pid": "",
+      "target_name": "",
+      "recommended_zoom": 1.5,
+      "total_frames": 355,
+      "fps": 24.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 37
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 102
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 114
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 94
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 222,
+      "morph_count": 0,
+      "bitmap_count": 222,
+      "sound_count": 0,
+      "filter_hits": 14,
+      "is_bitmap_heavy": true,
+      "tags": [
+        "龙魂系列",
+        "重炮光翼",
+        "特效大皮"
+      ],
+      "summary": "龙魂主题重炮光翼银发女神自制皮肤，光束炮管与翼刃特效极具视觉冲击力。",
+      "author": "小米饭"
+    },
+    {
+      "id": "huanghun_hunyuan",
+      "title": "荒魂·混元天尊（荒神融合）",
+      "original_filename": "荒魂·混元天尊（荒神融合）.swf",
+      "filename": "huanghun_hunyuan.swf",
+      "preview": "huanghun_hunyuan.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 2357717,
+      "sha256": "8b4e25acd7f17fd85d461aefb461dbab6fbb190b60e541c61e7fff33cfde2595",
+      "target_pid": "3788",
+      "target_name": "混元天尊",
+      "recommended_zoom": 1.5,
+      "total_frames": 523,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 31
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 180
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 165
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 73
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "transform",
+          "label": "变形",
+          "frame_count": 66
+        }
+      ],
+      "shape_count": 465,
+      "morph_count": 1,
+      "bitmap_count": 42,
+      "sound_count": 0,
+      "filter_hits": 1742,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "混元天尊",
+        "纯矢量",
+        "黑红暗金",
+        "含变形"
+      ],
+      "summary": "黑红暗金炽焰风格混元天尊（荒神融合）魔改，纯矢量 465 部件且含变形共 6 动作 523 帧，压迫感拉满。"
+    },
+    {
+      "id": "jiangxin_jutuan",
+      "title": "匠心剧团",
+      "original_filename": "匠心剧团.swf",
+      "filename": "jiangxin_jutuan.swf",
+      "preview": "jiangxin_jutuan.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 811965,
+      "sha256": "bdb3fe679b87581fc79355383e66d8f7ea9e16a57f668b7651da2979ab97bb45",
+      "target_pid": "4157",
+      "target_name": "鳗鳗军团",
+      "recommended_zoom": 1.5,
+      "total_frames": 408,
+      "fps": 26.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 28
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 159
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 122
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 91
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 121,
+      "morph_count": 0,
+      "bitmap_count": 24,
+      "sound_count": 0,
+      "filter_hits": 5669,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "匠心系列",
+        "鳗鳗军团",
+        "纯矢量"
+      ],
+      "summary": "匠心主题鳗鳗军团魔改皮肤，792 KB 轻量化纯矢量，26 FPS 408 帧全动作支持。",
+      "author": "小米饭"
     }
   ]
 }

@@ -970,6 +970,24 @@ class SkinEngine:
                 avatar_src = ""
                 avatar_kind = "none"
 
+            # Verified F-end pure-vector SWF scope (100% HTTP 200 & 0 bitmap-heavy):
+            # Only legacy special/scrapped models in 5001..5599 and their migrated 15001..15599 counterparts
+            # suffer from low-res/black-face Unity auto-ports while having true pure-vector F-end SWFs.
+            # Known 404 exclusions in that range: 5146, 15036, 15498.
+            _is_legacy_vec_range = (5001 <= pid <= 5599) or (15001 <= pid <= 15599)
+            _is_fend_404 = pid in (5146, 15036, 15498)
+            _can_revive = bool(
+                is_empty_shell and not migrated_to and 5001 <= pid <= 5599 and not _is_fend_404
+            )
+            _can_remaster = bool(
+                p_hit
+                and has_anim
+                and not is_empty_shell
+                and model_kind != "skilltimeline"
+                and _is_legacy_vec_range
+                and not _is_fend_404
+            )
+
             items.append(
                 {
                     "id": pid_s,
@@ -993,17 +1011,9 @@ class SkinEngine:
                     "is_empty_shell": is_empty_shell,
                     "bundle_fsize": bundle_fsize,
                     "migrated_to": migrated_to,
-                    "can_flash_revive": bool(is_empty_shell and not migrated_to and pid < 10000),
-                    "can_flash_remaster": bool(
-                        p_hit and has_anim and not is_empty_shell and model_kind != "skilltimeline"
-                    ),
-                    "remaster_recommended": bool(
-                        p_hit
-                        and has_anim
-                        and not is_empty_shell
-                        and model_kind != "skilltimeline"
-                        and 0 < bundle_fsize < 2_500_000
-                    ),
+                    "can_flash_revive": _can_revive,
+                    "can_flash_remaster": _can_remaster,
+                    "remaster_recommended": _can_remaster,
                     "is_config_only": is_config_only,
                     "is_ui_flypet": is_ui_flypet,
                 }

@@ -132,14 +132,16 @@ html, body {
   display: flex; align-items: center; justify-content: space-between;
   padding: 0 22px; gap: 12px;
 }
-.topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+#topbar-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .path-badge {
   font-size: 12px; color: var(--text-sec);
   background: var(--bg-card); border: 1px solid var(--border);
   padding: 5px 10px; border-radius: 8px;
-  max-width: 440px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1;
 }
-.topbar-actions { display: flex; align-items: center; gap: 8px; }
+.topbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.topbar-actions .btn { white-space: nowrap; flex-shrink: 0; }
 
 .workspace {
   flex: 1; overflow-y: auto; padding: 20px 24px 24px;
@@ -638,9 +640,125 @@ html, body {
   background: var(--bg-card); border: 1px solid var(--border);
   border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.45);
 }
+
+/* Sidebar Groups & Beginner-friendly UX Polish */
+.nav-group-label {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px;
+  color: var(--text-muted); padding: 10px 10px 4px;
+  text-transform: uppercase; user-select: none;
+}
+.nav-group-label:first-child { padding-top: 2px; }
+.guide-strip {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 12px; margin-bottom: 12px; border-radius: 10px;
+  background: var(--accent-soft); border: 1px solid rgba(59, 130, 246, 0.25);
+  font-size: 12px; color: var(--text-sec);
+}
+.guide-strip b { color: var(--text); }
+.remaster-alert-bar {
+  display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-top: 12px; padding: 10px 14px; border-radius: 10px;
+  background: var(--amber-soft); border: 1px solid rgba(245, 158, 11, 0.45);
+  font-size: 12.5px; color: var(--text);
+}
+.adv-fold {
+  margin-top: 10px; border-radius: 10px; background: var(--bg);
+  border: 1px solid var(--border); padding: 7px 12px;
+}
+.adv-fold summary {
+  cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-sec);
+  user-select: none; list-style: none; display: flex; align-items: center; gap: 6px;
+}
+.adv-fold summary::-webkit-details-marker { display: none; }
+.adv-fold[open] summary { color: var(--text); margin-bottom: 10px; }
+.pet-card-subacts {
+  display: flex; gap: 5px; flex-wrap: wrap;
+  padding-top: 5px; border-top: 1px dashed var(--border);
+}
+.pet-card-subacts .btn-sm {
+  padding: 4px 8px; font-size: 11.5px; flex: 1; min-width: fit-content; justify-content: center;
+}
+.btn-warn {
+  background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.5); color: var(--amber);
+}
+.btn-warn:hover:not(:disabled) { filter: brightness(1.08); }
+.btn-ok {
+  background: var(--ok-soft); border-color: rgba(34, 197, 94, 0.45); color: var(--ok);
+}
+
+/* Universal PetPicker (Single & Multi-select Search) */
+.pet-picker-chips {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  margin-top: 7px; min-height: 0;
+}
+.pet-picker-chips:empty { display: none; margin-top: 0; }
+.pet-picker-empty { font-size: 11.5px; color: var(--text-muted); }
+.pet-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 6px 3px 4px; border-radius: 999px;
+  background: var(--bg-hover); border: 1px solid var(--border);
+  font-size: 12px; color: var(--text); max-width: 220px;
+}
+.pet-chip-ava {
+  width: 20px; height: 20px; border-radius: 50%; overflow: hidden;
+  background: var(--bg-card); flex-shrink: 0; display: grid; place-items: center;
+}
+.pet-chip-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pet-chip-txt {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600;
+}
+.pet-chip-txt em { font-style: normal; font-weight: 500; color: var(--text-sec); font-size: 11px; }
+.pet-chip-x {
+  border: none; background: transparent; color: var(--text-sec);
+  cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; border-radius: 50%;
+}
+.pet-chip-x:hover { color: var(--danger); background: var(--danger-soft); }
+.pet-chip-clear {
+  border: 1px solid var(--border); background: transparent; color: var(--text-sec);
+  border-radius: 999px; padding: 3px 8px; font-size: 11.5px; cursor: pointer;
+}
+.pet-chip-clear:hover { color: var(--danger); border-color: rgba(239, 68, 68, 0.45); }
+.pet-picker-menu {
+  position: fixed; z-index: 9999;
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.pet-picker-head {
+  padding: 6px 10px; font-size: 11px; color: var(--text-muted);
+  background: var(--bg); border-bottom: 1px solid var(--border);
+}
+.pet-picker-list { overflow-y: auto; padding: 4px; }
+.pet-picker-status { padding: 12px; text-align: center; font-size: 12px; color: var(--text-sec); }
+.pet-picker-opt {
+  display: flex; align-items: center; gap: 9px;
+  padding: 7px 9px; border-radius: 8px; cursor: pointer;
+  transition: background 0.1s;
+}
+.pet-picker-opt:hover, .pet-picker-opt.hi { background: var(--bg-hover); }
+.pet-picker-opt.sel { background: var(--accent-soft); }
+.pet-picker-opt-ava {
+  width: 34px; height: 34px; border-radius: 8px; overflow: hidden;
+  background: var(--bg); border: 1px solid var(--border); flex-shrink: 0;
+  display: grid; place-items: center; font-size: 10px; color: var(--text-muted);
+}
+.pet-picker-opt-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pet-picker-opt-info { flex: 1; min-width: 0; }
+.pet-picker-opt-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.pet-picker-opt-name { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.pet-picker-opt-id { font-size: 11px; color: var(--text-sec); }
+.pet-picker-opt-note { font-size: 11px; color: var(--teal); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pet-picker-opt-sub { font-size: 11px; color: var(--text-sec); margin-top: 2px; }
+.pet-picker-opt-chk {
+  font-size: 11.5px; font-weight: 700; color: var(--accent); flex-shrink: 0;
+  padding: 2px 7px; border-radius: 6px; background: var(--accent-soft);
+}
+.pet-picker-opt.sel .pet-picker-opt-chk { background: var(--accent); color: #fff; }
+.pet-picker-direct { border-bottom: 1px dashed var(--border); border-radius: 0; }
 </style>
 <script src="/static/vendor/spine-webgl-4.0.js"></script>
 <script src="/static/pet_anim_hd.js"></script>
+<script src="/static/pet_picker.js"></script>
 </head>
 <body>
 <div class="shell">
@@ -655,35 +773,37 @@ html, body {
     </div>
 
     <nav class="nav">
+      <div class="nav-group-label">精灵核心</div>
       <button class="nav-btn active" data-page="swap">
         <span>✨ 自由换肤 &amp; 图鉴</span>
         <span class="nav-pill" id="pill-catalog">0</span>
       </button>
       <button class="nav-btn" data-page="workshop">
-        <span>🎨 自制皮肤工坊</span>
-        <span class="nav-pill">MOD</span>
+        <span>🎨 皮肤工坊 &amp; SWF</span>
       </button>
       <button class="nav-btn" data-page="preview">
-        <span>🎬 动画实时预览</span>
-        <span class="nav-pill">LIVE</span>
+        <span>🎬 动画预览 &amp; GIF</span>
       </button>
       <button class="nav-btn" data-page="special">
         <span>🧬 多形态改调用</span>
       </button>
+
+      <div class="nav-group-label">特色玩法</div>
       <button class="nav-btn" data-page="sumo">
-        <span>🍡 苏摩换肤</span>
-        <span class="nav-pill" id="pill-sumo">NEW</span>
+        <span>🍡 苏摩全能工作台</span>
+        <span class="nav-pill" id="pill-sumo" style="display:none">0</span>
       </button>
       <button class="nav-btn" data-page="autocard">
         <span>🃏 群星牌换肤</span>
-        <span class="nav-pill" id="pill-autocard">NEW</span>
+        <span class="nav-pill" id="pill-autocard" style="display:none">0</span>
       </button>
       <button class="nav-btn" data-page="littlehero">
         <span>🎭 小小精灵工坊</span>
-        <span class="nav-pill" id="pill-lh">NEW</span>
       </button>
+
+      <div class="nav-group-label">管理与维护</div>
       <button class="nav-btn" data-page="active">
-        <span>📦 已生效 &amp; 方案</span>
+        <span>📦 已生效 &amp; 还原</span>
         <span class="nav-pill" id="pill-active">0</span>
       </button>
       <button class="nav-btn" data-page="settings">
@@ -731,31 +851,43 @@ html, body {
       <section class="page active" id="page-swap">
         <div class="card">
           <div class="card-title">
-            <span>自由换肤</span>
-            <span class="tag tag-teal">支持原皮 / 皮肤 / 特殊建模自由互换</span>
+            <span>✨ 自由换肤</span>
+            <span class="tag tag-teal">支持搜中文名 · 多只同时换 · 自动备份可一键还原</span>
           </div>
-          <p class="card-desc">直接读取并修改本地 YooAsset 缓存，首次修改自动备份官方原包，随时可逐字节还原。</p>
+          <div class="guide-strip">
+            <span>💡 <b>新手 3 步上手：</b></span>
+            <span>① 选要被换掉的精灵（可多选同时改）</span>
+            <span>→</span>
+            <span>② 选想要换上的皮肤外观</span>
+            <span>→</span>
+            <span>③ 点「立即执行换肤」重启游戏生效（老旧模糊精灵请用 <b>💎 高清重制</b> 防模糊/黑脸）</span>
+          </div>
 
           <div class="swap-stage">
-            <div class="pet-slot">
+            <div class="pet-slot" style="align-items:flex-start">
               <div class="avatar-box" id="ava-target">目标</div>
               <div style="flex:1;min-width:0">
-                <label class="field-label">目标精灵序号（被替换谁）</label>
-                <input class="input" id="in-target-pid" placeholder="例如 3311（圣光灵神）" oninput="updateSlotPreview('target')" />
-                <div style="font-size:12px;color:var(--text-sec);margin-top:5px" id="lbl-target-name">输入 ID 或在下方图鉴点选</div>
+                <label class="field-label">被替换的精灵（支持搜中文名/序号，可多选批量换）</label>
+                <input class="input" id="in-target-pid" placeholder="搜精灵名或序号，如 圣光灵神 / 3311（可连续多选）" oninput="updateSlotPreview('target')" />
+                <div style="font-size:12px;color:var(--text-sec);margin-top:5px" id="lbl-target-name">直接搜索添加，或在下方图鉴点「设为目标 / +多选」</div>
               </div>
             </div>
 
-            <div class="swap-arrow">←</div>
+            <div class="swap-arrow" title="把右侧皮肤外观装到左侧目标精灵身上">←</div>
 
-            <div class="pet-slot">
+            <div class="pet-slot" style="align-items:flex-start">
               <div class="avatar-box" id="ava-skin">皮肤</div>
               <div style="flex:1;min-width:0">
-                <label class="field-label">皮肤精灵序号（换成谁的外观）</label>
-                <input class="input" id="in-skin-pid" placeholder="例如 2607 / 1400871 / 任意号" oninput="updateSlotPreview('skin')" />
-                <div style="font-size:12px;color:var(--text-sec);margin-top:5px" id="lbl-skin-name">本地有缓存即可替换</div>
+                <label class="field-label">换上的皮肤外观（支持搜中文名 / 序号 / 废案备注）</label>
+                <input class="input" id="in-skin-pid" placeholder="搜皮肤名或序号，如 帝皇 / 5357 / 机械塔克林" oninput="updateSlotPreview('skin')" />
+                <div style="font-size:12px;color:var(--text-sec);margin-top:5px" id="lbl-skin-name">未缓存的精灵换肤时会自动尝试从官服拉取</div>
               </div>
             </div>
+          </div>
+
+          <div class="remaster-alert-bar" id="skin-quality-alert">
+            <span id="skin-quality-alert-text"></span>
+            <button class="btn btn-sm btn-teal" id="btn-skin-quality-go" type="button">💎 去 SWF 高清重制</button>
           </div>
 
           <div class="row" style="margin-top:14px;justify-content:space-between">
@@ -763,52 +895,69 @@ html, body {
               <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
                 <input type="checkbox" id="chk-sync-head" checked /> 同步替换精灵头像
               </label>
-              <input class="input" id="in-head-target" style="width:210px;padding:6px 10px;font-size:12.5px" placeholder="自定义头像目标ID（可选）" />
             </div>
             <div class="row">
-              <button class="btn" onclick="saveCurrentAsPreset()">⭐ 存为预设</button>
+              <button class="btn" onclick="saveCurrentAsPreset()">⭐ 存为常用预设</button>
               <button class="btn btn-primary" id="btn-do-swap" onclick="doSwap()">⚡ 立即执行换肤</button>
             </div>
           </div>
 
-          <div class="row" style="margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);gap:8px;flex-wrap:wrap">
-            <span style="font-size:12.5px;font-weight:600;color:var(--teal)">📥 手动下载精灵缓存：</span>
-            <input class="input" id="in-cache-pids" style="flex:1;min-width:200px;padding:6px 10px;font-size:12.5px" placeholder="输入单个或多个序号（逗号/空格分隔，含隐藏/测试序号，如 15003, 4946）" />
-            <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
-              <input type="checkbox" id="chk-cache-head" checked /> 同步拉取头像
-            </label>
-            <button class="btn btn-sm btn-teal" id="btn-cache-pets" onclick="cachePetsManual()">📥 从官服拉取缓存</button>
-          </div>
           <div id="pair-transform-bar" style="display:none;margin-top:12px;padding:10px 14px;border-radius:10px;background:var(--teal-soft);border:1px solid rgba(20,184,166,0.35);font-size:12.5px" class="row">
             <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-weight:600;color:var(--teal)">
               <input type="checkbox" id="chk-pair-transform" checked />
               <span id="lbl-pair-transform">同时联动替换变形后形态</span>
             </label>
           </div>
+
+          <details class="adv-fold" id="swap-adv-fold">
+            <summary>⚙️ 进阶工具：手动批量下载官服缓存 / 自定义头像目标</summary>
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="row" style="gap:8px;align-items:flex-start">
+                <span style="font-size:12.5px;font-weight:600;color:var(--teal);padding-top:8px">📥 批量拉取缓存：</span>
+                <div style="flex:1;min-width:220px">
+                  <input class="input" id="in-cache-pids" style="padding:7px 10px;font-size:12.5px" placeholder="搜精灵名或输入隐藏序号（可多选，如 15003, 4946）" />
+                </div>
+                <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;padding-top:8px">
+                  <input type="checkbox" id="chk-cache-head" checked /> 同步拉头像
+                </label>
+                <button class="btn btn-sm btn-teal" style="margin-top:4px" id="btn-cache-pets" onclick="cachePetsManual()">📥 从官服拉取</button>
+              </div>
+              <div class="row" style="gap:8px;align-items:center">
+                <span style="font-size:12.5px;font-weight:600;color:var(--text-sec)">🖼️ 指定头像写入目标（仅单只替换生效，留空默认同目标精灵）：</span>
+                <div style="width:240px">
+                  <input class="input" id="in-head-target" style="padding:6px 10px;font-size:12.5px" placeholder="搜精灵名或序号（可选）" />
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="card">
           <div class="card-title">
-            <span>本地实时精灵图鉴</span>
-            <span style="font-size:12px;color:var(--text-sec)" id="catalog-count-tip">直接解析自本地 monsters.bytes，周更自动同步</span>
+            <span>📖 本地实时精灵图鉴</span>
+            <span style="font-size:12px;color:var(--text-sec)" id="catalog-count-tip">直接解析自本地游戏图鉴，周更自动同步</span>
           </div>
           <div class="catalog-toolbar">
-            <input class="input" id="in-search" style="max-width:340px" placeholder="搜索中文名、序号或备注（如 5357 / 雷伊 / 奥菲 / 废案）" oninput="debouncedSearch()" />
+            <input class="input" id="in-search" style="max-width:340px" placeholder="搜索中文名、序号或备注（如 5357 / 雷伊 / 机械塔克林 / 废案）" oninput="debouncedSearch()" />
             <div class="filter-tabs" id="filter-tabs">
               <button class="tab-chip active" data-filter="all">全部</button>
-              <button class="tab-chip" data-filter="cached">已缓存</button>
-              <button class="tab-chip" data-filter="uncached">未缓存</button>
+              <button class="tab-chip" data-filter="cached">✅ 已缓存</button>
+              <button class="tab-chip" data-filter="uncached">📦 未缓存</button>
+              <button class="tab-chip" data-filter="skin">🎨 精灵皮肤</button>
               <button class="tab-chip" data-filter="special">🌟 特殊/隐藏</button>
               <button class="tab-chip" data-filter="spine">✨ Spine演出</button>
-              <button class="tab-chip" data-filter="skin">精灵皮肤</button>
-              <button class="tab-chip" data-filter="transform">含变形</button>
-              <button class="tab-chip" data-filter="boss">活动/BOSS</button>
-              <button class="tab-chip" data-filter="real_id">复用原模型</button>
-              <button class="tab-chip" data-filter="ui_flypet">UI飞宠</button>
-              <button class="tab-chip" data-filter="config_only">仅配置</button>
-              <button class="tab-chip" data-filter="noanim">无演出空壳</button>
+              <button class="tab-chip" data-filter="transform">🧬 含变形</button>
+              <button class="tab-chip" id="btn-more-filters" type="button" onclick="toggleMoreCatalogFilters()">📂 更多分类 ▾</button>
             </div>
             <button class="tab-chip" id="btn-catalog-order" onclick="toggleCatalogOrder()" title="切换精灵序号排列顺序">⬇ 倒序</button>
+          </div>
+          <div class="filter-tabs" id="more-filter-tabs" style="display:none;margin:-4px 0 12px;padding:8px 10px;border-radius:10px;background:var(--bg);border:1px dashed var(--border)">
+            <span style="font-size:11.5px;color:var(--text-muted);align-self:center;margin-right:4px">冷门/进阶分类：</span>
+            <button class="tab-chip" data-filter="boss">活动/BOSS</button>
+            <button class="tab-chip" data-filter="real_id" title="官方配置表中借用原皮模型的皮肤">复用原模型</button>
+            <button class="tab-chip" data-filter="ui_flypet" title="仅用于界面的飞宠资源，非战斗模型">UI飞宠</button>
+            <button class="tab-chip" data-filter="config_only" title="仅有图鉴配置数据、无战斗模型包">仅配置</button>
+            <button class="tab-chip" data-filter="noanim" title="本地包为空壳无动画，部分可用 F 端复活">无演出空壳</button>
           </div>
           <div class="filter-tabs" id="special-subfilter-bar" style="display:none;margin:-4px 0 12px;flex-wrap:wrap">
             <button class="tab-chip active" data-subfilter="all">全部有演出 (<span id="cnt-sp-all">0</span>)</button>
@@ -833,28 +982,28 @@ html, body {
       <section class="page" id="page-workshop">
         <div class="card">
           <div class="card-title">
-            <span>🎨 自制皮肤工坊</span>
-            <span class="tag tag-teal">作者自制合集 · 部件拆解改图 · 自定义模型与头像</span>
+            <span>🎨 皮肤工坊 &amp; SWF 高清重制</span>
+            <span class="tag tag-teal">现成皮肤直接装 · 老精灵 8K 防糊重制 · 部件拆解改图</span>
           </div>
-          <p class="card-desc">内置作者自制魔改皮肤可一键预览与生效；新手也可用「自动部件拆解」自由改图，进阶玩家可导入自制 UnityFS 模型包。</p>
+          <p class="card-desc">前面 2 页是现成的玩家/作者自制皮肤（下载即可装）；老精灵/特殊建模替换发糊或黑脸请用「⚡ SWF 高清重制」；进阶 DIY 改图在后排。</p>
 
           <div class="subtabs">
-            <button class="subtab active" data-sub="parts">1. 自动部件拆解（推荐）</button>
-            <button class="subtab" data-sub="recolor">2. 整张图集导出 / 回填</button>
-            <button class="subtab" data-sub="bundle">3. 导入自定义 .bundle 模型</button>
-            <button class="subtab" data-sub="head">4. 自定义 PNG 头像注入</button>
-            <button class="subtab" data-sub="petvideo" onclick="loadPetVideos()">5. 🎬 技能演出视频</button>
-            <button class="subtab" data-sub="swf" onclick="swfStudio.onTabOpen()">6. ⚡ Flash .swf 转换</button>
-            <button class="subtab" data-sub="community_swf" onclick="swfStudio.onCommunityTabOpen()">7. 🎭 玩家自制 SWF</button>
-            <button class="subtab" data-sub="author">✨ 作者自制</button>
+            <button class="subtab active" data-sub="community_swf" onclick="swfStudio.onCommunityTabOpen()">🎭 玩家自制 SWF</button>
+            <button class="subtab" data-sub="author">✨ 作者自制皮肤</button>
+            <button class="subtab" data-sub="swf" onclick="swfStudio.onTabOpen()">⚡ SWF 高清重制 / 转换</button>
+            <button class="subtab" data-sub="petvideo" onclick="loadPetVideos()">🎬 技能视频 &amp; 倍速</button>
+            <button class="subtab" data-sub="parts">🧩 部件拆解改图</button>
+            <button class="subtab" data-sub="recolor">🖼️ 整张图集改色</button>
+            <button class="subtab" data-sub="head">🙂 替换精灵头像</button>
+            <button class="subtab" data-sub="bundle">📦 导入 .bundle 模型</button>
           </div>
 
           <!-- Subpanel 0: Auto UV/Spine Part Splitter -->
-          <div class="subpanel active" id="sub-parts">
+          <div class="subpanel" id="sub-parts">
             <div class="row" style="margin-bottom:12px">
-              <div style="flex:1;max-width:240px">
-                <label class="field-label">精灵序号（自动按 UV/Spine 拆成独立小部件）</label>
-                <input class="input" id="pt-pid" placeholder="例如 4147 / 3311 / 1400871" />
+              <div style="flex:1;max-width:290px">
+                <label class="field-label">选择精灵（支持搜中文名/序号，拆成独立部件 PNG）</label>
+                <input class="input" id="pt-pid" placeholder="搜精灵名或序号，如 东辉 / 4422 / 1400871" />
               </div>
               <div style="padding-top:20px" class="row">
                 <button class="btn btn-teal" id="btn-split-parts" onclick="splitPetParts()">🧩 一键拆解/重置原版</button>
@@ -897,9 +1046,9 @@ html, body {
           <!-- Subpanel 1: Full Atlas Texture Recolor -->
           <div class="subpanel" id="sub-recolor">
             <div class="row" style="margin-bottom:14px">
-              <div style="flex:1;max-width:260px">
-                <label class="field-label">要改色的精灵序号</label>
-                <input class="input" id="rc-pid" placeholder="例如 3311 或 760" />
+              <div style="flex:1;max-width:290px">
+                <label class="field-label">选择要改色的精灵（支持搜中文名 / 序号）</label>
+                <input class="input" id="rc-pid" placeholder="搜精灵名或序号，如 圣光灵神 / 3311" />
               </div>
               <div style="padding-top:20px" class="row">
                 <button class="btn btn-teal" onclick="exportPetTextures()">📤 侦察并导出全部贴图 PNG</button>
@@ -932,8 +1081,8 @@ html, body {
             </div>
             <div class="grid-2" style="margin-bottom:14px">
               <div>
-                <label class="field-label">目标精灵序号（装到哪只精灵身上）</label>
-                <input class="input" id="cb-target-pid" placeholder="例如 3311 / 4875" />
+                <label class="field-label">目标精灵（支持搜中文名/序号，可多选同时装入）</label>
+                <input class="input" id="cb-target-pid" placeholder="搜精灵名或序号，如 圣光灵神 / 3311（可多选）" />
               </div>
               <div>
                 <label class="field-label">自制皮肤备注名（可选）</label>
@@ -961,8 +1110,8 @@ html, body {
           <div class="subpanel" id="sub-head">
             <div class="grid-2" style="margin-bottom:14px">
               <div>
-                <label class="field-label">目标精灵序号</label>
-                <input class="input" id="ch-pid" placeholder="例如 3311" />
+                <label class="field-label">目标精灵（支持搜中文名/序号，可多选同时换头像）</label>
+                <input class="input" id="ch-pid" placeholder="搜精灵名或序号，如 圣光灵神 / 3311（可多选）" />
               </div>
               <div>
                 <label class="field-label">选择自定义图片（PNG / JPG / WebP）</label>
@@ -1040,7 +1189,7 @@ html, body {
                     <option value="pet" selected>精灵 / 特殊序号</option>
                     <option value="skin">皮肤（1400+序号）</option>
                   </select>
-                  <input class="input" id="swf-official-pid" style="flex:1;min-width:200px" placeholder="例：5357（旧圣雷）或 5005（绝版空壳）" onkeydown="if(event.key==='Enter') swfStudio.fetchOfficialSwf()" />
+                  <input class="input" id="swf-official-pid" style="flex:1;min-width:220px" placeholder="搜精灵名或序号，如 机械塔克林 / 5357（旧圣雷）" />
                   <button class="btn btn-primary" id="btn-swf-fetch-official" onclick="swfStudio.fetchOfficialSwf()">🌐 官服拉取并解析</button>
                 </div>
               </div>
@@ -1166,7 +1315,7 @@ html, body {
           </div>
 
           <!-- Subpanel 5C: Cloud Player-made Flash .swf Showcase -->
-          <div class="subpanel" id="sub-community_swf">
+          <div class="subpanel active" id="sub-community_swf">
             <div style="background:var(--bg);border:1px solid var(--border);border-radius:11px;padding:11px 14px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
               <div style="min-width:240px;flex:1">
                 <div style="font-size:13.5px;font-weight:700;color:var(--text-primary)">🎭 玩家自制 SWF 云端皮肤库（含台服未和谐 · 从 Git 仓库按需下载）</div>
@@ -1180,9 +1329,9 @@ html, body {
             <div class="catalog-toolbar" style="margin-bottom:12px">
               <input class="input" id="cswf-search" style="max-width:300px" placeholder="搜索皮肤名、适应精灵、标签..." oninput="swfStudio.renderCommunityGrid()" />
               <div class="filter-tabs" id="cswf-filter-tabs">
-                <button class="tab-chip active" data-cswf-cat="all" onclick="swfStudio.setCommunityFilter('all')">全部 (<span id="cnt-cswf-all">22</span>)</button>
+                <button class="tab-chip active" data-cswf-cat="all" onclick="swfStudio.setCommunityFilter('all')">全部 (<span id="cnt-cswf-all">31</span>)</button>
                 <button class="tab-chip" data-cswf-cat="taiwan" onclick="swfStudio.setCommunityFilter('taiwan')">🌸 台服未和谐 (<span id="cnt-cswf-taiwan">2</span>)</button>
-                <button class="tab-chip" data-cswf-cat="fanmade_epic" onclick="swfStudio.setCommunityFilter('fanmade_epic')">🔥 整活特效大皮 (<span id="cnt-cswf-fanmade_epic">5</span>)</button>
+                <button class="tab-chip" data-cswf-cat="fanmade_epic" onclick="swfStudio.setCommunityFilter('fanmade_epic')">🔥 整活特效大皮 (<span id="cnt-cswf-fanmade_epic">14</span>)</button>
                 <button class="tab-chip" data-cswf-cat="classic_team" onclick="swfStudio.setCommunityFilter('classic_team')">⚡ 战联与经典 (<span id="cnt-cswf-classic_team">10</span>)</button>
                 <button class="tab-chip" data-cswf-cat="puni_hamo" onclick="swfStudio.setCommunityFilter('puni_hamo')">✨ 圣谱与哈莫 (<span id="cnt-cswf-puni_hamo">5</span>)</button>
                 <button class="tab-chip" data-cswf-cat="downloaded" onclick="swfStudio.setCommunityFilter('downloaded')">💾 已下载 (<span id="cnt-cswf-downloaded">0</span>)</button>
@@ -1220,7 +1369,7 @@ html, body {
           <p class="card-desc">自动识别并渲染游戏包内 <code>SwfClipAsset</code> 与次世代 <code>SkillTimeline Spine 4.0</code> 全动作（待机 / 物攻 / 特攻 / 属性 / 受击 / 变形），配套 1080p 技能演出视频可直接在下方播放与替换！</p>
 
           <div class="row" style="margin-bottom:12px">
-            <input class="input" id="anim-pid" style="max-width:210px" placeholder="如 3788 / 4147 / 1400871" onkeydown="if(event.key==='Enter')loadPetAnim('live')" />
+            <input class="input" id="anim-pid" style="max-width:240px" placeholder="搜中文名或序号，如 混元 / 1400871" onkeydown="if(event.key==='Enter')loadPetAnim('live')" />
             <button class="btn btn-primary" id="btn-load-anim" onclick="loadPetAnim('live')">▶️ 加载游戏当前动画</button>
             <button class="btn btn-teal" onclick="loadPetAnim('parts')">🧪 试看工坊已改部件（不写游戏）</button>
             <div style="margin-left:auto" class="row">
@@ -1336,31 +1485,31 @@ html, body {
             <div class="card-title" style="font-size:14px">快捷模板：帝皇之戎（#4950 + 皮肤 #1400871 + 4 头像同步）</div>
             <div class="grid-2" style="margin:10px 0 12px">
               <div>
-                <label class="field-label">本体（帝皇之钺）借用模型序号</label>
-                <input class="input" id="sc4950-real" value="3404" placeholder="例如 3404" />
+                <label class="field-label">本体（帝皇之钺）借用模型（搜名或序号）</label>
+                <input class="input" id="sc4950-real" value="3404" placeholder="搜精灵名或序号，例如 3404" />
               </div>
               <div>
-                <label class="field-label">变形（帝皇之御）借用模型序号</label>
-                <input class="input" id="sc4950-trans" value="3512" placeholder="例如 3512" />
+                <label class="field-label">变形（帝皇之御）借用模型（搜名或序号）</label>
+                <input class="input" id="sc4950-trans" value="3512" placeholder="搜精灵名或序号，例如 3512" />
               </div>
             </div>
             <button class="btn btn-primary" onclick="doSpecialCall('4950')">⚡ 执行帝皇之戎改调用</button>
           </div>
 
           <div class="card" style="background:var(--bg);box-shadow:none">
-            <div class="card-title" style="font-size:14px">通用改调用（任意精灵改 RealId / Transform）</div>
+            <div class="card-title" style="font-size:14px">通用改调用（任意精灵改本体指向 / 变形指向，支持多选目标批量修改）</div>
             <div class="grid-3" style="margin:10px 0 12px">
               <div>
-                <label class="field-label">目标精灵序号</label>
-                <input class="input" id="sc-target" placeholder="例如 4000" />
+                <label class="field-label">目标精灵（搜名或序号，可多选批量改）</label>
+                <input class="input" id="sc-target" placeholder="搜精灵名或序号（可多选）" />
               </div>
               <div>
-                <label class="field-label">写入 RealId（本体借用）</label>
-                <input class="input" id="sc-real" placeholder="例如 4899" />
+                <label class="field-label">本体借用模型（RealId，搜名或序号）</label>
+                <input class="input" id="sc-real" placeholder="搜精灵名或序号，例如 4899" />
               </div>
               <div>
-                <label class="field-label">写入 Transform（可选）</label>
-                <input class="input" id="sc-trans" placeholder="留空则不改变形" />
+                <label class="field-label">变形形态模型（Transform，可选）</label>
+                <input class="input" id="sc-trans" placeholder="留空则不改变形，搜名或序号" />
               </div>
             </div>
             <button class="btn btn-teal" onclick="doSpecialCall('custom')">🧬 执行自定义改调用</button>
@@ -2252,7 +2401,7 @@ html, body {
           <div class="notice-banner-box" style="max-height:220px">
             <img src="/static/notice_banner.jpg" alt="SeerSkin Studio 公告配图" />
             <div class="notice-banner-overlay">
-              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.5.1</div>
+              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.5.2</div>
               <div style="font-size:20px;font-weight:800;color:#fff;margin-bottom:6px">公告与联合制作说明</div>
               <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">联合制作：<b style="color:#fde68a">Minakami佑栖</b> × <b style="color:#c4b5fd">哈基米（Gemini）</b></div>
               <div>
@@ -2309,7 +2458,7 @@ html, body {
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.5.1</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.5.2</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -2319,7 +2468,7 @@ html, body {
     </div>
     <div class="notice-body">
       <ul class="notice-list">
-        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.5.1 全面升级动画实时预览至游戏同款 WebGL 超清渲染并新增全动作 GIF / PNG 导出</b>：解除 2048 缩图限制直出原生 4K / 8K 图集，支持三线性 Mipmap + 16x 各向异性过滤 + 2x 超采样 + Stencil 遮罩与染色还原，FTRuntime / Spine 4.0 全模式一键导出透明底/深色炫光底高清动图与快照；同时保留 <b>v1.5.0 官服 F 端 SWF 8K 矢量重制/复活与 23 款玩家自制 SWF 云端皮肤库</b>！</li>
+        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.5.2 全面重塑新手友好 UI 与全站搜索多选批量写入</b>：告别纯图标盲猜、所有按钮文字化、精准收紧 122 只纯矢量老旧特殊建模的「💎 高清重制(防糊)」与 12 只空壳「✨ F端复活」零误标，全站 12 处序号栏全部支持中文搜索与多只批量写入；<b>玩家自制 SWF 展厅扩充至 32 款</b>（新增小米饭 8 款匠心/龙魂/整活皮肤 + 荒魂·混元天尊），搭配 <b>WebGL2 4K/8K 超清动画预览与全动作 GIF/PNG 导出</b>！</li>
         <li><b>全玩法覆盖</b>：现已全面支持<b>精灵换肤与自制工坊（含次世代 SkillTimeline Spine 4.0 预览/拆件与 1080p 技能演出视频替换）</b>、<b>🍡 苏摩大作战总骨架 68 只全员自定义贴图与按部位拆件工坊（含全部 12 只新苏摩与多页贴图）</b>、<b>老版独立团子动态 Spine / 大作战立绘换肤</b>，以及<b>🃏 群星牌 3D 棋盘 / 24 位小小精灵 / 410 张卡面与异画 / 55 位赛尔换肤</b>！</li>
         <li><b>彩蛋皮肤合集</b>：「🎨 自制皮肤工坊 → ✨ 作者自制」内置 3 款自制奶龙联动皮肤（东辉 / 盖亚 / 嬴政），欢迎先试看动画再一键体验！</li>
         <li><b>使用提醒</b>：写入皮肤前请先关闭赛尔号客户端，替换完成后重启游戏生效；若游戏周更重置清单，可在「📦 已生效 &amp; 方案」一键重施。</li>
@@ -2346,8 +2495,9 @@ let CATALOG_OFFSET = 0;
 let CATALOG_TOTAL = 0;
 let CATALOG_ITEMS = [];
 let SPECIAL_UNCACHED_PIDS = [];
-let NAME_MAP = {};
-let TRANSFORM_MAP = {};
+let NAME_MAP = (window.NAME_MAP = {});
+let TRANSFORM_MAP = (window.TRANSFORM_MAP = {});
+let PET_ITEM_MAP = (window.PET_ITEM_MAP = {});
 let LOG_SEQ = 0;
 let LAST_EXPORT_DIR = "";
 let LAST_EXPORT_TEXTURES = [];
@@ -2386,21 +2536,28 @@ function headImgHtml(pid, cls = "") {
 // Navigation
 const PAGE_TITLES = {
   swap: "自由换肤 & 本地实时图鉴",
-  workshop: "自制皮肤工坊（部件拆解 / 贴图改色 / 自定义 .bundle / 头像注入）",
-  preview: "游戏同款全动作动画实时预览",
-  special: "多形态改调用（ConfigPackage）",
-  sumo: "🍡 苏摩（团子）换肤 & 自制贴图工坊",
-  autocard: "🃏 群星牌换肤（棋盘 / 小小精灵 / 卡牌异画 / 赛尔）",
-  littlehero: "🎭 小小精灵工坊（全景档案 / GIF 表情包 / 部件魔改 / 试音影院 / 顶配 DIY）",
-  active: "已生效换肤、预设与周更方案",
-  settings: "官方一致性体检 & 目录设置",
+  workshop: "皮肤工坊 & SWF 高清重制",
+  preview: "动画实时预览 & GIF 导出",
+  special: "多形态改调用",
+  sumo: "🍡 苏摩全能工作台",
+  autocard: "🃏 群星牌换肤",
+  littlehero: "🎭 小小精灵工坊",
+  active: "已生效换肤 & 还原",
+  settings: "官方一致性体检 & 设置",
   logs: "📟 实时运行日志",
 };
 function switchPage(p) {
+  if (window.PetPicker) window.PetPicker.closeAll();
   document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.page === p));
   document.querySelectorAll(".page").forEach(sec => sec.classList.toggle("active", sec.id === "page-" + p));
   document.getElementById("topbar-title").textContent = PAGE_TITLES[p] || "";
   if (p === "preview") resizeAnimCanvas();
+  if (p === "workshop") {
+    const activeSub = document.querySelector(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab).active");
+    if (activeSub && activeSub.dataset.sub === "community_swf" && window.swfStudio) {
+      window.swfStudio.onCommunityTabOpen();
+    }
+  }
   if (p === "sumo" && !SUMO_CATALOG) loadSumoCatalog(false);
   if (p === "autocard" && !AC_CATALOG) loadAcCatalog(false);
   if (p === "littlehero" && window.lhStudio) window.lhStudio.ensureLoaded();
@@ -2442,10 +2599,34 @@ document.querySelectorAll(".ac-subtab").forEach(btn => {
   });
 });
 
-document.querySelectorAll("#filter-tabs .tab-chip").forEach(btn => {
+const MORE_FILTER_LABELS = {
+  boss: "活动/BOSS",
+  real_id: "复用原模型",
+  ui_flypet: "UI飞宠",
+  config_only: "仅配置",
+  noanim: "无演出空壳",
+};
+function toggleMoreCatalogFilters(forceState) {
+  const bar = document.getElementById("more-filter-tabs");
+  if (!bar) return;
+  const open = typeof forceState === "boolean" ? forceState : (bar.style.display === "none");
+  bar.style.display = open ? "flex" : "none";
+}
+function syncFilterChipActive() {
+  document.querySelectorAll("#filter-tabs .tab-chip[data-filter], #more-filter-tabs .tab-chip[data-filter]").forEach(b => {
+    b.classList.toggle("active", b.dataset.filter === CATALOG_FILTER);
+  });
+  const moreBtn = document.getElementById("btn-more-filters");
+  if (moreBtn) {
+    const lbl = MORE_FILTER_LABELS[CATALOG_FILTER];
+    moreBtn.classList.toggle("active", !!lbl);
+    moreBtn.textContent = lbl ? `📂 ${lbl} ▾` : "📂 更多分类 ▾";
+  }
+}
+document.querySelectorAll("#filter-tabs .tab-chip[data-filter], #more-filter-tabs .tab-chip[data-filter]").forEach(btn => {
   btn.addEventListener("click", () => {
     CATALOG_FILTER = btn.dataset.filter;
-    document.querySelectorAll("#filter-tabs .tab-chip").forEach(b => b.classList.toggle("active", b === btn));
+    syncFilterChipActive();
     const subBar = document.getElementById("special-subfilter-bar");
     if (subBar) subBar.style.display = CATALOG_FILTER === "special" ? "flex" : "none";
     const spBanner = document.getElementById("special-uncached-banner");
@@ -2520,8 +2701,16 @@ function renderState(st) {
   document.getElementById("pill-active").textContent = (st.active_swaps || []).length + extraSwaps.length;
   const sumoCnt = extraSwaps.filter(e => e.domain === "sumo").length;
   const acCnt = extraSwaps.filter(e => e.domain === "autocard").length;
-  document.getElementById("pill-sumo").textContent = sumoCnt > 0 ? String(sumoCnt) : "NEW";
-  document.getElementById("pill-autocard").textContent = acCnt > 0 ? String(acCnt) : "NEW";
+  const pillSumo = document.getElementById("pill-sumo");
+  const pillAc = document.getElementById("pill-autocard");
+  if (pillSumo) {
+    pillSumo.textContent = String(sumoCnt);
+    pillSumo.style.display = sumoCnt > 0 ? "inline-block" : "none";
+  }
+  if (pillAc) {
+    pillAc.textContent = String(acCnt);
+    pillAc.style.display = acCnt > 0 ? "inline-block" : "none";
+  }
   document.getElementById("topbar-path").textContent = st.game_root || "未设置游戏目录";
   document.getElementById("topbar-path").title = st.game_root || "";
   document.getElementById("set-game-root").value = st.game_root || "";
@@ -2642,23 +2831,71 @@ function renderPlan(list) {
 }
 
 function updateSlotPreview(which) {
-  const pid = document.getElementById(which === "target" ? "in-target-pid" : "in-skin-pid").value.trim();
   const ava = document.getElementById(which === "target" ? "ava-target" : "ava-skin");
   const lbl = document.getElementById(which === "target" ? "lbl-target-name" : "lbl-skin-name");
+  if (which === "target") {
+    const pids = window.PetPicker ? window.PetPicker.getIds("in-target-pid") : [];
+    if (pids.length === 1) {
+      const pid = pids[0];
+      ava.innerHTML = headImgHtml(pid);
+      const tr = TRANSFORM_MAP[pid];
+      lbl.textContent = (NAME_MAP[pid] ? `${NAME_MAP[pid]} (#${pid})` : `精灵 #${pid}`) + (tr ? ` · 含变形 #${tr}` : "");
+    } else if (pids.length > 1) {
+      ava.innerHTML = `${headImgHtml(pids[0])}`;
+      const names = pids.slice(0, 3).map(x => NAME_MAP[x] ? `${NAME_MAP[x]}(#${x})` : `#${x}`).join("、");
+      lbl.textContent = `已批量选中 ${pids.length} 只目标：${names}${pids.length > 3 ? " 等" : ""}`;
+    } else {
+      ava.textContent = "目标";
+      lbl.textContent = "直接搜索添加，或在下方图鉴点「设为目标 / +多选」";
+    }
+    updatePairTransformBar();
+    return;
+  }
+
+  const pids = window.PetPicker ? window.PetPicker.getIds("in-skin-pid") : [];
+  const pid = pids[0] || document.getElementById("in-skin-pid").value.trim();
   if (/^\d+$/.test(pid)) {
     ava.innerHTML = headImgHtml(pid);
     const tr = TRANSFORM_MAP[pid];
     lbl.textContent = (NAME_MAP[pid] ? `${NAME_MAP[pid]} (#${pid})` : `精灵 #${pid}`) + (tr ? ` · 含变形 #${tr}` : "");
   } else {
-    ava.textContent = which === "target" ? "目标" : "皮肤";
-    lbl.textContent = which === "target" ? "输入 ID 或在下方图鉴点选" : "本地有缓存即可替换";
+    ava.textContent = "皮肤";
+    lbl.textContent = "未缓存的精灵换肤时会自动尝试从官服拉取";
   }
   updatePairTransformBar();
+  updateSkinQualityAlert(pid);
+}
+
+function updateSkinQualityAlert(pid) {
+  const bar = document.getElementById("skin-quality-alert");
+  const txt = document.getElementById("skin-quality-alert-text");
+  const btn = document.getElementById("btn-skin-quality-go");
+  if (!bar || !txt || !btn) return;
+  const item = pid && PET_ITEM_MAP[String(pid)];
+  if (!item) {
+    bar.style.display = "none";
+    return;
+  }
+  if (item.can_flash_revive) {
+    txt.innerHTML = `🚫 <b>${esc(item.name)} (#${esc(item.id)})</b> 在当前客户端为空壳无动画！直接替换会隐身，推荐点击右侧用官服 F 端一键复活。`;
+    btn.textContent = "✨ 用 F 端复活此模型";
+    btn.onclick = () => jumpToSwfOfficial(String(item.id), "revive");
+    bar.style.display = "flex";
+  } else if (item.remaster_recommended) {
+    txt.innerHTML = `⚠️ <b>${esc(item.name)} (#${esc(item.id)})</b> 原包贴图分辨率较低，直接替换在游戏里可能发糊或黑脸！推荐先用「SWF 高清重制」无损优化后再装入。`;
+    btn.textContent = "💎 用 SWF 高清重制修复";
+    btn.onclick = () => jumpToSwfOfficial(String(item.id), "remaster");
+    bar.style.display = "flex";
+  } else {
+    bar.style.display = "none";
+  }
 }
 
 function updatePairTransformBar() {
-  const t = document.getElementById("in-target-pid").value.trim();
-  const s = document.getElementById("in-skin-pid").value.trim();
+  const tPids = window.PetPicker ? window.PetPicker.getIds("in-target-pid") : [document.getElementById("in-target-pid").value.trim()].filter(Boolean);
+  const sPids = window.PetPicker ? window.PetPicker.getIds("in-skin-pid") : [document.getElementById("in-skin-pid").value.trim()].filter(Boolean);
+  const t = tPids.length === 1 ? tPids[0] : "";
+  const s = sPids[0] || "";
   const bar = document.getElementById("pair-transform-bar");
   const lbl = document.getElementById("lbl-pair-transform");
   const tTr = TRANSFORM_MAP[t];
@@ -2678,11 +2915,32 @@ function updatePairTransformBar() {
   }
 }
 
-function pickForSlot(which, pid, name) {
+function pickForSlot(which, pid, name, appendMulti = false) {
   NAME_MAP[pid] = name;
-  document.getElementById(which === "target" ? "in-target-pid" : "in-skin-pid").value = pid;
-  updateSlotPreview(which);
-  toast(`已设为${which === "target" ? "目标" : "皮肤"}：#${pid} ${name}`);
+  const meta = PET_ITEM_MAP[String(pid)] || { id: String(pid), name };
+  if (which === "target") {
+    if (window.PetPicker && window.PetPicker.get("in-target-pid")) {
+      if (appendMulti) {
+        window.PetPicker.addPid("in-target-pid", pid, meta);
+        toast(`已追加目标（可多选同时换）：#${pid} ${name}`);
+      } else {
+        window.PetPicker.setPids("in-target-pid", [String(pid)]);
+        toast(`已设为目标：#${pid} ${name}`);
+      }
+    } else {
+      document.getElementById("in-target-pid").value = pid;
+      updateSlotPreview("target");
+      toast(`已设为目标：#${pid} ${name}`);
+    }
+    return;
+  }
+  if (window.PetPicker && window.PetPicker.get("in-skin-pid")) {
+    window.PetPicker.setPids("in-skin-pid", [String(pid)]);
+  } else {
+    document.getElementById("in-skin-pid").value = pid;
+    updateSlotPreview("skin");
+  }
+  toast(`已设为皮肤：#${pid} ${name}`);
 }
 
 function debouncedSearch() {
@@ -2743,6 +3001,7 @@ async function searchCatalog(reset = true) {
     (res.items || []).forEach(x => {
       NAME_MAP[x.id] = x.name;
       if (x.transform) TRANSFORM_MAP[x.id] = x.transform;
+      PET_ITEM_MAP[String(x.id)] = x;
     });
     updatePairTransformBar();
     renderCatalog();
@@ -2797,6 +3056,9 @@ function renderCatalog() {
       } else {
         statusHtml = `<span class="tag">未缓存</span>`;
       }
+      if (p.remaster_recommended) {
+        statusHtml += `<span class="tag tag-warn" title="原包贴图尺寸较小，直接换肤可能发糊或黑脸，建议点下方「高清重制(防糊)」优化">易糊·可重制</span>`;
+      }
       let kindHtml = "";
       if (p.kind_tag === "skin") kindHtml = `<span class="tag tag-skin">皮肤</span>`;
       else if (p.kind_tag === "special") kindHtml = `<span class="tag tag-special">特殊模型</span>`;
@@ -2805,26 +3067,30 @@ function renderCatalog() {
 
       const extraBtns = [];
       if (!p.is_empty_shell && ((p.has_model && p.has_anim) || p.model_kind === "skilltimeline")) {
-        extraBtns.push(`<button class="btn btn-sm" style="justify-content:center;padding:5px 0" title="预览动画与演出" onclick="jumpToAnimPreview('${esc(p.id)}')">🎬</button>`);
+        extraBtns.push(`<button class="btn btn-sm" title="预览游戏同款全动作并支持导出 GIF" onclick="jumpToAnimPreview('${esc(p.id)}')">🎬 预览</button>`);
       } else if (p.model_kind === "real_id" && p.real_id && p.has_anim) {
-        extraBtns.push(`<button class="btn btn-sm" style="justify-content:center;padding:5px 0" title="预览复用模型 #${esc(p.real_id)}" onclick="jumpToAnimPreview('${esc(p.real_id)}')">🎬</button>`);
+        extraBtns.push(`<button class="btn btn-sm" title="预览复用模型 #${esc(p.real_id)}" onclick="jumpToAnimPreview('${esc(p.real_id)}')">🎬 预览</button>`);
       } else if (p.model_kind === "uncached" && !p.is_config_only && !p.is_ui_flypet) {
-        extraBtns.push(`<button class="btn btn-sm btn-teal" style="justify-content:center;padding:5px 0" title="从官服 CDN 拉取缓存" onclick="cacheOnePet('${esc(p.id)}')">📥</button>`);
+        extraBtns.push(`<button class="btn btn-sm btn-teal" title="从官服 CDN 下载该精灵缓存" onclick="cacheOnePet('${esc(p.id)}')">📥 拉缓存</button>`);
       }
       if (p.migrated_to) {
-        extraBtns.push(`<button class="btn btn-sm btn-teal" style="justify-content:center;padding:5px 0" title="跳转到已迁移的真身 #${esc(p.migrated_to)}" onclick="jumpToMigratedPet('${esc(p.migrated_to)}')">↪</button>`);
+        extraBtns.push(`<button class="btn btn-sm btn-teal" title="官方已将该旧模型迁移至 #${esc(p.migrated_to)}，点此直达" onclick="jumpToMigratedPet('${esc(p.migrated_to)}')">↪ 真身 #${esc(p.migrated_to)}</button>`);
       } else if (p.can_flash_revive) {
-        extraBtns.push(`<button class="btn btn-sm btn-teal" style="justify-content:center;padding:5px 0" title="从官服 F 端拉取 SWF 复活此绝版模型" onclick="jumpToSwfOfficial('${esc(p.id)}','revive')">✨</button>`);
+        extraBtns.push(`<button class="btn btn-sm btn-teal" title="从官服 F 端拉取矢量 SWF 复活此绝版空壳模型" onclick="jumpToSwfOfficial('${esc(p.id)}','revive')">✨ F端复活</button>`);
       } else if (p.can_flash_remaster) {
         const rmTitle = p.remaster_recommended
-          ? "原包贴图较小，推荐从官服 F 端拉取矢量 SWF 做 8K 高清重制"
-          : "从官服 F 端拉取矢量 SWF 进行高清重制";
-        extraBtns.push(`<button class="btn btn-sm${p.remaster_recommended ? " btn-teal" : ""}" style="justify-content:center;padding:5px 0" title="${rmTitle}" onclick="jumpToSwfOfficial('${esc(p.id)}','remaster')">💎</button>`);
+          ? "原包贴图较小易模糊或黑脸，强烈建议点此用官服 F 端矢量 SWF 做 8K 高清重制"
+          : "从官服 F 端拉取矢量 SWF 进行 8K 高清重制优化";
+        const rmCls = p.remaster_recommended ? " btn-warn" : "";
+        const rmLbl = p.remaster_recommended ? "💎 高清重制(防糊)" : "💎 SWF重制";
+        extraBtns.push(`<button class="btn btn-sm${rmCls}" title="${rmTitle}" onclick="jumpToSwfOfficial('${esc(p.id)}','remaster')">${rmLbl}</button>`);
       }
       const noteHtml = p.special_note
         ? `<div style="font-size:11px;color:var(--teal);line-height:1.35;margin-top:3px" title="${esc(p.special_note)}">💡 ${esc(p.special_note)}</div>`
         : "";
-      const extraCols = extraBtns.map(() => "34px").join(" ");
+      const subActsHtml = extraBtns.length
+        ? `<div class="pet-card-subacts">${extraBtns.join("")}</div>`
+        : "";
       return `
       <div class="pet-card">
         <div class="pet-card-top">
@@ -2839,11 +3105,12 @@ function renderCatalog() {
             ${noteHtml}
           </div>
         </div>
-        <div class="pet-card-acts" style="grid-template-columns:1fr 1fr${extraCols ? " " + extraCols : ""}">
-          <button class="btn btn-sm" style="justify-content:center" onclick="pickForSlot('target','${esc(p.id)}','${esc(p.name)}')">设为目标</button>
-          <button class="btn btn-sm btn-primary" style="justify-content:center" onclick="pickForSlot('skin','${esc(p.id)}','${esc(p.name)}')">设为皮肤</button>
-          ${extraBtns.join("")}
+        <div class="pet-card-acts" style="grid-template-columns:1fr auto 1fr">
+          <button class="btn btn-sm" style="justify-content:center" title="设为被替换的目标精灵" onclick="pickForSlot('target','${esc(p.id)}','${esc(p.name)}',false)">设为目标</button>
+          <button class="btn btn-sm" style="justify-content:center;padding:5px 7px" title="追加到批量目标列表（可多选同时换同一个皮肤）" onclick="pickForSlot('target','${esc(p.id)}','${esc(p.name)}',true)">+多选</button>
+          <button class="btn btn-sm btn-primary" style="justify-content:center" title="设为要换上的皮肤外观" onclick="pickForSlot('skin','${esc(p.id)}','${esc(p.name)}')">设为皮肤</button>
         </div>
+        ${subActsHtml}
       </div>`;
     }).join("");
   }
@@ -2851,10 +3118,13 @@ function renderCatalog() {
 }
 
 // Core actions
-async function cachePetsManual() {
-  const pids = document.getElementById("in-cache-pids").value.trim();
+async function cachePetsManual(overridePids = null) {
+  const pidList = overridePids
+    ? (Array.isArray(overridePids) ? overridePids : [String(overridePids)])
+    : (window.PetPicker ? window.PetPicker.getIds("in-cache-pids") : String(document.getElementById("in-cache-pids").value || "").split(/[\s,，、]+/).filter(Boolean));
+  const pids = pidList.join(",");
   const include_head = !!document.getElementById("chk-cache-head")?.checked;
-  if (!pids) return toast("请输入要拉取缓存的精灵序号（逗号或空格分隔）", true);
+  if (!pids) return toast("请搜索选择或输入至少一个精灵序号", true);
   const btn = document.getElementById("btn-cache-pets");
   if (btn) btn.disabled = true;
   try {
@@ -2881,9 +3151,7 @@ async function cachePetsManual() {
 }
 
 async function cacheOnePet(pid) {
-  const inp = document.getElementById("in-cache-pids");
-  if (inp) inp.value = pid;
-  await cachePetsManual();
+  await cachePetsManual([String(pid)]);
 }
 
 async function pullAllUncachedSpecial() {
@@ -2912,38 +3180,70 @@ async function shutdownServer() {
 }
 
 async function doSwap() {
-  const target_pid = document.getElementById("in-target-pid").value.trim();
-  const skin_pid = document.getElementById("in-skin-pid").value.trim();
-  const head_target = document.getElementById("in-head-target").value.trim();
+  const targetPids = window.PetPicker
+    ? window.PetPicker.getIds("in-target-pid")
+    : String(document.getElementById("in-target-pid").value || "").split(/[\s,，、]+/).filter(x => /^\d+$/.test(x));
+  const skinPids = window.PetPicker
+    ? window.PetPicker.getIds("in-skin-pid")
+    : [document.getElementById("in-skin-pid").value.trim()].filter(Boolean);
+  const skin_pid = skinPids[0] || "";
+  const headTargets = window.PetPicker
+    ? window.PetPicker.getIds("in-head-target")
+    : [document.getElementById("in-head-target").value.trim()].filter(Boolean);
+  const head_target = targetPids.length === 1 ? (headTargets[0] || "") : "";
   const sync_head = document.getElementById("chk-sync-head").checked;
   const bar = document.getElementById("pair-transform-bar");
-  const pair_transform = bar.style.display !== "none" && document.getElementById("chk-pair-transform").checked;
-  const target_transform_pid = bar.dataset.tTr || "";
-  const skin_transform_pid = bar.dataset.sTr || "";
-  if (!target_pid || !skin_pid) return toast("请填写目标精灵序号与皮肤精灵序号", true);
+  const pair_transform = targetPids.length === 1 && bar.style.display !== "none" && document.getElementById("chk-pair-transform").checked;
+  const target_transform_pid = pair_transform ? (bar.dataset.tTr || "") : "";
+  const skin_transform_pid = pair_transform ? (bar.dataset.sTr || "") : "";
+  if (!targetPids.length || !skin_pid) return toast("请搜索选择目标精灵（支持多选）和皮肤外观", true);
   const btn = document.getElementById("btn-do-swap");
   btn.disabled = true;
+  const okPids = [];
+  const failMsgs = [];
+  let lastState = null;
   try {
-    const res = await api("swap", {
-      target_pid, skin_pid, head_target, sync_head,
-      pair_transform, target_transform_pid, skin_transform_pid,
-    });
-    renderState(res.state);
-    toast(pair_transform
-      ? `双形态换肤成功：#${target_pid}/#${target_transform_pid} 已同步替换，请重启游戏生效！`
-      : `换肤成功：#${target_pid} ← #${skin_pid}，请重启游戏生效！`);
-  } catch (e) {
-    toast(e.message, true);
+    for (let i = 0; i < targetPids.length; i++) {
+      const target_pid = targetPids[i];
+      btn.textContent = targetPids.length > 1 ? `⏳ 换肤中 (${i + 1}/${targetPids.length})...` : "⏳ 正在换肤...";
+      try {
+        const res = await api("swap", {
+          target_pid, skin_pid, head_target, sync_head,
+          pair_transform, target_transform_pid, skin_transform_pid,
+        });
+        lastState = res.state;
+        okPids.push(target_pid);
+      } catch (err) {
+        failMsgs.push(`#${target_pid}: ${err.message}`);
+      }
+    }
+    if (lastState) renderState(lastState);
+    if (okPids.length && !failMsgs.length) {
+      if (okPids.length === 1) {
+        toast(pair_transform
+          ? `双形态换肤成功：#${okPids[0]}/#${target_transform_pid} 已同步替换，请重启游戏生效！`
+          : `换肤成功：#${okPids[0]} ← #${skin_pid}，请重启游戏生效！`);
+      } else {
+        toast(`批量换肤成功！共 ${okPids.length} 只精灵已全部换为 #${skin_pid}，请重启游戏生效！`);
+      }
+    } else if (okPids.length) {
+      toast(`批量完成：成功 ${okPids.length} 只，失败 ${failMsgs.length} 只（${failMsgs.join("；")}）`, true);
+    } else {
+      toast(failMsgs.join("；") || "换肤失败", true);
+    }
   } finally {
     btn.disabled = false;
+    btn.textContent = "⚡ 立即执行换肤";
     pollLogs();
   }
 }
 
 async function saveCurrentAsPreset() {
-  const target = document.getElementById("in-target-pid").value.trim();
-  const skin = document.getElementById("in-skin-pid").value.trim();
-  if (!target || !skin) return toast("请先填写目标与皮肤序号", true);
+  const tPids = window.PetPicker ? window.PetPicker.getIds("in-target-pid") : [document.getElementById("in-target-pid").value.trim()].filter(Boolean);
+  const sPids = window.PetPicker ? window.PetPicker.getIds("in-skin-pid") : [document.getElementById("in-skin-pid").value.trim()].filter(Boolean);
+  const target = tPids[0] || "";
+  const skin = sPids[0] || "";
+  if (!target || !skin) return toast("请先选择目标与皮肤精灵", true);
   const defName = `${NAME_MAP[target] || target} → ${NAME_MAP[skin] || skin}`;
   const name = prompt("请输入预设名称：", defName);
   if (!name) return;
@@ -3120,7 +3420,9 @@ async function applyModifiedParts() {
 
 async function pickFile(kind, inputId, pidInputId = "", initialDir = "") {
   try {
-    const pid = pidInputId ? (document.getElementById(pidInputId)?.value || "").trim() : "";
+    const pid = pidInputId
+      ? ((window.PetPicker && window.PetPicker.getIds(pidInputId)[0]) || (document.getElementById(pidInputId)?.value || "").trim())
+      : "";
     const curVal = (document.getElementById(inputId)?.value || "").trim();
     const res = await api("browse_file", {
       kind,
@@ -3503,7 +3805,7 @@ function jumpToAnimPreview(pid) {
 function jumpToMigratedPet(pid) {
   CATALOG_FILTER = "all";
   CATALOG_SUBFILTER = "all";
-  document.querySelectorAll("#filter-tabs .tab-chip").forEach(b => b.classList.toggle("active", b.dataset.filter === "all"));
+  syncFilterChipActive();
   const subBar = document.getElementById("special-subfilter-bar");
   if (subBar) subBar.style.display = "none";
   const inp = document.getElementById("in-search");
@@ -4040,28 +4342,66 @@ async function applyRecolor() {
 }
 
 async function installCustomBundle() {
-  const target_pid = document.getElementById("cb-target-pid").value.trim();
+  const targetPids = window.PetPicker
+    ? window.PetPicker.getIds("cb-target-pid")
+    : String(document.getElementById("cb-target-pid").value || "").split(/[\s,，、]+/).filter(x => /^\d+$/.test(x));
   const bundle_path = document.getElementById("cb-bundle-path").value.trim();
   const source_label = document.getElementById("cb-label").value.trim();
   const head_png_path = document.getElementById("cb-head-path").value.trim();
-  if (!target_pid || !bundle_path) return toast("请填写目标精灵序号并选择模型文件", true);
-  try {
-    const res = await api("install_custom_bundle", { target_pid, bundle_path, source_label, head_png_path });
-    renderState(res.state);
-    toast(`自定义模型已装入 #${target_pid}，重启游戏生效！`);
-  } catch (e) { toast(e.message, true); }
+  if (!targetPids.length || !bundle_path) return toast("请搜索选择至少一只目标精灵并选择模型文件", true);
+  const okPids = [];
+  const failMsgs = [];
+  let lastState = null;
+  for (const target_pid of targetPids) {
+    try {
+      const res = await api("install_custom_bundle", { target_pid, bundle_path, source_label, head_png_path });
+      lastState = res.state;
+      okPids.push(target_pid);
+    } catch (e) {
+      failMsgs.push(`#${target_pid}: ${e.message}`);
+    }
+  }
+  if (lastState) renderState(lastState);
+  if (okPids.length && !failMsgs.length) {
+    toast(okPids.length === 1
+      ? `自定义模型已装入 #${okPids[0]}，重启游戏生效！`
+      : `批量安装成功！自定义模型已同时装入 ${okPids.length} 只精灵（${okPids.map(x => "#" + x).join("、")}），重启游戏生效！`);
+  } else if (okPids.length) {
+    toast(`成功 ${okPids.length} 只，失败 ${failMsgs.length} 只：${failMsgs.join("；")}`, true);
+  } else {
+    toast(failMsgs.join("；") || "安装失败", true);
+  }
   pollLogs();
 }
 
 async function installCustomHead() {
-  const target_pid = document.getElementById("ch-pid").value.trim();
+  const targetPids = window.PetPicker
+    ? window.PetPicker.getIds("ch-pid")
+    : String(document.getElementById("ch-pid").value || "").split(/[\s,，、]+/).filter(x => /^\d+$/.test(x));
   const head_png_path = document.getElementById("ch-path").value.trim();
-  if (!target_pid || !head_png_path) return toast("请填写精灵序号并选择图片", true);
-  try {
-    const res = await api("install_custom_head", { target_pid, head_png_path });
-    renderState(res.state);
-    toast(`精灵 #${target_pid} 自定义头像已写入！`);
-  } catch (e) { toast(e.message, true); }
+  if (!targetPids.length || !head_png_path) return toast("请搜索选择至少一只目标精灵并选择图片", true);
+  const okPids = [];
+  const failMsgs = [];
+  let lastState = null;
+  for (const target_pid of targetPids) {
+    try {
+      const res = await api("install_custom_head", { target_pid, head_png_path });
+      lastState = res.state;
+      okPids.push(target_pid);
+    } catch (e) {
+      failMsgs.push(`#${target_pid}: ${e.message}`);
+    }
+  }
+  if (lastState) renderState(lastState);
+  if (okPids.length && !failMsgs.length) {
+    toast(okPids.length === 1
+      ? `精灵 #${okPids[0]} 自定义头像已写入！`
+      : `批量写入成功！已为 ${okPids.length} 只精灵更换自定义头像！`);
+  } else if (okPids.length) {
+    toast(`成功 ${okPids.length} 只，失败 ${failMsgs.length} 只：${failMsgs.join("；")}`, true);
+  } else {
+    toast(failMsgs.join("；") || "写入失败", true);
+  }
   pollLogs();
 }
 
@@ -4201,28 +4541,58 @@ async function restorePetVideo(pid, fromPreview = false) {
 }
 
 async function doSpecialCall(mode) {
-  let payload;
   if (mode === "4950") {
-    payload = {
+    const payload = {
       preset: "4950",
-      real_id: document.getElementById("sc4950-real").value.trim(),
-      transform_id: document.getElementById("sc4950-trans").value.trim(),
+      real_id: (window.PetPicker ? window.PetPicker.getIds("sc4950-real")[0] : "") || document.getElementById("sc4950-real").value.trim(),
+      transform_id: (window.PetPicker ? window.PetPicker.getIds("sc4950-trans")[0] : "") || document.getElementById("sc4950-trans").value.trim(),
     };
-  } else if (mode === "4950_to_1400871") {
-    payload = { preset: "4950_to_1400871" };
-  } else {
-    payload = {
-      preset: "custom",
-      target_pid: document.getElementById("sc-target").value.trim(),
-      real_id: document.getElementById("sc-real").value.trim(),
-      transform_id: document.getElementById("sc-trans").value.trim(),
-    };
+    try {
+      const res = await api("special_call", payload);
+      renderState(res.state);
+      toast("帝皇之戎改调用写入成功，请重启游戏生效！");
+    } catch (e) { toast(e.message, true); }
+    pollLogs();
+    return;
   }
-  try {
-    const res = await api("special_call", payload);
-    renderState(res.state);
-    toast("改调用配置写入成功，请重启游戏生效！");
-  } catch (e) { toast(e.message, true); }
+  if (mode === "4950_to_1400871") {
+    try {
+      const res = await api("special_call", { preset: "4950_to_1400871" });
+      renderState(res.state);
+      toast("跨架构改调用写入成功，请重启游戏生效！");
+    } catch (e) { toast(e.message, true); }
+    pollLogs();
+    return;
+  }
+
+  const targetPids = window.PetPicker
+    ? window.PetPicker.getIds("sc-target")
+    : String(document.getElementById("sc-target").value || "").split(/[\s,，、]+/).filter(x => /^\d+$/.test(x));
+  const real_id = (window.PetPicker ? window.PetPicker.getIds("sc-real")[0] : "") || document.getElementById("sc-real").value.trim();
+  const transform_id = (window.PetPicker ? window.PetPicker.getIds("sc-trans")[0] : "") || document.getElementById("sc-trans").value.trim();
+  if (!targetPids.length || !real_id) return toast("请搜索选择至少一只目标精灵和要借用的模型", true);
+  const okPids = [];
+  const failMsgs = [];
+  let lastState = null;
+  for (const target_pid of targetPids) {
+    try {
+      const res = await api("special_call", { preset: "custom", target_pid, real_id, transform_id });
+      lastState = res.state;
+      okPids.push(target_pid);
+    } catch (e) {
+      failMsgs.push(`#${target_pid}: ${e.message}`);
+    }
+  }
+  if (lastState) renderState(lastState);
+  if (okPids.length && !failMsgs.length) {
+    toast(okPids.length === 1
+      ? `精灵 #${okPids[0]} 改调用配置写入成功，请重启游戏生效！`
+      : `批量改调用成功！已同步修改 ${okPids.length} 只精灵的配置，请重启游戏生效！`);
+  } else if (okPids.length) {
+    toast(`成功 ${okPids.length} 只，失败 ${failMsgs.length} 只：${failMsgs.join("；")}`, true);
+  } else {
+    toast(failMsgs.join("；") || "改调用失败", true);
+  }
   pollLogs();
 }
 
@@ -5111,7 +5481,59 @@ function closeNoticeModal() {
   if (m) m.classList.remove("open");
 }
 
+function initAllPetPickers() {
+  if (!window.PetPicker) return;
+  // 1. Free swap target (multi-select batch!) & skin (single) & optional head target (single) & manual cache (multi)
+  window.PetPicker.attach("in-target-pid", {
+    mode: "multi",
+    onChange: () => updateSlotPreview("target"),
+  });
+  window.PetPicker.attach("in-skin-pid", {
+    mode: "single",
+    onChange: () => updateSlotPreview("skin"),
+  });
+  window.PetPicker.attach("in-head-target", { mode: "single" });
+  window.PetPicker.attach("in-cache-pids", { mode: "multi" });
+
+  // 2. Workshop: Parts / Recolor (single), Custom Bundle / Custom Head / SWF Apply Modal (multi-select batch!)
+  window.PetPicker.attach("pt-pid", { mode: "single" });
+  window.PetPicker.attach("rc-pid", { mode: "single" });
+  window.PetPicker.attach("cb-target-pid", { mode: "multi" });
+  window.PetPicker.attach("ch-pid", { mode: "multi" });
+  window.PetPicker.attach("swf-apply-pid", {
+    mode: "multi",
+    emptyHint: "可搜索中文名或序号连续点选多只精灵，一次同时写入",
+  });
+  window.PetPicker.attach("swf-official-pid", {
+    mode: "single",
+    onSelectSingle: (item) => {
+      const kindEl = document.getElementById("swf-official-kind");
+      const num = parseInt(item.id, 10);
+      if (kindEl && !isNaN(num)) {
+        kindEl.value = (num >= 1400000 && num < 1500000) ? "skin" : "pet";
+      }
+    },
+  });
+
+  // 3. Animation preview (single, auto-loads on click)
+  window.PetPicker.attach("anim-pid", {
+    mode: "single",
+    onSelectSingle: () => loadPetAnim("live"),
+  });
+
+  // 4. Special call: multi-target batch + single model selectors
+  window.PetPicker.attach("sc4950-real", { mode: "single" });
+  window.PetPicker.attach("sc4950-trans", { mode: "single" });
+  window.PetPicker.attach("sc-target", { mode: "multi" });
+  window.PetPicker.attach("sc-real", { mode: "single" });
+  window.PetPicker.attach("sc-trans", { mode: "single" });
+}
+
 (async function init() {
+  initAllPetPickers();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initAllPetPickers, { once: true });
+  }
   await refreshState();
   await searchCatalog(true);
   await pollLogs();
@@ -5181,18 +5603,18 @@ function closeNoticeModal() {
 
 <!-- Apply SWF Compiled Bundle Modal -->
 <div class="modal-backdrop" id="swf-apply-modal" onclick="if(event.target===this)swfStudio.closeApplyModal()">
-  <div class="modal-box" style="max-width:460px">
+  <div class="modal-box" style="max-width:500px">
     <div class="card-title" style="margin-bottom:12px">
       <span>🚀 安装 SWF 转换皮肤到游戏精灵</span>
       <button class="btn btn-sm" onclick="swfStudio.closeApplyModal()">✕</button>
     </div>
-    <div style="display:flex;flex-direction:column;gap:11px">
+    <div style="display:flex;flex-direction:column;gap:12px">
       <div style="font-size:12.5px;color:var(--text-sec)">
         所选成品：<b style="color:var(--text)" id="swf-apply-bundle-name"></b>
       </div>
       <div>
-        <label class="field-label">目标精灵序号（装到哪只精灵身上）</label>
-        <input class="input" id="swf-apply-pid" placeholder="例如 3311 / 4875 / 1400157" onkeydown="if(event.key==='Enter')swfStudio.confirmApplyBundle()" />
+        <label class="field-label">装到哪些精灵身上（支持搜中文名 / 序号，可多选同时装入）</label>
+        <input class="input" id="swf-apply-pid" placeholder="搜精灵名或序号，如 艾欧丽娅 / 3311（点选可连续添加多只）" />
       </div>
       <div>
         <label class="field-label">生效备注名（用于已生效列表展示）</label>

@@ -146,8 +146,22 @@
     if (kindOverride && kindEl) kindEl.value = kindOverride;
     if (pidOverride && pidEl) pidEl.value = String(pidOverride);
 
-    const rawPid = (pidEl && pidEl.value.trim()) || "";
-    if (!rawPid) return toast("请输入要从官服拉取的精灵或皮肤序号", true);
+    let rawPid = "";
+    if (pidOverride) {
+      rawPid = String(pidOverride).trim();
+    } else if (window.PetPicker && window.PetPicker.get("swf-official-pid")) {
+      const ids = window.PetPicker.getIds("swf-official-pid");
+      rawPid = ids[0] || (pidEl && pidEl.value.trim()) || "";
+    } else {
+      rawPid = (pidEl && pidEl.value.trim()) || "";
+    }
+    if (!rawPid || !/^\d+$/.test(rawPid)) {
+      return toast("请在下拉列表中选择一只精灵，或输入有效序号", true);
+    }
+    const numPid = parseInt(rawPid, 10);
+    if (!kindOverride && kindEl && numPid >= 1400000 && numPid < 1500000) {
+      kindEl.value = "skin";
+    }
     const isSkin = !!(kindEl && kindEl.value === "skin");
     const preset = presetOverride || "";
 
@@ -524,7 +538,7 @@
           <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
             <button class="btn btn-sm btn-teal" style="flex:1;justify-content:center" onclick="swfStudio.previewBundle('${esc(bn)}','${esc(b.name || bn)}')">🎬 预览动作</button>
             <button class="btn btn-sm btn-primary" style="flex:1;justify-content:center" onclick="swfStudio.openApplyModal('${esc(bn)}')">🚀 装到精灵</button>
-            <button class="btn btn-sm btn-danger" title="删除此成品" onclick="swfStudio.deleteBundle('${esc(bn)}')">🗑️</button>
+            <button class="btn btn-sm btn-danger" title="删除此成品" onclick="swfStudio.deleteBundle('${esc(bn)}')">🗑️ 删除</button>
           </div>
         </div>`;
     }).join("");
@@ -538,7 +552,7 @@
     }
   }
 
-  function openApplyModal(bundleName) {
+  function openApplyModal(bundleName, preferredPid = "") {
     state.applyTargetBundle = bundleName;
     const item = (state.bundles || []).find(x => x.bundle_filename === bundleName);
     const modal = el("swf-apply-modal");
@@ -555,39 +569,75 @@
       chkHead.checked = hasHead;
     }
     modal.classList.add("open");
+    const initPid = String(preferredPid || (item && item.source_pid) || "").trim();
     const pidEl = el("swf-apply-pid");
-    if (pidEl) {
-      pidEl.value = (item && item.source_pid) ? String(item.source_pid) : "";
-      setTimeout(() => pidEl.focus(), 50);
+    if (window.PetPicker) {
+      if (!window.PetPicker.get("swf-apply-pid")) {
+        window.PetPicker.attach("swf-apply-pid", {
+          mode: "multi",
+          emptyHint: "可搜索中文名或序号连续点选多只精灵，一次同时写入",
+        });
+      }
+      window.PetPicker.setPids("swf-apply-pid", initPid ? [initPid] : []);
+    } else if (pidEl) {
+      pidEl.value = initPid;
     }
+    if (pidEl) setTimeout(() => pidEl.focus(), 50);
   }
 
   function closeApplyModal() {
+    if (window.PetPicker) window.PetPicker.closeAll();
     const modal = el("swf-apply-modal");
     if (modal) modal.classList.remove("open");
   }
 
   async function confirmApplyBundle() {
-    const pid = (el("swf-apply-pid") && el("swf-apply-pid").value.trim()) || "";
-    if (!pid) return toast("请输入目标精灵序号", true);
+    const pids = window.PetPicker
+      ? window.PetPicker.getIds("swf-apply-pid")
+      : String((el("swf-apply-pid") && el("swf-apply-pid").value) || "").split(/[\s,，、]+/).filter(x => /^\d+$/.test(x));
+    if (!pids.length) return toast("请搜索并选择至少一只目标精灵（支持多选）", true);
     const useHead = el("swf-apply-use-head") ? el("swf-apply-use-head").checked : true;
     const sourceLabel = (el("swf-apply-label") && el("swf-apply-label").value.trim()) || "";
     const btn = el("btn-swf-apply-confirm");
     if (btn) btn.disabled = true;
+    const okPids = [];
+    const failMsgs = [];
+    let lastState = null;
     try {
-      const res = await api("swf_apply_bundle", {
-        target_pid: pid,
-        bundle_name: state.applyTargetBundle,
-        use_head: useHead,
-        source_label: sourceLabel,
-      });
-      renderState(res.state);
-      closeApplyModal();
-      toast(`已将 ${state.applyTargetBundle} 安装到精灵 #${pid}，重启游戏生效！`);
-    } catch (e) {
-      toast(e.message, true);
+      for (let i = 0; i < pids.length; i++) {
+        const pid = pids[i];
+        if (btn) btn.textContent = pids.length > 1 ? `⏳ 写入中 (${i + 1}/${pids.length})...` : "⏳ 正在写入...";
+        try {
+          const res = await api("swf_apply_bundle", {
+            target_pid: pid,
+            bundle_name: state.applyTargetBundle,
+            use_head: useHead,
+            source_label: sourceLabel,
+          });
+          lastState = res.state;
+          okPids.push(pid);
+        } catch (err) {
+          failMsgs.push(`#${pid}: ${err.message}`);
+        }
+      }
+      if (lastState) renderState(lastState);
+      if (okPids.length && !failMsgs.length) {
+        closeApplyModal();
+        toast(
+          okPids.length === 1
+            ? `已将 ${state.applyTargetBundle} 安装到精灵 #${okPids[0]}，重启游戏生效！`
+            : `批量安装成功！已将 ${state.applyTargetBundle} 同时装入 ${okPids.length} 只精灵（${okPids.map(x => "#" + x).join("、")}），重启游戏生效！`
+        );
+      } else if (okPids.length) {
+        toast(`成功装入 ${okPids.length} 只，失败 ${failMsgs.length} 只：${failMsgs.join("；")}`, true);
+      } else {
+        toast(`安装失败：${failMsgs.join("；")}`, true);
+      }
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "⚡ 确认写入游戏";
+      }
       pollLogs();
     }
   }
@@ -799,9 +849,9 @@
             <div class="row" style="gap:6px;margin-top:auto;padding-top:6px;flex-wrap:wrap">
               <button class="btn btn-sm btn-primary" style="flex:1;justify-content:center" ${busy ? "disabled" : ""} onclick="swfStudio.downloadAndOpenCommunity('${esc(it.id)}')">${mainBtnTxt}</button>
               ${card.isMultiForm && !card.downloadedAll ? `<button class="btn btn-sm btn-teal" ${busy ? "disabled" : ""} onclick="swfStudio.downloadCommunityGroup('${esc(card.groupId)}')" title="一次性缓存原形态与变形后两份 SWF">${groupBusy ? "⏳ 下载中..." : "⬇️ 连下双形态"}</button>` : ""}
-              ${it.compiled_bundle ? `<button class="btn btn-sm btn-teal" onclick="swfStudio.previewBundle('${esc(it.compiled_bundle)}','${esc(it.title)}')" title="预览已转换动画">🎬</button>` : ""}
-              ${it.compiled_bundle ? `<button class="btn btn-sm btn-ok" onclick="swfStudio.openApplyModal('${esc(it.compiled_bundle)}')" title="直接装到目标精灵">🚀 装入</button>` : ""}
-              ${it.downloaded ? `<button class="btn btn-sm" onclick="swfStudio.deleteCommunityCache('${esc(it.id)}')" title="清理此 SWF 下载缓存">🗑️</button>` : ""}
+              ${it.compiled_bundle ? `<button class="btn btn-sm btn-teal" onclick="swfStudio.previewBundle('${esc(it.compiled_bundle)}','${esc(it.title)}')" title="预览已转换动画">🎬 预览</button>` : ""}
+              ${it.compiled_bundle ? `<button class="btn btn-sm btn-ok" onclick="swfStudio.openApplyModal('${esc(it.compiled_bundle)}','${esc(it.target_pid || "")}')" title="支持搜索并多选精灵同时装入">🚀 装入精灵</button>` : ""}
+              ${it.downloaded ? `<button class="btn btn-sm" onclick="swfStudio.deleteCommunityCache('${esc(it.id)}')" title="清理此 SWF 下载缓存">🗑️ 清理</button>` : ""}
             </div>
           </div>
         </div>`;

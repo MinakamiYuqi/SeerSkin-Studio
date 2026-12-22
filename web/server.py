@@ -160,7 +160,7 @@ class StudioController:
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.5.1",
+            "version": "1.5.2",
             "browser_mode": bool(self.browser_mode),
             "game_root": self.game_root,
             "game_root_valid": valid,
@@ -2363,6 +2363,7 @@ def start_local_server(
                 "/static/littlehero_studio.js",
                 "/static/swf_studio.js",
                 "/static/pet_anim_hd.js",
+                "/static/pet_picker.js",
             ):
                 static_map = {
                     "/favicon.ico": ("icon.ico", "image/x-icon"),
@@ -2386,6 +2387,10 @@ def start_local_server(
                     ),
                     "/static/pet_anim_hd.js": (
                         "pet_anim_hd.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/pet_picker.js": (
+                        "pet_picker.js",
                         "application/javascript; charset=utf-8",
                     ),
                 }
