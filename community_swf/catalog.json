@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "repo": "MinakamiYuqi/SeerSkin-Studio",
   "branch": "main",
   "updated_at": "2026-12-22",
@@ -1834,7 +1834,76 @@
         "黑红暗金",
         "含变形"
       ],
-      "summary": "黑红暗金炽焰风格混元天尊（荒神融合）魔改，纯矢量 465 部件且含变形共 6 动作 523 帧，压迫感拉满。"
+      "summary": "黑红暗金炽焰风格混元天尊（荒神融合）魔改，纯矢量 465 部件且含变形共 6 动作 523 帧，压迫感拉满。",
+      "group_id": "huanghun_hunyuan_dual",
+      "group_title": "荒魂·混元天尊（双形态）",
+      "form_label": "原形态·荒神融合",
+      "form_order": 0
+    },
+    {
+      "id": "huanghun_hunyuan_fuxing",
+      "title": "荒魂·混元天尊（荒神赋形）",
+      "original_filename": "荒魂·混元天尊（荒神赋形）.swf",
+      "filename": "huanghun_hunyuan_fuxing.swf",
+      "preview": "huanghun_hunyuan_fuxing.jpg",
+      "group_id": "huanghun_hunyuan_dual",
+      "group_title": "荒魂·混元天尊（双形态）",
+      "form_label": "变形后·荒神赋形",
+      "form_order": 1,
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 1292565,
+      "sha256": "d3b14a1382e2519f376e18be9cceadf4f0f6dde4a5d9669cf0e0744fb63f1279",
+      "target_pid": "290003788",
+      "target_name": "混元天尊（变形后）",
+      "recommended_zoom": 1.5,
+      "total_frames": 450,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 31
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 160
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 115
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 78
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        },
+        {
+          "name": "transform",
+          "label": "变形",
+          "frame_count": 58
+        }
+      ],
+      "shape_count": 367,
+      "morph_count": 1,
+      "bitmap_count": 29,
+      "sound_count": 0,
+      "filter_hits": 2150,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "混元天尊",
+        "双形态",
+        "黑红暗金",
+        "纯矢量"
+      ],
+      "summary": "黑红暗金炽焰风格混元天尊变形后形态（荒神赋形），纯矢量 367 部件含变形共 6 动作 450 帧，与荒神融合配套双形态。"
     },
     {
       "id": "jiangxin_jutuan",
