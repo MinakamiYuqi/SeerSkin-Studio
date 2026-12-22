@@ -74,6 +74,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private val batchCancelFlag = AtomicBoolean(false)
     private val swfCancelFlag = AtomicBoolean(false)
+    private val resumeProbeRunning = AtomicBoolean(false)
+    @Volatile
+    private var lastResumeProbeMs: Long = 0L
     private var hasPromptedSpecialThisSession = false
 
     var selectedMainTab by mutableIntStateOf(0)
@@ -308,6 +311,44 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 isBusy = false
                 busyMessage = ""
+            }
+        }
+    }
+
+    /**
+     * Silent background liveness check & auto-heal when returning to foreground
+     * (e.g., after locking screen, playing the game, or toggling Wireless Debugging).
+     */
+    fun onAppResumed() {
+        if (isBusy) return
+        val now = System.currentTimeMillis()
+        if (now - lastResumeProbeMs < 4_000L) return
+        if (!resumeProbeRunning.compareAndSet(false, true)) return
+        lastResumeProbeMs = now
+
+        val prevMode = storageMode
+        val hadCatalog = catalog.isNotEmpty()
+        viewModelScope.launch {
+            try {
+                val alive = withContext(Dispatchers.IO) {
+                    bridge.ensureLocalAdbAliveOrReconnect()
+                }
+                val newMode = bridge.mode
+                if (newMode != prevMode) {
+                    storageMode = newMode
+                    if (alive && newMode == StorageBridge.Mode.LOCAL_ADB) {
+                        appendLog("[自动重连] 切回前台时已自动恢复无线调试连接")
+                        if (!hadCatalog || !gameValid) {
+                            refreshEnvironment(forceReloadCatalog = true)
+                        }
+                    } else if (!alive && prevMode == StorageBridge.Mode.LOCAL_ADB) {
+                        gameValid = false
+                        appendLog("[连接提示] 检测到后台期间无线调试已断开，请在「管理 → 权限设置」点「免分屏：通知栏配对 / 自动连接」快速恢复")
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                resumeProbeRunning.set(false)
             }
         }
     }

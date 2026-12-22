@@ -3,7 +3,7 @@
 ![SeerSkin Studio Banner](web/static/notice_banner.jpg)
 
 > 联合制作：**Minakami佑栖** × **哈基米（Gemini）** ｜ 开源协议：MIT  
-> 当前版本：**PC `v1.5.0`** ｜ **Android `v1.4.0`**  
+> 当前版本：**PC `v1.5.0`** ｜ **Android `v1.4.1`**  
 > 成品下载：**[前往 Releases 下载 PC 单文件 EXE 与 Android 原生 APK](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)**
 
 独立开发的 **PC（Windows）+ 手机（Android）** 双端本地换肤与自制皮肤工作台。全程本地离线运行，仅读写本地 YooAsset 资源文件，不读写游戏内存、不触碰网络协议。
@@ -47,7 +47,7 @@
 
 ## Android 手机版核心特性（原生 Kotlin + C++ JNI）
 
-- **免强制安装 Shizuku（4 通道智能授权 + 自动抓端口秒连）**：内置本机无线调试 ADB 客户端（基于 `libadb-android`），升级为 **无 PTY 原生 `exec:sh` 管道 + 单次非交互 `shell:<cmd>` 自动兜底** 与 **双 mDNS 自动发现**——首次通知栏免分屏输入 6 位配对码即可完成配对，后续只需打开「无线调试」开关即可自动捕获最新端口秒连；同时自动兼容 **Shizuku**、**Root (`su`)** 及 **Android 10 及以下直读模式**。
+- **免强制安装 Shizuku（4 通道智能授权 + v1.4.1 无线调试稳定性重构）**：内置本机无线调试 ADB 客户端（基于 `libadb-android`），配备 **真探活 `isActuallyAlive` + 45 秒空闲轻量保活心跳 + 持久化端口 + 切回前台自动无感重连** 与 **零冲突双引擎 mDNS 发现**（Android 14+ 原生 `registerServiceInfoCallback` / Android 11–13 串行 `resolveService` 防冲突、消除 IPv6/VPN 误杀、每 5 秒周期巡检）；通知栏免分屏支持 **直接回复 5 位连接端口 / 6 位配对码** 及一键 **「重试连接」**；同时自动兼容 **Shizuku**、**Root (`su`)** 及 **Android 10 及以下直读模式**。
 - **🎬 技能演出视频倍速 & `720p·30fps` 流畅重编码（v1.1.0–v1.1.4）**：支持 10 支技能/过场演出视频 `0.25x–10x` 倍速与自定义 `.mp4` 替换，默认使用原生 `MediaExtractor + MediaCodec + EGL + MediaMuxer` 真正抽帧重编码为 **`720p·30fps` + `moov` 前置**（含模拟器 EGL 兼容回退），彻底避免高倍速超帧导致安卓/模拟器卡顿与残影；同步缩放 `SkillTimeline` 录制轨道、固定总时长与 `preloadTime`，未缓存视频自动从官服 CDN 拉取并校验 MD5，自动识别旧版无损包支持一键升级。
 - **🧬 跨架构多形态改调用（v1.1.0+）**：支持修改 `ConfigPackage` 的 `monsters.bytes` 与 `pet_skin_poly`，内置 **帝皇之戎 `#4950 → #1400871`（变形后 `#2900871`）** 快捷模板并自动注入 5 条 `Assets/SkillTimeline/Effects/4950/*.prefab` 演出路由，变形前后双形态均可完整演出。
 - **原生 C++ 多核 ASTC / LZ4 引擎**：内置 ARM 官方 `astc-encoder`（NEON / SSE4.1 硬件加速）与 `LZ4` 原生库（`arm64-v8a` 真机 + `x86_64` 模拟器双架构），手机端 **~4 秒**即可完成 4K `ASTC_5x5` 图集解码、无损合成与回编，以及 200×200 `ASTC_6x6` 头像写入。
@@ -67,7 +67,7 @@
 
 ### 方式一：直接下载成品（推荐）
 - **Windows PC**：前往 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`（**v1.5.0**，支持 **Win7 SP1 ～ Win11**），放任意目录双击即用（单文件无黑窗，首次启动自动检测 `NewSeer` 目录）。
-- **Android 手机 / 模拟器**：在 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio-Android-v1.4.0.apk` 安装。
+- **Android 手机 / 模拟器**：在 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio-Android-v1.4.1.apk` 安装。
   - **真机免装 Shizuku（推荐）**：打开软件进入「权限设置」→ 若从未开过开发者模式，先按内置引导点击「前往关于本机」连点 7 下版本号开启；随后点击蓝色按钮 **「免分屏：通知栏配对 / 自动连接」** → 开启「无线调试」开关（**已配对过的手机通知栏会自动捕获最新端口秒连，无需输码**；首次配对点「使用配对码配对设备」，不用分屏、不用关弹窗，直接下拉手机通知栏输入 6 位配对码发送即可自动连接）。若已装 Shizuku 或已 Root 会自动直连，模拟器默认自动直连 `5555` 端口。
   - 提示：仅对本地已缓存的精灵模型生效；未缓存精灵先在游戏内图鉴查看一次即可自动缓存。
 

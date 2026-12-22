@@ -87,22 +87,14 @@ class StorageBridge(private val context: Context) {
             return mode
         }
 
-        // 4. Built-in Local ADB (if already connected or local 5555 / wireless TLS available)
+        // 4. Built-in Local ADB (true liveness check + saved port + mDNS + 5555 fallback)
         val adb = LocalAdbManager.getInstance(context)
-        if (adb.isConnected) {
+        if (adb.isActuallyAlive(2_000L)) {
             mode = Mode.LOCAL_ADB
             return mode
         }
-        // Try fast connect on 127.0.0.1:5555 (emulators / adb tcpip 5555)
-        try {
-            if (adb.connectDirect(5555)) {
-                mode = Mode.LOCAL_ADB
-                return mode
-            }
-        } catch (_: Throwable) {
-        }
-        // Try mDNS auto-connect for already-paired Wireless Debugging
-        if (adb.autoConnectLocal(context, 3)) {
+        // Fast reconnect via persisted lastPort / mDNS / 5555
+        if (adb.autoConnectWithSavedPort(context, 4)) {
             mode = Mode.LOCAL_ADB
             return mode
         }
@@ -186,8 +178,25 @@ class StorageBridge(private val context: Context) {
 
     fun autoConnectWirelessAdb(): Boolean {
         val adb = LocalAdbManager.getInstance(context)
-        val ok = adb.autoConnectLocal(context, 5) || try { adb.connectDirect(5555) } catch (_: Throwable) { false }
+        val ok = adb.autoConnectWithSavedPort(context, 5)
         if (ok) mode = Mode.LOCAL_ADB
+        return ok
+    }
+
+    /**
+     * Lightweight foreground resume check: if we were using Local ADB (or have a paired record),
+     * verify true liveness and silently heal a dropped socket without blocking the UI.
+     */
+    fun ensureLocalAdbAliveOrReconnect(): Boolean {
+        if (mode == Mode.DIRECT || mode == Mode.ROOT || mode == Mode.SHIZUKU) return true
+        val adb = LocalAdbManager.getInstance(context)
+        if (mode != Mode.LOCAL_ADB && !adb.hasPairedRecord()) return false
+        if (adb.isActuallyAlive(2_000L)) {
+            mode = Mode.LOCAL_ADB
+            return true
+        }
+        val ok = adb.autoConnectWithSavedPort(context, 3)
+        mode = if (ok) Mode.LOCAL_ADB else Mode.NONE
         return ok
     }
 

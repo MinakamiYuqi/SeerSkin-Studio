@@ -43,6 +43,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        vm.onAppResumed()
+    }
+
     override fun onDestroy() {
         try {
             Shizuku.removeRequestPermissionResultListener(shizukuPermListener)
