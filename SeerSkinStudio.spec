@@ -6,6 +6,8 @@ datas = [
     ("builtin_skins", "builtin_skins"),
     ("community_swf/catalog.json", "community_swf"),
     ("community_swf/previews", "community_swf/previews"),
+    ("seerplan_videos/catalog.json", "seerplan_videos"),
+    ("seerplan_videos/previews", "seerplan_videos/previews"),
 ]
 binaries = []
 # Bundle Win7 API shim DLLs (e.g. api-ms-win-core-path-l1-1-0.dll from PythonWin7) when present
@@ -24,6 +26,8 @@ hiddenimports = [
     "core.littlehero_studio",
     "core.modes_catalog",
     "core.modes_engine",
+    "core.seerplan_videos",
+    "core.skill_fx_studio",
     "core.skin_engine",
     "core.sumo_studio",
     "core.swf_compiler",

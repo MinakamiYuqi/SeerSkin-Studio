@@ -755,6 +755,13 @@ html, body {
 }
 .pet-picker-opt.sel .pet-picker-opt-chk { background: var(--accent); color: #fff; }
 .pet-picker-direct { border-bottom: 1px dashed var(--border); border-radius: 0; }
+@keyframes seerskinSpin { to { transform: rotate(360deg); } }
+.btn-spin {
+  display: inline-block; width: 13px; height: 13px;
+  border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; vertical-align: -2px; margin-right: 6px;
+  animation: seerskinSpin 0.7s linear infinite;
+}
 </style>
 <script src="/static/vendor/spine-webgl-4.0.js"></script>
 <script src="/static/pet_anim_hd.js"></script>
@@ -786,6 +793,18 @@ html, body {
       </button>
       <button class="nav-btn" data-page="special">
         <span>🧬 多形态改调用</span>
+      </button>
+
+      <div class="nav-group-label">声画与大招</div>
+      <button class="nav-btn" data-page="seerplan">
+        <span>🎬 赛尔计划大招影院</span>
+        <span class="nav-pill" id="pill-seerplan" style="display:none">0</span>
+      </button>
+      <button class="nav-btn" data-page="skillfx">
+        <span>🎙️ 技能大招 &amp; 配音台</span>
+      </button>
+      <button class="nav-btn" data-page="signboard">
+        <span>🗣️ 主界面看板语音</span>
       </button>
 
       <div class="nav-group-label">特色玩法</div>
@@ -2377,6 +2396,244 @@ html, body {
         </div>
       </section>
 
+      <!-- PAGE: SEERPLAN ULTIMATE THEATER -->
+      <section class="page" id="page-seerplan">
+        <div class="card">
+          <div class="card-title">
+            <span>🎬 赛尔计划高清大招影院（1792×828 原画直出）</span>
+            <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+              <span class="tag" id="sfx-sp-video-audio-badge">检测中...</span>
+              <button class="btn btn-sm btn-primary" id="btn-sfx-sp-toggle-audio" onclick="skillFxStudio.toggleVideoAudio()">🔊 一键开启战斗视频声音</button>
+              <button class="btn btn-sm" onclick="switchPage('active')">📦 查看已生效</button>
+            </div>
+          </div>
+          <div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div style="font-size:12.5px;color:var(--text-sec)" id="sfx-sp-status">加载中...</div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <input class="input" id="sfx-sp-search" style="width:240px" placeholder="搜精灵名或编号（如 雷伊 / 3437 / 蓓丽安特）" oninput="skillFxStudio.renderSeerPlanGrid()" />
+              <button class="btn btn-sm btn-primary" onclick="skillFxStudio.importSeerPlan('archive')">📦 导入大招包(.rar/.zip)</button>
+              <button class="btn btn-sm" onclick="skillFxStudio.importSeerPlan('folder')">📁 导入文件夹</button>
+              <button class="btn btn-sm" onclick="skillFxStudio.loadSeerPlanTheater()">🔄 刷新</button>
+            </div>
+          </div>
+        </div>
+        <div class="builtin-grid" id="sfx-sp-grid"></div>
+      </section>
+
+      <!-- PAGE: SKILL ULTIMATE & PET VOICE STUDIO -->
+      <section class="page" id="page-skillfx">
+        <div class="card">
+          <div class="card-title">
+            <span>🎙️ 技能大招 &amp; 精灵配音台</span>
+            <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+              <span class="tag" id="sfx-video-audio-badge">检测中...</span>
+              <button class="btn btn-sm btn-primary" id="btn-sfx-toggle-audio" onclick="skillFxStudio.toggleVideoAudio()">🔊 一键开启战斗视频声音</button>
+              <button class="btn btn-sm" onclick="switchPage('active')">📦 管理全部已生效项</button>
+            </div>
+          </div>
+          <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">
+            <div style="flex:1;min-width:240px;max-width:360px">
+              <label class="field-label">① 选择目标精灵（自动读取第五技能与全部动作序列）</label>
+              <input class="input" id="sfx-pid" placeholder="搜精灵名或序号，如 重生之翼 / 2987 / 3740" />
+            </div>
+            <button class="btn btn-teal" onclick="skillFxStudio.loadPetSkills()">🔍 读取技能与动作</button>
+          </div>
+          <div id="sfx-pet-summary" style="margin-top:10px;font-size:12.5px;color:var(--text);line-height:1.6">
+            请先在上方选择目标精灵，系统会自动解析该精灵的第五技能、习得技能及当前模型动作序列。
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;margin-bottom:14px">
+          <!-- Card 1: Voiced HD MP4 Skill Ultimate + Old-F SWF Video Extractor -->
+          <div class="card" style="margin-bottom:0">
+            <div class="card-title" style="font-size:14px"><span>🎬 任意技能绑定高清有声 MP4 大招</span></div>
+            <p class="card-desc">通过原生 <code>moves_&lt;技能ID&gt;</code> + <code>event_video_</code> 机制，仅释放指定技能时全屏播放 H.264/AAC 高清视频并无缝衔接原版收招，0 像素图集消耗。</p>
+            <div style="display:flex;flex-direction:column;gap:9px">
+              <div>
+                <label class="field-label">选择绑定技能（自动优先第五技能）</label>
+                <div class="row" style="gap:6px">
+                  <select class="input" id="sfx-vid-skill-sel" style="flex:1" onchange="skillFxStudio.syncSkillInput('sfx-vid-skill-sel','sfx-vid-skill-id')"></select>
+                  <input class="input" id="sfx-vid-skill-id" style="width:96px" placeholder="技能ID" />
+                </div>
+              </div>
+              <div>
+                <label class="field-label">高清 MP4 视频文件（支持直接从旧 F 端视频大招 SWF 自动提取合并音轨！）</label>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  <input class="input" id="sfx-vid-mp4-path" style="flex:1;min-width:150px" placeholder="选择本地 .mp4 或点右侧从 SWF 提取..." />
+                  <button class="btn btn-sm" onclick="skillFxStudio.pickFile('mp4','sfx-vid-mp4-path')">📁 选 MP4</button>
+                  <button class="btn btn-sm btn-teal" id="btn-sfx-extract-swf-vid" onclick="skillFxStudio.extractOldSwfVideo()" title="自动解析旧F端SWF中的DefineVideoStream与DefineSound并封装为高清H.264/AAC MP4">🎞️ 从SWF提视频</button>
+                </div>
+              </div>
+              <div class="row" style="gap:8px">
+                <div style="flex:1">
+                  <label class="field-label" title="大招视频播完后精灵如何收尾出伤害：默认「衔接命中收尾」会跳过长前摇，自动接对应物攻/特攻的命中一击与收招">视频播完后衔接</label>
+                  <select class="input" id="sfx-vid-base-seq">
+                    <option value="__hit_tail__:auto" selected>🎯 衔接命中收尾（自动匹配物攻/特攻，跳过长前摇 · 推荐）</option>
+                    <option value="__instant__">⚡ 极速出伤害（视频完秒出伤害，不播收招）</option>
+                    <option value="attack">🎬 完整物攻动画</option>
+                    <option value="sa">🎬 完整特攻动画</option>
+                    <option value="cp">🎬 完整属性动画</option>
+                  </select>
+                </div>
+                <div style="width:100px">
+                  <label class="field-label">触发帧号</label>
+                  <input class="input" id="sfx-vid-trig-frame" type="number" value="0" min="0" />
+                </div>
+              </div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                <input type="checkbox" id="sfx-vid-auto-audio" checked /> 自动开启战斗视频直出声音（推荐）
+              </label>
+              <button class="btn btn-primary" id="btn-sfx-install-vid" onclick="skillFxStudio.installSkillVideo()">🚀 绑定高清视频大招</button>
+            </div>
+          </div>
+
+          <!-- Card 2: Native Pet Entrance & Skill Voice (5-Slot Visual Voice Studio) -->
+          <div class="card" style="margin-bottom:0">
+            <div class="card-title" style="font-size:14px">
+              <span>🎙️ 精灵配音台（登场 + 物攻 / 特攻 / 属性 / 第五 · 支持试听）</span>
+            </div>
+            <p class="card-desc">原生注入 Unity <code>AudioSource</code>（无视频遮挡）。先选目标精灵再试听分配每个技能类型的语音；留空的槽位不会改动。</p>
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="row" style="gap:8px;align-items:center">
+                <span style="font-size:12px;color:var(--text-sec);white-space:nowrap">🎭 套用 SWF 语音包：</span>
+                <select class="input" id="sfx-swf-voice-preset" style="flex:1" onchange="skillFxStudio.applySwfVoicePreset()"></select>
+              </div>
+              <div id="sfx-voice-slots" style="display:flex;flex-direction:column;gap:8px"></div>
+              <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;padding-top:4px;border-top:1px dashed var(--border)">
+                <div class="row" style="gap:6px;align-items:center;flex:1;min-width:210px">
+                  <span style="font-size:12px;color:var(--text-sec);white-space:nowrap">常用战斗倍速：</span>
+                  <select class="input" id="sfx-voice-speed-guard" style="flex:1;padding:5px 8px;font-size:12px">
+                    <option value="1.0">1x 原速战斗（开 1x 玩必选，语音播完瞬间弹伤害）</option>
+                    <option value="2.0" selected>2x 加速战斗（开 2x 玩选这个，完整播完再出伤害）</option>
+                    <option value="5.0">5x 加速战斗（PVE 5x 加速防截断）</option>
+                  </select>
+                </div>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                  <input type="checkbox" id="sfx-voice-trim" checked /> 自动裁切首尾静音（零前摇/缩拖尾）
+                </label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer" title="利用战斗场景与背包/皮肤预览的3D空间距离差，在背包和皮肤切换页自动静音登场语音，仅进入战斗出场时满音量播放">
+                  <input type="checkbox" id="sfx-voice-battle-only" checked /> 登场语音仅战斗生效（屏蔽背包/皮肤页触发）
+                </label>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-sec);line-height:1.5">
+                💡 <b>出伤害时机说明</b>：赛尔号会在技能特效播完瞬间弹伤害并结束回合，且特效倍速跟游戏加速按钮（1x/2x/5x）联动。<br/>
+                ⚠️ <b>请务必选你实际常开的战斗倍速</b>：如果这里选了 2x 却在游戏里开 1x 打，语音播完后会多等一倍时间才出伤害！
+              </div>
+              <button class="btn btn-teal" id="btn-sfx-install-multi-voice" onclick="skillFxStudio.installMultiVoicePack()">🎙️ 一键写入以上全部语音进游戏</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 3: Next-Gen SkillTimeline Per-Action Pure Native Voice -->
+        <div class="card">
+          <div class="card-title" style="font-size:14px"><span>✨ 次世代 SkillTimeline 精灵分动作原生配音（零视频遮挡 · 零延迟出伤害）</span></div>
+          <p class="card-desc">专用于 <code>#4000 / #1400837 薇尔诗</code>、<code>#1400871 / #2900871 帝皇之戎</code> 等次世代演出精灵，按动作槽位直接写入独立 Prefab 原生语音，支持精确延时卡点。</p>
+          <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">
+            <div style="width:230px">
+              <label class="field-label">次世代演出精灵</label>
+              <select class="input" id="sfx-st-pet-sel" onchange="skillFxStudio.onStPetChange()"></select>
+            </div>
+            <div style="width:150px">
+              <label class="field-label">动作槽位</label>
+              <select class="input" id="sfx-st-mode-sel"></select>
+            </div>
+            <div style="flex:1;min-width:190px">
+              <label class="field-label">语音音频（支持 .wav/.mp3/.m4a）</label>
+              <div class="row" style="gap:6px">
+                <input class="input" id="sfx-st-audio-path" style="flex:1" placeholder="选择本地音频..." />
+                <button class="btn btn-sm" onclick="skillFxStudio.pickFile('audio','sfx-st-audio-path')">📁 选音频</button>
+                <button class="btn btn-sm btn-teal" onclick="skillFxStudio.playAudioPath(document.getElementById('sfx-st-audio-path').value)">▶️</button>
+              </div>
+            </div>
+            <div style="width:95px">
+              <label class="field-label">延时卡点(秒)</label>
+              <input class="input" id="sfx-st-delay" type="number" value="0" min="0" max="15" step="0.1" />
+            </div>
+            <button class="btn btn-primary" id="btn-sfx-st-install" onclick="skillFxStudio.installStActionVoice()">✨ 写入演出语音</button>
+          </div>
+        </div>
+
+        <!-- Card 4: Same-Pet Skill Action Rebind -->
+        <div class="card">
+          <div class="card-title" style="font-size:14px"><span>⚡ 同精灵技能动作自由改绑（支持多动作随机轮播）</span></div>
+          <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">
+            <div style="flex:1;min-width:220px">
+              <label class="field-label">目标技能</label>
+              <div class="row" style="gap:6px">
+                <select class="input" id="sfx-act-skill-sel" style="flex:1" onchange="skillFxStudio.syncSkillInput('sfx-act-skill-sel','sfx-act-skill-id')"></select>
+                <input class="input" id="sfx-act-skill-id" style="width:96px" placeholder="技能ID" />
+              </div>
+            </div>
+            <div style="width:170px">
+              <label class="field-label">主动作序列</label>
+              <select class="input" id="sfx-act-src-seq"><option value="sa">sa</option></select>
+            </div>
+            <div style="flex:1;min-width:180px">
+              <label class="field-label">可选：追加随机轮播动作（空格分隔，如 attack appear）</label>
+              <input class="input" id="sfx-act-extra-seqs" placeholder="留空则固定播主动作" />
+            </div>
+            <button class="btn btn-primary" id="btn-sfx-bind-action" onclick="skillFxStudio.bindSkillAction()">⚡ 写入改绑</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE: MAIN-SCREEN SIGNBOARD VOICE STUDIO -->
+      <section class="page" id="page-signboard">
+        <div class="card">
+          <div class="card-title">
+            <span>🎁 官方原版主界面看板语音试听（含未实装隐藏彩蛋 <code>petSpeaker/2.wav</code>！）</span>
+            <button class="btn btn-sm" onclick="switchPage('active')">📦 管理全部已生效项</button>
+          </div>
+          <div id="sfx-sb-official-voices" class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>🗣️ 给任意精灵定制主界面看板台词 &amp; 语音（走官方 CV 通道，自动压低 BGM！）</span></div>
+          <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:8px">
+            <div style="flex:1;min-width:220px;max-width:300px">
+              <label class="field-label">选择看板精灵（把该精灵设为首页看板点击即可发声）</label>
+              <input class="input" id="sfx-sb-pid" placeholder="搜精灵名或序号，如 2987 / 4853" />
+            </div>
+            <div style="flex:2;min-width:240px">
+              <label class="field-label">看板气泡台词</label>
+              <input class="input" id="sfx-sb-content" placeholder="例如：黑夜终将结束，黎明必将到来！" />
+            </div>
+            <input type="hidden" id="sfx-sb-rec-id" value="" />
+          </div>
+          <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:10px">
+            <div style="flex:1;min-width:220px">
+              <label class="field-label">自定义本地音频（支持 .wav/.mp3/.m4a，优先于下方套用编号）</label>
+              <div class="row" style="gap:6px">
+                <input class="input" id="sfx-sb-audio-path" style="flex:1" placeholder="选本地音频，留空则只改台词或套用官方语音..." />
+                <button class="btn btn-sm" onclick="skillFxStudio.pickFile('audio','sfx-sb-audio-path')">📁 选音频</button>
+                <button class="btn btn-sm btn-teal" onclick="skillFxStudio.playAudioPath(document.getElementById('sfx-sb-audio-path').value)">▶️</button>
+              </div>
+            </div>
+            <div style="width:200px">
+              <label class="field-label">或直接套用官方语音编号</label>
+              <select class="input" id="sfx-sb-official-sel">
+                <option value="">（不套用）</option>
+                <option value="1">官方 1.wav（临川·空元行者）</option>
+                <option value="2">官方 2.wav（隐藏未实装彩蛋！）</option>
+                <option value="3">官方 3.wav（空元行者）</option>
+              </select>
+            </div>
+            <button class="btn btn-primary" id="btn-sfx-sb-save" onclick="skillFxStudio.saveSignboardVoice()">🗣️ 写入主界面看板语音</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>📜 全服主界面看板台词表（点「编辑/配音」快速载入上方）</span>
+            <div class="row" style="gap:8px">
+              <input class="input" id="sfx-sb-search" style="width:220px;padding:5px 9px;font-size:12px" placeholder="搜精灵名、编号或台词..." oninput="skillFxStudio.renderSignboardList()" />
+              <button class="btn btn-sm" onclick="skillFxStudio.loadSignboardList()">🔄 刷新</button>
+            </div>
+          </div>
+          <div id="sfx-sb-list" style="margin-top:10px;max-height:460px;overflow-y:auto;padding-right:4px"></div>
+        </div>
+      </section>
+
       <!-- PAGE 4: ACTIVE SWAPS, PRESETS & WEEKLY PLAN -->
       <section class="page" id="page-active">
         <div class="card">
@@ -2384,10 +2641,21 @@ html, body {
             <span>当前已生效精灵换肤</span>
             <div class="row" style="gap:8px">
               <button class="btn btn-teal btn-sm" onclick="syncAllInactive(true)">🔄 检测并重载未生效项</button>
-              <button class="btn btn-danger btn-sm" onclick="restoreAll()">↩️ 一键全部还原（含苏摩与群星牌）</button>
+              <button class="btn btn-danger btn-sm" onclick="restoreAll()">↩️ 一键全部还原（含大招/语音/苏摩/群星牌）</button>
             </div>
           </div>
           <div id="active-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>🎬 技能大招、语音与看板已生效 <span class="tag tag-teal" id="sfx-active-count-tag" style="margin-left:6px">0 项</span></span>
+            <div class="row" style="gap:8px">
+              <button class="btn btn-teal btn-sm" onclick="skillFxStudio.reloadInactive()">🔁 重载未生效大招/语音</button>
+              <button class="btn btn-danger btn-sm" onclick="skillFxStudio.restoreEntry('')">↩️ 还原全部大招与语音</button>
+            </div>
+          </div>
+          <div id="skill-fx-active-list-main"></div>
         </div>
 
         <div class="card">
@@ -2431,7 +2699,7 @@ html, body {
           <div class="notice-banner-box" style="max-height:220px">
             <img src="/static/notice_banner.jpg" alt="SeerSkin Studio 公告配图" />
             <div class="notice-banner-overlay">
-              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.5.3</div>
+              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.6.0</div>
               <div style="font-size:20px;font-weight:800;color:#fff;margin-bottom:6px">公告与联合制作说明</div>
               <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">联合制作：<b style="color:#fde68a">Minakami佑栖</b> × <b style="color:#c4b5fd">哈基米（Gemini）</b></div>
               <div>
@@ -2483,12 +2751,84 @@ html, body {
   </div>
 </div>
 
+<!-- Modal: SeerPlan Video Player & Multi-Pet Bind Dialog -->
+<div class="modal-backdrop" id="sfx-sp-modal" onclick="if(event.target===this) skillFxStudio.closeSpModal()">
+  <div class="modal-box" style="max-width:680px;max-height:92vh;overflow-y:auto">
+    <div class="card-title" style="margin-bottom:10px">
+      <span id="sfx-sp-modal-title">🎬 赛尔计划大招试看与绑定</span>
+      <button class="btn btn-sm" onclick="skillFxStudio.closeSpModal()">✕</button>
+    </div>
+    <div style="background:#0b1020;border-radius:10px;overflow:hidden;margin-bottom:12px;text-align:center">
+      <video id="sfx-sp-video" controls playsinline style="width:100%;max-height:290px;display:block;background:#000"></video>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px">
+      <div>
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
+          <label class="field-label" style="margin-bottom:0">① 装到哪些精灵身上（支持搜中文名 / 序号，可多选历代进化形态或皮肤同时装入）</label>
+          <button class="btn btn-sm" id="btn-sfx-sp-search-family" type="button" style="display:none;padding:2px 8px;font-size:11px" onclick="skillFxStudio.fillSpFamilySearch()">🔍 快速搜同系形态</button>
+        </div>
+        <input class="input" id="sfx-sp-bind-pid" placeholder="搜精灵名或序号，如 怒雷神裁 / 雷伊 / 蓓丽安特 / 4643（可连续点选多只）" />
+      </div>
+
+      <div id="sfx-sp-skill-row" class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">
+        <div id="sfx-sp-skill-pick-wrap" style="flex:1;min-width:240px">
+          <label class="field-label">② 绑定技能（单选自动列出全部技能，优先第五技能；多选自动各自绑第五技能）</label>
+          <div class="row" style="gap:6px">
+            <select class="input" id="sfx-sp-bind-skill-sel" style="flex:1" onchange="skillFxStudio.syncSkillInput('sfx-sp-bind-skill-sel','sfx-sp-bind-sid')"></select>
+            <input class="input" id="sfx-sp-bind-sid" type="number" value="0" min="0" style="width:96px" placeholder="技能ID" />
+          </div>
+        </div>
+        <div style="flex:1;min-width:210px">
+          <label class="field-label" title="大招视频播完后精灵如何收尾出伤害：默认「衔接命中收尾」会跳过长前摇，自动接对应物攻/特攻的命中一击与收招">视频播完后衔接</label>
+          <select class="input" id="sfx-sp-bind-seq">
+            <option value="__hit_tail__:auto" selected>🎯 衔接命中收尾（自动匹配物攻/特攻，跳过长前摇 · 推荐）</option>
+            <option value="__instant__">⚡ 极速出伤害（视频完秒出伤害，不播收招）</option>
+            <option value="attack">🎬 完整物攻动画</option>
+            <option value="sa">🎬 完整特攻动画</option>
+            <option value="cp">🎬 完整属性动画</option>
+          </select>
+        </div>
+        <div style="width:140px">
+          <label class="field-label">⚡ 大招播速（不变调）</label>
+          <select class="input" id="sfx-sp-bind-speed">
+            <option value="1.0">1.0x 原速（30fps）</option>
+            <option value="1.25" selected>1.25x 爽快（推荐）</option>
+            <option value="1.5">1.5x 疾速</option>
+            <option value="2.0">2.0x 极速</option>
+          </select>
+        </div>
+      </div>
+      <div id="sfx-sp-multi-hint" style="display:none;font-size:12px;color:var(--teal);padding:7px 10px;border-radius:8px;background:rgba(20,184,166,0.08);border:1px solid rgba(20,184,166,0.25)"></div>
+
+      <!-- Optional Extra Voices Panel (shown automatically for 4643 蓓丽安特 / 4644 克雷弗德 etc.) -->
+      <div id="sfx-sp-voices-box" style="display:none;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid rgba(20,184,166,0.35)">
+        <div style="font-size:12.5px;font-weight:700;color:var(--text);margin-bottom:6px">🎙️ 附带原作者登场语音（点击可试听）</div>
+        <div id="sfx-sp-voices-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text)">
+          <input type="checkbox" id="sfx-sp-bind-signboard-all" checked />
+          同步把全部 3 句写入「主界面看板语音」（首页点击即实现官方原生多句随机轮播！）
+        </label>
+        <div style="font-size:11px;color:var(--text-sec);margin-top:4px">
+          💡 战斗登场语音采用 3D 战斗空间门控（仅进战斗响、不吵背包）；Unity 战斗出场单槽默认播你上面勾选的那 1 句，主界面看板支持全部 3 句原生随机播放。
+        </div>
+      </div>
+    </div>
+    <div id="sfx-sp-loading-bar" style="display:none;align-items:center;gap:8px;padding:8px 12px;margin-bottom:10px;border-radius:9px;background:rgba(20,184,166,0.12);border:1px solid rgba(20,184,166,0.35);font-size:12.5px;color:var(--teal);font-weight:600">
+      <span class="btn-spin"></span><span id="sfx-sp-loading-txt">正在处理并写入游戏，请稍候...</span>
+    </div>
+    <div class="row" style="justify-content:flex-end;gap:8px">
+      <button class="btn" id="btn-sfx-sp-cancel" onclick="skillFxStudio.closeSpModal()">取消</button>
+      <button class="btn btn-primary" id="btn-sfx-sp-confirm" onclick="skillFxStudio.confirmBindSeerPlan()">🚀 确认绑定大招</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="notice-modal" onclick="if(event.target===this) closeNoticeModal()">
   <div class="notice-modal">
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.5.3</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.6.0</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -2498,7 +2838,7 @@ html, body {
     </div>
     <div class="notice-body">
       <ul class="notice-list">
-        <li><b>免费本地离线运行</b>：所有操作均在本地完成，首次替换皮肤会自动备份官方原包，随时可点击左下角「一键全部还原官方」无损恢复；<b>v1.5.3 修复 SWF 矢量编译渲染两大疑难</b>（自动规避 FFDec 尖角描边爆黑块与滤镜内 <code>Overlay</code> 等全套混合模式色块，荒魂·混元天尊双形态等复杂自制 SWF 还原度拉满）；同步包含 <b>新手友好全文字 UI + 全站 12 处搜索多选批量写入 + 33 款玩家自制 SWF 展厅 + WebGL2 4K/8K 超清预览与 GIF 导出</b>！</li>
+        <li><b>v1.6.0 声画与大招重磅升级</b>：左侧新增独立「声画与大招」三大板块——<b>🎬 赛尔计划高清大招影院</b>（收录 99 支大招索引，支持多选精灵/皮肤自动识别第五技能、不变调倍速播放、跳过前摇直达命中收尾与附带登场语音同步装入）、<b>🎙️ 技能大招 &amp; 精灵配音台</b>（支持 5 槽位试听、登场 3D 战斗空间门控屏蔽背包误触发、旧 F 端视频 SWF 提取原声 MP4、次世代 <code>SkillTimeline</code> 分动作配音）与 <b>🗣️ 主界面看板语音工坊</b>（含隐藏彩蛋试听与多句随机轮播）；同步将全部大招/语音/看板并入「📦 已生效 &amp; 还原」（带头像与中文精灵/技能名），并扩充玩家自制 SWF 展厅至 <b>39 款</b>（新增 6 款台服未和谐，优化超大位图 SWF 自动降倍防卡死）！</li>
         <li><b>全玩法覆盖</b>：现已全面支持<b>精灵换肤与自制工坊（含次世代 SkillTimeline Spine 4.0 预览/拆件与 1080p 技能演出视频替换）</b>、<b>🍡 苏摩大作战总骨架 68 只全员自定义贴图与按部位拆件工坊（含全部 12 只新苏摩与多页贴图）</b>、<b>老版独立团子动态 Spine / 大作战立绘换肤</b>，以及<b>🃏 群星牌 3D 棋盘 / 24 位小小精灵 / 410 张卡面与异画 / 55 位赛尔换肤</b>！</li>
         <li><b>彩蛋皮肤合集</b>：「🎨 自制皮肤工坊 → ✨ 作者自制」内置 3 款自制奶龙联动皮肤（东辉 / 盖亚 / 嬴政），欢迎先试看动画再一键体验！</li>
         <li><b>使用提醒</b>：写入皮肤前请先关闭赛尔号客户端，替换完成后重启游戏生效；若游戏周更重置清单，可在「📦 已生效 &amp; 方案」一键重施。</li>
@@ -2569,6 +2909,9 @@ const PAGE_TITLES = {
   workshop: "皮肤工坊 & SWF 高清重制",
   preview: "动画实时预览 & GIF 导出",
   special: "多形态改调用",
+  seerplan: "🎬 赛尔计划高清大招影院",
+  skillfx: "🎙️ 技能大招 & 精灵配音台",
+  signboard: "🗣️ 主界面看板语音工坊",
   sumo: "🍡 苏摩全能工作台",
   autocard: "🃏 群星牌换肤",
   littlehero: "🎭 小小精灵工坊",
@@ -2588,11 +2931,15 @@ function switchPage(p) {
       window.swfStudio.onCommunityTabOpen();
     }
   }
+  if (p === "seerplan" && window.skillFxStudio) window.skillFxStudio.onSeerPlanPageOpen();
+  if (p === "skillfx" && window.skillFxStudio) window.skillFxStudio.onSkillFxPageOpen();
+  if (p === "signboard" && window.skillFxStudio) window.skillFxStudio.onSignboardPageOpen();
   if (p === "sumo" && !SUMO_CATALOG) loadSumoCatalog(false);
   if (p === "autocard" && !AC_CATALOG) loadAcCatalog(false);
   if (p === "littlehero" && window.lhStudio) window.lhStudio.ensureLoaded();
   if (p === "logs") scrollLogsBottom();
 }
+window.switchPage = switchPage;
 document.querySelectorAll(".nav-btn").forEach(btn => {
   btn.addEventListener("click", () => switchPage(btn.dataset.page));
 });
@@ -2727,8 +3074,9 @@ function renderState(st) {
   STATE = st;
   applyTheme(st.theme || "dark");
   const extraSwaps = st.extra_swaps || [];
+  const sfxEntries = st.skill_fx_entries || [];
   document.getElementById("pill-catalog").textContent = st.catalog_count || 0;
-  document.getElementById("pill-active").textContent = (st.active_swaps || []).length + extraSwaps.length;
+  document.getElementById("pill-active").textContent = (st.active_swaps || []).length + extraSwaps.length + sfxEntries.length;
   const sumoCnt = extraSwaps.filter(e => e.domain === "sumo").length;
   const acCnt = extraSwaps.filter(e => e.domain === "autocard").length;
   const pillSumo = document.getElementById("pill-sumo");
@@ -2757,13 +3105,98 @@ function renderState(st) {
   txtProc.textContent = st.game_running ? `运行中 (${st.game_running})` : "游戏未运行（可写入）";
 
   renderActiveList(st.active_swaps || []);
+  renderSkillFxActiveListMain(sfxEntries);
   renderExtraActiveLists(st.extra_swaps || []);
   renderPresets(st.presets || []);
   renderPlan(st.swap_plan || []);
+  if (window.skillFxStudio && typeof window.skillFxStudio.syncAudioFromMainState === "function" && st.battle_video_audio) {
+    window.skillFxStudio.syncAudioFromMainState(st.battle_video_audio);
+  }
   const chkAuto = document.getElementById("chk-auto-reapply");
   if (chkAuto) chkAuto.checked = st.auto_reapply_on_startup !== false;
   const btnShut = document.getElementById("btn-shutdown-srv");
   if (btnShut) btnShut.style.display = st.browser_mode ? "inline-flex" : "none";
+}
+window.renderState = renderState;
+
+function renderSkillFxActiveListMain(entries) {
+  const box = document.getElementById("skill-fx-active-list-main");
+  const cntTag = document.getElementById("sfx-active-count-tag");
+  if (cntTag) cntTag.textContent = `${entries.length} 项`;
+  if (!box) return;
+  if (!entries.length) {
+    box.innerHTML = `<div style="color:var(--text-muted);font-size:13px;padding:12px 0">当前没有生效中的技能大招、原生语音或主界面看板语音记录。</div>`;
+    return;
+  }
+  const actCn = { appear: "登场", attack: "物攻", sa: "特攻", cp: "属性", fifth: "第五" };
+  const modeCn = { appear: "登场", attack: "物攻", sa: "特攻", cp: "属性", hidemove: "第五/专属", transform: "变形" };
+  box.innerHTML = entries.map(e => {
+    const pid = String(e.pet_id || "");
+    const petName = e.pet_name || (window.NAME_MAP && window.NAME_MAP[pid]) || "";
+    const petLabel = petName ? `#${esc(pid)} ${esc(petName)}` : `精灵 #${esc(pid)}`;
+    const skillLabel = e.skill_id
+      ? (e.skill_name ? `技能 #${esc(e.skill_id)} ${esc(e.skill_name)}` : `技能 #${esc(e.skill_id)}`)
+      : "";
+    let kindTag = `<span class="tag tag-teal">技能大招</span>`;
+    let headSub = "";
+    let desc = "";
+    if (e.kind === "skill_video") {
+      kindTag = `<span class="tag tag-skin">🎬 视频大招</span>`;
+      headSub = skillLabel ? `<span style="color:var(--accent);margin-left:8px">${skillLabel}</span>` : "";
+      desc = `视频：${esc(e.mp4_name || "")} → ${esc(e.video_asset || "")}`;
+    } else if (e.kind === "pet_voice") {
+      kindTag = `<span class="tag tag-teal">🎙️ 原生语音</span>`;
+      const parts = [];
+      if (e.appear_audio) parts.push(`🌟 登场：${e.appear_audio}`);
+      if (e.skill_voice) {
+        if (e.skill_voice.mode === "multi_category") {
+          const bs = e.skill_voice.bound_skills || [];
+          const byAct = {};
+          for (const b of bs) (byAct[b.action] = byAct[b.action] || []).push(b.name);
+          const detail = Object.entries(byAct).map(([a, ns]) => `${actCn[a] || a}[${ns.join("/")}]`).join(" · ");
+          parts.push(`${detail}（${e.skill_voice.speed_guard || 2}x档）`);
+        } else {
+          const svName = e.skill_voice.skill_name ? ` ${e.skill_voice.skill_name}` : "";
+          parts.push(`技能 #${e.skill_voice.skill_id}${svName}：${e.skill_voice.audio_name} (${e.skill_voice.duration}s)`);
+        }
+      }
+      desc = parts.join(" ｜ ");
+    } else if (e.kind === "signboard_voice") {
+      kindTag = `<span class="tag tag-special">🗣️ 主界面看板语音</span>`;
+      desc = `「${esc(e.content || "")}」${e.voice_id ? ` · CV=${esc(e.voice_id)}` : ""}`;
+    } else if (e.kind === "st_voice") {
+      kindTag = `<span class="tag tag-skin">✨ 次世代演出语音</span>`;
+      headSub = `<span style="color:var(--accent);margin-left:8px">[${esc(modeCn[e.action_mode] || e.action_mode || "")}]</span>`;
+      desc = `音频：${esc(e.audio_name || "")} (${e.duration || 0}s，延时 ${e.delay_sec || 0}s)`;
+    } else {
+      kindTag = `<span class="tag tag-teal">⚡ 动作改绑</span>`;
+      headSub = skillLabel ? `<span style="color:var(--accent);margin-left:8px">${skillLabel}</span>` : "";
+      desc = `绑定序列：${esc((e.source_seqs || []).join(" / "))}`;
+    }
+    const liveBadge = e.live === false
+      ? `<span class="tag" style="margin-left:6px;background:rgba(245,158,11,0.18);color:#f59e0b;border:1px solid rgba(245,158,11,0.4)" title="${esc(e.live_reason || "")}">⚠️ ${esc(e.live_reason || "需重载")}</span>`
+      : `<span class="tag tag-ok" style="margin-left:6px">🟢 已生效</span>`;
+    return `
+      <div class="list-item">
+        <div class="row">
+          <div class="pet-mini-ava">${pid ? headImgHtml(pid) : "🔊"}</div>
+          <div style="min-width:0">
+            <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;flex-wrap:wrap;gap:4px">
+              <span>${petLabel}</span>
+              ${headSub}
+              <span style="margin-left:4px">${kindTag}</span>
+              ${liveBadge}
+            </div>
+            <div style="font-size:12px;color:var(--text-sec);margin-top:3px">
+              ${desc}${e.updated_at ? ` · 时间：${esc(e.updated_at)}` : ""}
+            </div>
+          </div>
+        </div>
+        <div class="row" style="gap:6px;flex-shrink:0">
+          <button class="btn btn-sm btn-danger" onclick="skillFxStudio.restoreEntry('${esc(e.id)}')">↩️ 撤销</button>
+        </div>
+      </div>`;
+  }).join("");
 }
 
 function renderActiveList(list) {
@@ -4715,14 +5148,15 @@ async function restoreOne(target_pid) {
 }
 
 async function restoreAll() {
-  if (!confirm("确认将全部已修改的精灵资源还原回官方原版？")) return;
+  if (!confirm("确认将全部已修改的精灵换肤、技能大招/语音/看板及苏摩/群星牌还原回官方原版？")) return;
   try {
     const res = await api("restore_all");
     renderState(res.state);
     if (window.lhStudio && window.lhStudio.isLoaded && window.lhStudio.isLoaded()) {
       window.lhStudio.syncAfterStateChange(true);
     }
-    toast(`已还原 ${res.result.restored_pets} 只精灵至官方原版`);
+    const petCnt = (res.result && res.result.pet && res.result.pet.restored_pets) || 0;
+    toast(`已全部还原回官方原版（精灵 ${petCnt} 项 + 大招/语音/苏摩/群星牌）`);
   } catch (e) { toast(e.message, true); }
   pollLogs();
 }
@@ -5734,6 +6168,21 @@ function initAllPetPickers() {
         </label>
         <button class="btn btn-sm btn-teal" id="btn-swf-apply-crop" type="button" onclick="swfStudio.openApplyAvatarCrop()">✂️ 微调头像</button>
       </div>
+      <div id="swf-apply-voice-row" style="display:none;padding:9px 11px;border-radius:10px;background:var(--teal-soft);border:1px solid rgba(20,184,166,0.35)">
+        <div id="swf-apply-voice-info" style="font-size:12px;color:var(--text);margin-bottom:6px"></div>
+        <div id="swf-apply-voice-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
+        <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer;margin-bottom:7px">
+          <input type="checkbox" id="swf-apply-use-voice" checked /> 同时按「物攻/特攻/属性」为目标精灵全部专属技能注入语音
+        </label>
+        <div class="row" style="gap:6px;align-items:center">
+          <span style="font-size:12px;color:var(--text-sec);white-space:nowrap">常用战斗倍速：</span>
+          <select class="input" id="swf-apply-voice-speed" style="padding:4px 8px;font-size:12px;flex:1">
+            <option value="2.0" selected>2x 加速防截断（推荐，防止播一半被掐断）</option>
+            <option value="1.0">1x 原速（不拖尾）</option>
+            <option value="3.0">3x 极速防截断</option>
+          </select>
+        </div>
+      </div>
       <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
         <button class="btn" onclick="swfStudio.closeApplyModal()">取消</button>
         <button class="btn btn-primary" id="btn-swf-apply-confirm" onclick="swfStudio.confirmApplyBundle()">⚡ 确认写入游戏</button>
@@ -5746,5 +6195,6 @@ function initAllPetPickers() {
 <script src="/static/sumo_studio.js"></script>
 <script src="/static/littlehero_studio.js"></script>
 <script src="/static/swf_studio.js"></script>
+<script src="/static/skill_fx_studio.js"></script>
 </body>
 </html>

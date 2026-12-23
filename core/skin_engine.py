@@ -24,6 +24,7 @@ from UnityPy.streams import EndianBinaryReader
 from . import config_tables as ct
 from . import game_env as ge
 from . import head_service as hs
+from . import skill_fx_studio as sfx
 from . import yoo_manifest as ym
 
 PET_PKG = "PetAnimPackage"
@@ -1175,6 +1176,20 @@ class SkinEngine:
                                 if getattr(td, "m_StreamData", None) and old_cab in (td.m_StreamData.path or ""):
                                     td.m_StreamData.path = td.m_StreamData.path.replace(old_cab, new_cab)
                                     td.save()
+                            elif o.type.name == "AudioClip":
+                                tr = o.read_typetree()
+                                res_info = tr.get("m_Resource") or {}
+                                src_p = str(res_info.get("m_Source") or "")
+                                if old_cab in src_p:
+                                    res_info["m_Source"] = src_p.replace(old_cab, new_cab)
+                                    tr["m_Resource"] = res_info
+                                    o.save_typetree(tr)
+                            elif o.type.name == "AudioSource":
+                                # Auto-upgrade embedded appear AudioSource to Battle-Only 3D Spatial Gate
+                                # so bag/skin UI previews stay silent even for previously compiled .bundle files!
+                                as_tr = o.read_typetree()
+                                sfx.apply_audiosource_spatial_gate(as_tr, battle_only=True)
+                                o.save_typetree(as_tr)
                     new_files[nk] = v
                 env.file.files = new_files
 
@@ -1189,6 +1204,7 @@ class SkinEngine:
         items: Sequence[Tuple[str, str, Optional[str]]],
         *,
         sync_head: bool = True,
+        inherit_moves: bool = True,
         record_plan: bool = True,
         custom_head_png_bytes: Optional[bytes] = None,
         log: LogFn = print,
@@ -1272,6 +1288,18 @@ class SkinEngine:
                     target_bundle_name=t_bundle.name,
                     source_prefab_path=s_path,
                 )
+                if inherit_moves and target_pid != eff_skin_pid:
+                    try:
+                        sk_info = sfx.list_pet_skills(norm, target_pid)
+                        fifth_ids = sk_info.get("fifth_skill_ids") or []
+                        if fifth_ids:
+                            new_pet_bytes, inherited = sfx.rewrite_pet_bundle_inherit_moves(
+                                new_pet_bytes, int(fifth_ids[0])
+                            )
+                            if inherited:
+                                log(f"[专属大招继承] 已自动为 #{target_pid} 继承皮肤专属序列: {', '.join(inherited)}")
+                    except Exception:
+                        pass
                 new_fhash, new_fcrc, new_fsize, _ = self._write_cache_bundle(pet_cdir, new_pet_bytes)
                 pet_updates[t_bundle.name] = (t_bundle, new_fhash, new_fcrc, new_fsize)
                 self._upsert_swap_record(
@@ -2224,6 +2252,10 @@ class SkinEngine:
         *,
         custom_head_png: Optional[bytes] = None,
         source_label: str = "",
+        apply_embedded_skill_voice: bool = False,
+        skill_voice_skill_id: Optional[int] = None,
+        skill_voice_action: str = "",
+        skill_voice_speed_guard: float = 2.0,
         log: LogFn = print,
     ) -> Dict[str, Any]:
         """Install ANY custom UnityFS .bundle onto target_pid with automatic container retargeting."""
@@ -2287,6 +2319,48 @@ class SkinEngine:
                 self.install_custom_head(norm, pid_s, custom_head_png, log=log)
                 head_done = True
 
+            # Optional: if this compiled SWF bundle has sidecar embedded skill voices (e.g. chongsheng_ziyi),
+            # bind ALL available attack / sa / cp voices across target_pid's exclusive skills simultaneously!
+            skill_voice_res = None
+            if apply_embedded_skill_voice:
+                try:
+                    stem = os.path.splitext(os.path.basename(bundle_path))[0]
+                    meta_fp = os.path.join(os.path.dirname(bundle_path), f"{stem}.meta.json")
+                    meta = ge.read_json(meta_fp, {}) if os.path.isfile(meta_fp) else {}
+                    ev = (meta.get("embedded_voices") or {}) if isinstance(meta, dict) else {}
+                    aud_dir = os.path.join(os.path.dirname(bundle_path), str(meta.get("audio_dir") or ""))
+                    if skill_voice_skill_id and skill_voice_action and skill_voice_action in ev:
+                        wav_fp = os.path.join(aud_dir, ev[skill_voice_action].get("wav_filename") or "")
+                        if os.path.isfile(wav_fp):
+                            skill_voice_res = sfx.install_pet_voice_pack(
+                                norm,
+                                self.data_root,
+                                pid_s,
+                                skill_id=int(skill_voice_skill_id),
+                                skill_audio_path=wav_fp,
+                                speed_guard=float(skill_voice_speed_guard or 2.0),
+                                log=log,
+                            )
+                    else:
+                        cat_map: Dict[str, str] = {}
+                        for act_k in ("attack", "sa", "cp"):
+                            if act_k in ev:
+                                wfn = ev[act_k].get("wav_filename") or ""
+                                wfp = os.path.join(aud_dir, wfn) if wfn else ""
+                                if wfp and os.path.isfile(wfp):
+                                    cat_map[act_k] = wfp
+                        if cat_map:
+                            skill_voice_res = sfx.install_pet_multi_skill_voices(
+                                norm,
+                                self.data_root,
+                                pid_s,
+                                category_audio_paths=cat_map,
+                                speed_guard=float(skill_voice_speed_guard or 2.0),
+                                log=log,
+                            )
+                except Exception as exc:
+                    log(f"[内置技能语音] 绑定技能语音时跳过: {exc}")
+
             self.record_plan_entry(
                 {
                     "kind": "custom_bundle",
@@ -2298,6 +2372,7 @@ class SkinEngine:
             log(f"[自制导入] 成功写入 {fhash[:12]} ({fsize:,} B)，已纳入一键还原")
             return {
                 "target_pid": pid_s,
+                "skill_voice": skill_voice_res,
                 "source_label": label,
                 "new_model_hash": fhash,
                 "new_model_size": fsize,
@@ -3252,6 +3327,18 @@ class SkinEngine:
                     ge.atomic_write_bytes(hp, ym.compute_md5(new_raw).encode("ascii"))
 
             self.save_active_swaps(still_kept)
+            # Also restore matching skill_fx entries when restoring all or the target pet
+            try:
+                sfx_st = sfx.load_skill_fx_state(self.data_root)
+                if only_s is None:
+                    if sfx_st.get("entries") or sfx_st.get("battle_video_audio"):
+                        sfx.restore_skill_fx_entry(norm, self.data_root, entry_id=None, log=log)
+                else:
+                    for e in list(sfx_st.get("entries") or []):
+                        if str(e.get("pet_id")) == only_s:
+                            sfx.restore_skill_fx_entry(norm, self.data_root, entry_id=e.get("id"), log=log)
+            except Exception as exc:
+                log(f"[技能大招与语音] 联动还原提示: {exc}")
             log(f"还原完成：共恢复 {len(restored_pids)} 只精灵，剩余活跃记录 {len(still_kept)} 条")
             return {"restored_pets": len(restored_pids), "remaining_records": len(still_kept)}
 

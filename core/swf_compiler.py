@@ -26,6 +26,7 @@ import UnityPy
 from UnityPy.enums import TextureFormat
 
 from . import game_env as ge
+from . import skill_fx_studio as sfx
 from . import yoo_manifest as ym
 
 
@@ -1552,6 +1553,40 @@ def compile_swf_to_bundle(
                 if os.path.basename(p) != "-1.wav" and os.path.getsize(p) > 0
             )
 
+    embedded_voices: Dict[str, Any] = {}
+    has_embedded_appear_voice = False
+    try:
+        voices_dir_rel = f"{stem}_audio"
+        voices_abs = os.path.join(out_dir, voices_dir_rel)
+        embedded_voices = sfx.extract_swf_action_wavs(swf_path, voices_abs)
+        if embedded_voices:
+            audio_dir_rel = voices_dir_rel
+            audio_files = sorted(os.path.basename(v["wav_path"]) for v in embedded_voices.values() if v.get("wav_path"))
+            appear_v = embedded_voices.get("appear")
+            if appear_v and appear_v.get("wav_path") and game_root and ge.normalize_game_root(game_root):
+                try:
+                    pcm, sr, ch, dur = sfx.decode_audio_file_to_pcm16(appear_v["wav_path"])
+                    pcm, dur = sfx.trim_pcm16_silence(pcm, sr, ch)
+                    out_bytes = sfx.inject_audiosource_into_bundle_bytes(
+                        ge.normalize_game_root(game_root),
+                        out_bytes,
+                        pcm,
+                        sr,
+                        ch,
+                        clip_name="seerskin_appear_voice",
+                        volume=1.0,
+                        battle_only_gate=True,
+                    )
+                    ge.atomic_write_bytes(out_bundle_path, out_bytes)
+                    has_embedded_appear_voice = True
+                    if log:
+                        log(f"[SWF内置语音] 已将出场语音 appear ({dur:.2f}s) 原生注入 {os.path.basename(out_bundle_path)}")
+                except Exception as exc:
+                    if log:
+                        log(f"[SWF内置语音] 出场语音注入跳过: {exc}")
+    except Exception:
+        pass
+
     dt = round(time.time() - t0, 2)
     meta = {
         "name": stem,
@@ -1581,6 +1616,16 @@ def compile_swf_to_bundle(
         "head_filename": saved_head,
         "audio_dir": audio_dir_rel,
         "audio_files": audio_files,
+        "embedded_voices": {
+            k: {
+                "action": v["action"],
+                "duration": v["duration"],
+                "trigger_frame": v["trigger_frame"],
+                "wav_filename": os.path.basename(v["wav_path"]),
+            }
+            for k, v in embedded_voices.items()
+        },
+        "has_embedded_appear_voice": has_embedded_appear_voice,
         "source_pid": str(source_pid or align_official_pid or ""),
         "source_community_id": str(source_community_id or ""),
         "aligned_official_pid": "",
@@ -1653,6 +1698,8 @@ def list_compiled_swf_bundles(data_root: str) -> List[Dict[str, Any]]:
             "head_filename": head_fn,
             "audio_dir": audio_dir,
             "audio_files": meta.get("audio_files", []),
+            "embedded_voices": meta.get("embedded_voices", {}),
+            "has_embedded_appear_voice": bool(meta.get("has_embedded_appear_voice", False)),
             "source_pid": str(meta.get("source_pid") or ""),
             "source_community_id": str(meta.get("source_community_id") or ""),
             "aligned_official_pid": str(meta.get("aligned_official_pid") or ""),

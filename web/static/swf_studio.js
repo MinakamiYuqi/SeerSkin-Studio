@@ -568,6 +568,40 @@
       headRow.style.display = hasHead ? "flex" : "none";
       chkHead.checked = hasHead;
     }
+    const voiceRow = el("swf-apply-voice-row");
+    const voiceInfo = el("swf-apply-voice-info");
+    const voiceChips = el("swf-apply-voice-chips");
+    const chkVoice = el("swf-apply-use-voice");
+    if (voiceRow && voiceInfo && chkVoice) {
+      const ev = (item && item.embedded_voices) || {};
+      const keys = Object.keys(ev);
+      if (keys.length) {
+        const cnMap = { appear: "🌟登场", attack: "⚔️物攻", sa: "✨特攻", cp: "🛡️属性" };
+        const appearTip = item.has_embedded_appear_voice ? "（登场语音已内置在模型包中；点胶囊可先试听）" : "";
+        voiceInfo.textContent = `🎙️ 检测到 ${keys.length} 条内嵌语音${appearTip}`;
+        if (voiceChips) {
+          const bdir = item.bundle_path ? item.bundle_path.replace(/[\\/][^\\/]+$/, "") : "";
+          const sep = bdir.includes("/") && !bdir.includes("\\") ? "/" : "\\";
+          const audDir = bdir && item.audio_dir ? bdir + sep + item.audio_dir : "";
+          voiceChips.innerHTML = keys
+            .map((k) => {
+              const v = ev[k];
+              const fp = audDir && v.wav_filename ? audDir + sep + v.wav_filename : "";
+              const lbl = `${cnMap[k] || k} ${v.duration}s`;
+              return fp
+                ? `<button type="button" class="btn btn-sm" style="padding:3px 9px;font-size:11.5px" onclick="window.skillFxStudio && skillFxStudio.playAudioPath(${JSON.stringify(fp).replace(/"/g, '&quot;')})">▶️ ${lbl}</button>`
+                : `<span class="tag">${lbl}</span>`;
+            })
+            .join("");
+        }
+        voiceRow.style.display = "block";
+        chkVoice.checked = true;
+      } else {
+        voiceRow.style.display = "none";
+        if (voiceChips) voiceChips.innerHTML = "";
+        chkVoice.checked = false;
+      }
+    }
     modal.classList.add("open");
     const initPid = String(preferredPid || (item && item.source_pid) || "").trim();
     const pidEl = el("swf-apply-pid");
@@ -632,12 +666,16 @@
         const pid = pids[i];
         if (btn) btn.textContent = pids.length > 1 ? `⏳ 写入中 (${i + 1}/${pids.length})...` : "⏳ 正在写入...";
         try {
+          const useVoice = el("swf-apply-use-voice") ? el("swf-apply-use-voice").checked : false;
+          const voiceSpeed = Number((el("swf-apply-voice-speed") && el("swf-apply-voice-speed").value) || 2.0);
           const res = await api("swf_apply_bundle", {
             target_pid: pid,
             bundle_name: state.applyTargetBundle,
             use_head: useHead,
             source_label: sourceLabel,
             custom_head_b64: useHead ? (state.applyCustomHeadB64 || "") : "",
+            apply_embedded_skill_voice: useVoice,
+            skill_voice_speed_guard: voiceSpeed,
           });
           lastState = res.state;
           okPids.push(pid);

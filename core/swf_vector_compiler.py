@@ -31,6 +31,7 @@ from UnityPy.enums import TextureFormat
 
 from . import anim_preview as ap
 from . import game_env as ge
+from . import skill_fx_studio as sfx
 from . import swf_compiler as swfc
 from . import yoo_manifest as ym
 
@@ -1668,36 +1669,69 @@ def compile_swf_vector_parts_to_bundle(
                                         shape_max_scale[lcid] = tot
 
     base_z = round(zoom, 3)
+    # Pre-check total 1x pixel area & giant single shapes (e.g. 41MB bitmap-heavy SWFs like 8002am/8002sm
+    # with 3724x3540px shapes totaling 177 Mpx): cap export zoom before FFDec so Java never OOMs or stalls
+    # rendering huge tiles that Shelf-Pack would immediately shrink back down into 8192x8192 anyway!
+    tot_1x_area = 0.0
+    for cid in used_shapes:
+        sb = swf["shapes"].get(cid)
+        if sb:
+            tot_1x_area += max(1.0, sb[1] - sb[0]) * max(1.0, sb[3] - sb[2])
+    atlas_budget = float(max_atlas) * float(max_atlas)
+    eff_base_z = base_z
+    if tot_1x_area * (base_z * base_z) > atlas_budget * 1.35:
+        est_z = math.sqrt((atlas_budget * 1.20) / max(1.0, tot_1x_area))
+        eff_base_z = max(0.35, min(base_z, round(est_z * 4.0) / 4.0))
+        if log and eff_base_z < base_z - 0.01:
+            log(
+                f"[SWF部件引擎] 检测到超大位图总面积 ({tot_1x_area/1e6:.1f} Mpx)，"
+                f"智能预调基准导出倍率 {base_z:g}x -> {eff_base_z:g}x（防爆内存且不损图集上限画质）"
+            )
+
     shape_target_zoom: Dict[int, float] = {}
     raw_hi_zooms: List[float] = []
+    raw_lo_zooms: List[float] = []
     for cid in used_shapes:
         sb = swf["shapes"].get(cid)
         rw = max(1.0, (sb[1] - sb[0])) if sb else 100.0
         rh = max(1.0, (sb[3] - sb[2])) if sb else 100.0
         sc = shape_max_scale.get(cid, 1.0)
+        # Giant single tile guard: cap any single exported tile <= 1600px max edge
+        if max(rw, rh) * eff_base_z > 1600.0:
+            cz = max(0.25, round((1600.0 / max(rw, rh)) * 10.0) / 10.0)
+            shape_target_zoom[cid] = min(eff_base_z, cz)
+            raw_lo_zooms.append(shape_target_zoom[cid])
+            continue
         # Only boost shapes that are genuinely tiny at native zoom (min_dim*base_z < 120 or max_dim*base_z < 260)
         # AND undergo strong scaling (sc > 2.2), so atlas keeps pack_scale=1.0 for normal big shapes!
-        min_dim_px = min(rw, rh) * zoom
-        max_dim_px = max(rw, rh) * zoom
+        min_dim_px = min(rw, rh) * eff_base_z
+        max_dim_px = max(rw, rh) * eff_base_z
         if sc <= 2.2 or (min_dim_px >= 120.0 and max_dim_px >= 260.0):
-            shape_target_zoom[cid] = base_z
+            shape_target_zoom[cid] = eff_base_z
         else:
             # Cap single boosted tile to <= 650px max edge and target min_dim up to ~220px
             max_z_by_px = min(650.0 / max(rw, rh), 220.0 / max(1.0, min(rw, rh)))
-            eff_z = max(base_z, min(zoom * sc, min(9.0, zoom * 5.0), max_z_by_px))
-            if eff_z > base_z + 0.35:
+            eff_z = max(eff_base_z, min(eff_base_z * sc, min(9.0, eff_base_z * 5.0), max_z_by_px))
+            if eff_z > eff_base_z + 0.35:
                 q_z = round(eff_z * 2.0) / 2.0
                 shape_target_zoom[cid] = q_z
                 raw_hi_zooms.append(q_z)
             else:
-                shape_target_zoom[cid] = base_z
+                shape_target_zoom[cid] = eff_base_z
 
     hi_levels = sorted(set(raw_hi_zooms))
     if len(hi_levels) > 3:
         picks = [hi_levels[int(i * (len(hi_levels) - 1) / 2)] for i in range(3)]
         for cid, qz in list(shape_target_zoom.items()):
-            if qz > base_z + 0.01:
+            if qz > eff_base_z + 0.01:
                 shape_target_zoom[cid] = min(picks, key=lambda p: abs(p - qz))
+
+    lo_levels = sorted(set(raw_lo_zooms))
+    if len(lo_levels) > 2:
+        picks_lo = [lo_levels[0], lo_levels[-1]]
+        for cid, qz in list(shape_target_zoom.items()):
+            if qz < eff_base_z - 0.01:
+                shape_target_zoom[cid] = min(picks_lo, key=lambda p: abs(p - qz))
 
     # Also enforce a target world pixel ceiling on filtered subtrees so filter baking keeps pack_scale=1.0
     _filter_cap_px = 680.0
@@ -1705,8 +1739,8 @@ def compile_swf_vector_parts_to_bundle(
     zoom_buckets: Dict[float, List[int]] = {}
     for cid in sorted(used_shapes):
         zoom_buckets.setdefault(shape_target_zoom[cid], []).append(cid)
-    boosted_cnt = sum(len(v) for k, v in zoom_buckets.items() if k > base_z + 0.01)
-    max_boost_z = max(zoom_buckets.keys()) if zoom_buckets else base_z
+    boosted_cnt = sum(len(v) for k, v in zoom_buckets.items() if k > eff_base_z + 0.01)
+    max_boost_z = max(zoom_buckets.keys()) if zoom_buckets else eff_base_z
 
     # 2. Export only referenced static DefineShapes once per zoom bucket using stripped fast SWF
     _check_cancel()
@@ -1775,8 +1809,11 @@ def compile_swf_vector_parts_to_bundle(
                     )
                 rc = proc.poll()
                 if rc is not None:
+                    err_b = proc.stderr.read() if proc.stderr else b""
+                    if proc.stderr:
+                        proc.stderr.close()
                     if rc != 0:
-                        err_s = (proc.stderr.read() if proc.stderr else b"").decode("utf-8", errors="replace")
+                        err_s = err_b.decode("utf-8", errors="replace")
                         raise swfc.SwfCompilerError(f"FFDec 导出矢量部件失败 (rc={rc})：{err_s[:200]}")
                     break
                 time.sleep(0.25)
@@ -2293,7 +2330,46 @@ def compile_swf_vector_parts_to_bundle(
 
     audio_files: List[str] = []
     audio_dir_rel = ""
-    if export_sounds and info["sound_count"] > 0:
+    embedded_voices: Dict[str, Any] = {}
+    has_embedded_appear_voice = False
+    try:
+        voices_dir_rel = f"{stem}_audio"
+        voices_abs = os.path.join(out_dir, voices_dir_rel)
+        embedded_voices = sfx.extract_swf_action_wavs(swf_path, voices_abs)
+        if embedded_voices:
+            audio_dir_rel = voices_dir_rel
+            audio_files = sorted(os.path.basename(v["wav_path"]) for v in embedded_voices.values() if v.get("wav_path"))
+            # Auto-inject `appear` voice natively into the compiled .bundle (PlayOnAwake AudioSource on root GO!)
+            appear_v = embedded_voices.get("appear")
+            if appear_v and appear_v.get("wav_path") and game_root and ge.normalize_game_root(game_root):
+                try:
+                    pcm, sr, ch, dur = sfx.decode_audio_file_to_pcm16(appear_v["wav_path"])
+                    pcm, dur = sfx.trim_pcm16_silence(pcm, sr, ch)
+                    out_bytes = sfx.inject_audiosource_into_bundle_bytes(
+                        ge.normalize_game_root(game_root),
+                        out_bytes,
+                        pcm,
+                        sr,
+                        ch,
+                        clip_name="seerskin_appear_voice",
+                        volume=1.0,
+                        battle_only_gate=True,
+                    )
+                    ge.atomic_write_bytes(out_bundle_path, out_bytes)
+                    has_embedded_appear_voice = True
+                    if log:
+                        log(f"[SWF内置语音] 已将出场语音 appear ({dur:.2f}s) 原生注入 {os.path.basename(out_bundle_path)}")
+                except Exception as exc:
+                    if log:
+                        log(f"[SWF内置语音] 出场语音注入跳过: {exc}")
+            if log:
+                act_desc = ", ".join(f"{k}({v['duration']:.2f}s)" for k, v in embedded_voices.items())
+                log(f"[SWF内置语音] 已提取 {len(embedded_voices)} 条动作语音: {act_desc}")
+    except Exception as exc:
+        if log:
+            log(f"[SWF内置语音] 音频解析跳过: {exc}")
+
+    if not audio_files and export_sounds and info["sound_count"] > 0:
         audio_dir_rel = f"{stem}_audio"
         audio_abs = os.path.join(out_dir, audio_dir_rel)
         os.makedirs(audio_abs, exist_ok=True)
@@ -2341,6 +2417,16 @@ def compile_swf_vector_parts_to_bundle(
         "head_filename": saved_head,
         "audio_dir": audio_dir_rel,
         "audio_files": audio_files,
+        "embedded_voices": {
+            k: {
+                "action": v["action"],
+                "duration": v["duration"],
+                "trigger_frame": v["trigger_frame"],
+                "wav_filename": os.path.basename(v["wav_path"]),
+            }
+            for k, v in embedded_voices.items()
+        },
+        "has_embedded_appear_voice": has_embedded_appear_voice,
         "source_pid": str(source_pid or align_official_pid or ""),
         "source_community_id": str(source_community_id or ""),
         "aligned_official_pid": aligned_pid,
@@ -2374,7 +2460,8 @@ def render_bundle_head_200(bundle_path: str, game_root: str = "") -> Optional[by
     pdata = ap.extract_bundle_animation_data(bundle_path, game_root=game_root)
     if not pdata.get("supported"):
         return None
-    env = UnityPy.load(open(bundle_path, "rb").read())
+    with open(bundle_path, "rb") as _bf:
+        env = UnityPy.load(_bf.read())
     atlas = None
     for o in env.objects:
         if o.type.name == "Texture2D":

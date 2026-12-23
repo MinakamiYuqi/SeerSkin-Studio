@@ -23,6 +23,8 @@ from core import game_env as ge
 from core import littlehero_studio as lhs
 from core import modes_catalog as mc
 from core import modes_engine as me
+from core import seerplan_videos as spv
+from core import skill_fx_studio as sfx
 from core import skin_engine as se
 from core import sumo_studio as ss
 from core import swf_compiler as swfc
@@ -51,6 +53,7 @@ class StudioController:
         self._cswf_dl_cancel = threading.Event()
         self._cswf_dl_queue: List[str] = []
         self._cswf_dl_send_to_workshop: bool = False
+        self._allowed_preview_audio: set[str] = set()
         self._log_lock = threading.Lock()
         self._logs: deque[Tuple[int, str]] = deque(maxlen=500)
         self._log_seq = 0
@@ -164,9 +167,35 @@ class StudioController:
                 inactive_count += 1
             extra_swaps.append(e_copy)
 
+        sfx_raw = sfx.load_skill_fx_state(self.engine.data_root)
+        sfx_entries_raw = sfx_raw.get("entries") or []
+        sfx_live_items: Dict[str, Dict[str, Any]] = {}
+        moves_map: Dict[int, Dict[str, Any]] = {}
+        vid_audio: Dict[str, Any] = {"enabled": False, "modes": [], "cached": False}
+        if valid:
+            try:
+                vid_audio = sfx.get_battle_video_audio_status(self.game_root)
+            except Exception:
+                pass
+            if sfx_entries_raw:
+                try:
+                    sfx_live_items = (
+                        sfx.inspect_skill_fx_live_status(self.game_root, self.engine.data_root).get("items") or {}
+                    )
+                except Exception:
+                    pass
+                try:
+                    moves_map = sfx._load_skills_db(self.game_root).get("moves") or {}
+                except Exception:
+                    pass
+        skill_fx_entries = self._enrich_skill_fx_entries(sfx_entries_raw, sfx_live_items, name_map, moves_map)
+        for ent in skill_fx_entries:
+            if not ent.get("live", True):
+                inactive_count += 1
+
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.5.4",
+            "version": "1.6.0",
             "browser_mode": bool(self.browser_mode),
             "game_root": self.game_root,
             "game_root_valid": valid,
@@ -175,6 +204,8 @@ class StudioController:
             "active_swaps": active_list,
             "active_record_count": len(active_swaps),
             "extra_swaps": extra_swaps,
+            "skill_fx_entries": skill_fx_entries,
+            "battle_video_audio": vid_audio,
             "inactive_count": inactive_count,
             "auto_reapply_on_startup": bool(self._config.get("auto_reapply_on_startup", True)),
             "presets": self.engine.load_presets(),
@@ -182,6 +213,42 @@ class StudioController:
             "theme": self._config.get("theme", "dark"),
             "data_root": self.engine.data_root,
         }
+
+    def _enrich_skill_fx_entries(
+        self,
+        raw_entries: List[Dict[str, Any]],
+        live_items: Dict[str, Dict[str, Any]],
+        name_map: Dict[str, str],
+        moves_map: Dict[int, Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for ent in raw_entries or []:
+            e_copy = dict(ent)
+            pid = str(e_copy.get("pet_id") or "").strip()
+            e_copy["pet_name"] = name_map.get(pid, "")
+            sid_val = e_copy.get("skill_id")
+            if sid_val is not None and str(sid_val).isdigit():
+                mv = moves_map.get(int(sid_val))
+                if mv and mv.get("name"):
+                    e_copy["skill_name"] = str(mv["name"])
+            sv = e_copy.get("skill_voice")
+            if isinstance(sv, dict) and sv.get("skill_id") and str(sv.get("skill_id")).isdigit():
+                sv_copy = dict(sv)
+                mv = moves_map.get(int(sv["skill_id"]))
+                if mv and mv.get("name"):
+                    sv_copy["skill_name"] = str(mv["name"])
+                e_copy["skill_voice"] = sv_copy
+            eid = str(e_copy.get("id") or "")
+            lv = live_items.get(eid)
+            if lv is not None:
+                e_copy["live"] = bool(lv.get("live", True))
+                e_copy["live_reason"] = str(lv.get("reason") or ("已生效" if e_copy["live"] else "需重载"))
+            else:
+                e_copy["live"] = True
+                e_copy["live_reason"] = "已生效"
+            out.append(e_copy)
+        out.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+        return out
 
     # ------------------------------------------------------------------
     # API methods
@@ -985,10 +1052,14 @@ class StudioController:
 
     def api_restore_all(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         def _do():
+            r_sfx = None
+            sfx_st = sfx.load_skill_fx_state(self.engine.data_root)
+            if (sfx_st.get("entries") or []) or sfx_st.get("battle_video_audio"):
+                r_sfx = sfx.restore_skill_fx_entry(self.game_root, self.engine.data_root, entry_id=None, log=self.log)
             r_extra = self.modes.restore_all(self.game_root, log=self.log)
             r_pet = self.engine.restore(self.game_root, log=self.log)
             return {
-                "result": {"pet": r_pet, "extra": r_extra},
+                "result": {"pet": r_pet, "extra": r_extra, "skill_fx": r_sfx},
                 "state": self.get_state(),
             }
 
@@ -1056,8 +1127,10 @@ class StudioController:
 
         pet_live = self.engine.inspect_active_live_status(self.game_root)
         extra_live = self.modes.inspect_live_status(self.game_root)
+        sfx_live = sfx.inspect_skill_fx_live_status(self.game_root, self.engine.data_root)
         inactive_pets = [pid for pid, st in pet_live.items() if not st.get("live", True)]
         inactive_extra = [eid for eid, st in extra_live.items() if not st.get("live", True)]
+        inactive_sfx = int(sfx_live.get("inactive_count", 0))
 
         # Also check if swap_plan contains entries not yet in active_swaps (e.g. after clean update)
         active_pids = set(pet_live.keys())
@@ -1068,13 +1141,15 @@ class StudioController:
                 if tpid and tpid not in active_pids:
                     plan_missing.append(item)
 
-        total_inactive = len(inactive_pets) + len(inactive_extra) + len(plan_missing)
+        total_inactive = len(inactive_pets) + len(inactive_extra) + len(plan_missing) + inactive_sfx
         if only_inactive and total_inactive == 0:
-            if is_startup and (len(pet_live) + len(extra_live)) > 0:
-                self.log(f"[自检] 全部 {len(pet_live) + len(extra_live)} 项换肤均已正常生效")
+            total_ok = len(pet_live) + len(extra_live) + int(sfx_live.get("active_count", 0))
+            if is_startup and total_ok > 0:
+                self.log(f"[自检] 全部 {total_ok} 项换肤与大招语音均已正常生效")
             return {
                 "reloaded_pets": 0,
                 "reloaded_extra": 0,
+                "reloaded_skill_fx": 0,
                 "inactive_found": 0,
                 "skipped_running": False,
                 "errors": [],
@@ -1171,11 +1246,31 @@ class StudioController:
                 errors.append(f"苏摩/群星牌: {e}")
                 self.log(f"[自检重载失败] 苏摩/群星牌：{e}")
 
-        if reloaded_pets or reloaded_extra:
-            self.log(f"[自动重载完成] 已重新生效 {reloaded_pets} 项精灵换肤 + {reloaded_extra} 项苏摩/群星牌换肤")
+        # 4) Reload SkillFX (battle video audio, signboard voices, SkillTimeline voices, skill actions)
+        reloaded_sfx = 0
+        if (not only_inactive and (int(sfx_live.get("active_count", 0)) + inactive_sfx) > 0) or inactive_sfx > 0:
+            try:
+                sres = sfx.reload_inactive_skill_fx(
+                    self.game_root,
+                    self.engine.data_root,
+                    force=not only_inactive,
+                    log=self.log,
+                )
+                reloaded_sfx = int(sres.get("reloaded", 0))
+                for fe in sres.get("failed") or []:
+                    errors.append(f"大招语音: {fe}")
+            except Exception as e:
+                errors.append(f"大招语音: {e}")
+                self.log(f"[自检重载失败] 技能大招与语音：{e}")
+
+        if reloaded_pets or reloaded_extra or reloaded_sfx:
+            self.log(
+                f"[自动重载完成] 已重新生效 {reloaded_pets} 项精灵换肤 + {reloaded_extra} 项苏摩/群星牌 + {reloaded_sfx} 项大招/语音"
+            )
         return {
             "reloaded_pets": reloaded_pets,
             "reloaded_extra": reloaded_extra,
+            "reloaded_skill_fx": reloaded_sfx,
             "inactive_found": total_inactive,
             "skipped_running": False,
             "errors": errors,
@@ -2189,6 +2284,11 @@ class StudioController:
                             head_bytes = f.read()
                     break
 
+        apply_embedded_skill_voice = bool(payload.get("apply_embedded_skill_voice", False))
+        skill_voice_skill_id = payload.get("skill_voice_skill_id")
+        skill_voice_action = str(payload.get("skill_voice_action", "") or "").strip()
+        skill_voice_speed_guard = float(payload.get("skill_voice_speed_guard", 2.0) or 2.0)
+
         return self._run_exclusive(
             lambda: {
                 "result": self.engine.install_custom_bundle(
@@ -2197,6 +2297,10 @@ class StudioController:
                     fp,
                     custom_head_png=head_bytes,
                     source_label=source_label,
+                    apply_embedded_skill_voice=apply_embedded_skill_voice,
+                    skill_voice_skill_id=int(skill_voice_skill_id) if skill_voice_skill_id else None,
+                    skill_voice_action=skill_voice_action,
+                    skill_voice_speed_guard=skill_voice_speed_guard,
                     log=self.log,
                 ),
                 "state": self.get_state(),
@@ -2526,6 +2630,427 @@ class StudioController:
             "catalog": cswf.load_community_catalog(self.engine.data_root, refresh_remote=False),
         }
 
+    # ------------------------------------------------------------------
+    # Skill Exclusive Actions, Voiced Video Ultimates & Native Pet Voices
+    # ------------------------------------------------------------------
+    def api_skill_fx_state(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        st = sfx.load_skill_fx_state(self.engine.data_root)
+        vid_audio = (
+            sfx.get_battle_video_audio_status(self.game_root)
+            if ge.is_valid_game_root(self.game_root)
+            else {"enabled": False, "modes": [], "cached": False}
+        )
+        # Also expose compiled SWF bundles that have extracted voices for quick one-click selection
+        swf_voices = []
+        for item in swfc.list_compiled_swf_bundles(self.engine.data_root):
+            ev = item.get("embedded_voices") or {}
+            if ev:
+                aud_dir = os.path.join(swfc.swf_custom_dir(self.engine.data_root), str(item.get("audio_dir") or ""))
+                swf_voices.append(
+                    {
+                        "name": item.get("name"),
+                        "bundle_filename": item.get("bundle_filename"),
+                        "audio_dir": aud_dir,
+                        "voices": ev,
+                    }
+                )
+        live_status = (
+            sfx.inspect_skill_fx_live_status(self.game_root, self.engine.data_root)
+            if ge.is_valid_game_root(self.game_root)
+            else {"active_count": 0, "inactive_count": 0, "items": {}}
+        )
+        name_map: Dict[str, str] = {}
+        moves_map: Dict[int, Dict[str, Any]] = {}
+        raw_entries = st.get("entries") or []
+        if ge.is_valid_game_root(self.game_root) and raw_entries:
+            try:
+                name_map = {x["id"]: x["name"] for x in self.engine.get_monster_catalog(self.game_root)}
+            except Exception:
+                pass
+            try:
+                moves_map = sfx._load_skills_db(self.game_root).get("moves") or {}
+            except Exception:
+                pass
+        enriched_entries = self._enrich_skill_fx_entries(
+            raw_entries, live_status.get("items") or {}, name_map, moves_map
+        )
+        return {
+            "battle_video_audio": vid_audio,
+            "entries": enriched_entries,
+            "swf_voices": swf_voices,
+            "live_status": live_status,
+            "ffmpeg_available": bool(spv.find_ffmpeg_exe()),
+        }
+
+    def api_skill_fx_pet_skills(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pet_id", "") or "").strip()
+        if not ge.is_valid_game_root(self.game_root):
+            raise sfx.SkillFxError("请先在顶栏选择有效的 NewSeer 游戏目录")
+        return sfx.list_pet_skills(self.game_root, pid)
+
+    def api_skill_fx_toggle_video_audio(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        enabled = bool(payload.get("enabled", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": sfx.set_battle_video_audio_enabled(
+                    self.game_root, self.engine.data_root, enabled, log=self.log
+                ),
+                "skill_fx": self.api_skill_fx_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_skill_fx_bind_action(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pet_id", "") or "").strip()
+        sid = int(payload.get("skill_id", 0) or 0)
+        src_seq = str(payload.get("source_seq", "") or "").strip()
+        extra_seqs = payload.get("extra_seqs") or []
+        return self._run_exclusive(
+            lambda: {
+                "result": sfx.bind_pet_skill_action(
+                    self.game_root,
+                    self.engine.data_root,
+                    pid,
+                    sid,
+                    src_seq,
+                    extra_seqs=extra_seqs if isinstance(extra_seqs, list) else None,
+                    log=self.log,
+                ),
+                "skill_fx": self.api_skill_fx_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_skill_fx_install_video(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pet_id", "") or "").strip()
+        sid = int(payload.get("skill_id", 0) or 0)
+        mp4_path = str(payload.get("mp4_path", "") or "").strip()
+        src_seq = str(payload.get("source_seq", "__hit_tail__:auto") or "__hit_tail__:auto").strip()
+        trig_frame = int(payload.get("trigger_frame", 0) or 0)
+        enable_audio = bool(payload.get("enable_audio", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": sfx.install_pet_skill_video(
+                    self.game_root,
+                    self.engine.data_root,
+                    pid,
+                    sid,
+                    mp4_path,
+                    source_seq=src_seq,
+                    trigger_frame=trig_frame,
+                    enable_audio=enable_audio,
+                    log=self.log,
+                ),
+                "skill_fx": self.api_skill_fx_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_skill_fx_install_voice(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pet_id", "") or "").strip()
+        appear_path = str(payload.get("appear_audio_path", "") or "").strip() or None
+        sid_raw = payload.get("skill_id")
+        sid = int(sid_raw) if sid_raw and str(sid_raw).isdigit() else None
+        skill_path = str(payload.get("skill_audio_path", "") or "").strip() or None
+        skill_action = str(payload.get("skill_action", "") or "").strip()
+        speed_guard = float(payload.get("speed_guard", 2.0) or 2.0)
+        volume = float(payload.get("volume", 1.0) or 1.0)
+        return self._run_exclusive(
+            lambda: {
+                "result": sfx.install_pet_voice_pack(
+                    self.game_root,
+                    self.engine.data_root,
+                    pid,
+                    appear_audio_path=appear_path,
+                    skill_id=sid,
+                    skill_audio_path=skill_path,
+                    skill_action=skill_action,
+                    speed_guard=speed_guard,
+                    volume=volume,
+                    log=self.log,
+                ),
+                "skill_fx": self.api_skill_fx_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_skill_fx_install_multi_voice(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pet_id", "") or "").strip()
+        appear_path = str(payload.get("appear_audio_path", "") or "").strip() or None
+        cat_map: Dict[str, str] = {}
+        for k in ("attack", "sa", "cp"):
+            p = str(payload.get(f"{k}_audio_path", "") or "").strip()
+            if p:
+                cat_map[k] = p
+        fifth_path = str(payload.get("fifth_audio_path", "") or "").strip() or None
+        speed_guard = float(payload.get("speed_guard", 2.0) or 2.0)
+        trim_silence = bool(payload.get("trim_silence", True))
+        battle_only_appear = bool(payload.get("battle_only_appear", True))
+        volume = float(payload.get("volume", 1.0) or 1.0)
+        return self._run_exclusive(
+            lambda: {
+                "result": sfx.install_pet_multi_skill_voices(
+                    self.game_root,
+                    self.engine.data_root,
+                    pid,
+                    appear_audio_path=appear_path,
+                    category_audio_paths=cat_map,
+                    fifth_override_audio_path=fifth_path,
+                    speed_guard=speed_guard,
+                    trim_silence=trim_silence,
+                    battle_only_appear=battle_only_appear,
+                    volume=volume,
+                    log=self.log,
+                ),
+                "skill_fx": self.api_skill_fx_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_skill_fx_restore(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        eid = str(payload.get("entry_id", "") or "").strip() or None
+        return self._run_exclusive(
+            lambda: {
+                "result": sfx.restore_skill_fx_entry(
+                    self.game_root, self.engine.data_root, entry_id=eid, log=self.log
+                ),
+                "skill_fx": self.api_skill_fx_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_skill_fx_pick_file(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        kind = str(payload.get("kind", "audio") or "audio").strip()
+        if kind == "mp4":
+            fts = [("MP4 视频文件", "*.mp4"), ("所有文件", "*.*")]
+            title = "选择要绑定的高清有声 MP4 技能视频"
+        elif kind == "swf":
+            fts = [("Flash SWF 文件", "*.swf"), ("所有文件", "*.*")]
+            title = "选择含内嵌大招视频的旧 F 端 SWF 文件"
+        elif kind == "archive":
+            fts = [("压缩包或 MP4", "*.rar;*.zip;*.7z;*.mp4"), ("所有文件", "*.*")]
+            title = "选择赛尔计划大招动画压缩包（如 赛寄大招动画.rar）或单个 MP4"
+        elif kind == "folder":
+            chosen = self._tk_dialog("folder", title="选择包含赛尔计划大招 MP4 的本地文件夹")
+            return {"path": chosen or ""}
+        else:
+            fts = [("音频文件", "*.wav;*.mp3;*.m4a;*.aac;*.mp4"), ("所有文件", "*.*")]
+            title = "选择精灵出场 / 技能 / 看板语音音频文件"
+        chosen = self._tk_dialog("file", filetypes=fts, title=title)
+        if chosen and kind == "audio":
+            self._allowed_preview_audio.add(os.path.abspath(chosen).lower())
+        return {"path": chosen or ""}
+
+    def api_skill_fx_reload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        force = bool(payload.get("force", False))
+        return self._run_exclusive(
+            lambda: {
+                "result": sfx.reload_inactive_skill_fx(
+                    self.game_root, self.engine.data_root, force=force, log=self.log
+                ),
+                "skill_fx": self.api_skill_fx_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_skill_fx_signboard_list(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not ge.is_valid_game_root(self.game_root):
+            return {"entries": [], "official_voices": [], "total": 0}
+        return sfx.list_signboard_voices(self.game_root, self.engine.data_root)
+
+    def api_skill_fx_signboard_save(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        monid = int(payload.get("monid", 0) or 0)
+        content = str(payload.get("content", "") or "").strip()
+        audio_path = str(payload.get("audio_path", "") or "").strip() or None
+        existing_voice_id = str(payload.get("existing_voice_id", "") or "").strip()
+        rec_id_raw = payload.get("rec_id")
+        rec_id = int(rec_id_raw) if rec_id_raw and str(rec_id_raw).isdigit() else None
+        x = int(payload.get("x", 250) or 250)
+        y = int(payload.get("y", 175) or 175)
+        trim_silence = bool(payload.get("trim_silence", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": sfx.install_signboard_voice(
+                    self.game_root,
+                    self.engine.data_root,
+                    monid,
+                    content,
+                    audio_path=audio_path,
+                    existing_voice_id=existing_voice_id,
+                    rec_id=rec_id,
+                    x=x,
+                    y=y,
+                    trim_silence=trim_silence,
+                    log=self.log,
+                ),
+                "signboard": sfx.list_signboard_voices(self.game_root, self.engine.data_root),
+                "skill_fx": self.api_skill_fx_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_skill_fx_st_targets(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not ge.is_valid_game_root(self.game_root):
+            return {"targets": []}
+        return {"targets": sfx.list_skilltimeline_voice_targets(self.game_root)}
+
+    def api_skill_fx_st_install_voice(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pet_id", "") or "").strip()
+        mode = str(payload.get("action_mode", "") or "").strip()
+        audio_path = str(payload.get("audio_path", "") or "").strip()
+        delay_sec = float(payload.get("delay_sec", 0.0) or 0.0)
+        trim_silence = bool(payload.get("trim_silence", True))
+        volume = float(payload.get("volume", 1.0) or 1.0)
+        return self._run_exclusive(
+            lambda: {
+                "result": sfx.install_skilltimeline_action_voice(
+                    self.game_root,
+                    self.engine.data_root,
+                    pid,
+                    mode,
+                    audio_path,
+                    delay_sec=delay_sec,
+                    trim_silence=trim_silence,
+                    volume=volume,
+                    log=self.log,
+                ),
+                "skill_fx": self.api_skill_fx_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_seerplan_list(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return spv.list_seerplan_videos(self.engine.data_root, game_root=self.game_root)
+
+    def api_seerplan_import(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        src = str(payload.get("source_path", "") or "").strip()
+        if not src:
+            kind = str(payload.get("pick_kind", "archive") or "archive")
+            picked = self.api_skill_fx_pick_file({"kind": kind})
+            src = str(picked.get("path") or "").strip()
+            if not src:
+                return {"cancelled": True, "theater": spv.list_seerplan_videos(self.engine.data_root, game_root=self.game_root)}
+        res = spv.import_seerplan_videos_from_source(self.engine.data_root, src, log=self.log)
+        return {
+            "cancelled": False,
+            "result": res,
+            "theater": spv.list_seerplan_videos(self.engine.data_root, game_root=self.game_root),
+        }
+
+    def api_seerplan_bind(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        item_id = str(payload.get("item_id", "") or "").strip()
+        mp4_path = spv.resolve_seerplan_video_path(self.engine.data_root, item_id)
+        if not mp4_path:
+            raise spv.SeerPlanVideoError("该赛尔计划大招 MP4 尚未导入本地，请先点击顶部「导入大招包 / 文件夹」")
+
+        raw_pids = payload.get("pet_ids")
+        if isinstance(raw_pids, list) and raw_pids:
+            pet_ids = [str(x).strip() for x in raw_pids if str(x).strip().isdigit()]
+        else:
+            one_pid = str(payload.get("pet_id", "") or "").strip()
+            pet_ids = [one_pid] if one_pid.isdigit() else []
+        if not pet_ids:
+            raise spv.SeerPlanVideoError("请至少选择 1 只目标精灵")
+
+        sid_single = int(payload.get("skill_id", 0) or 0)
+        src_seq = str(payload.get("source_seq", "__hit_tail__:auto") or "__hit_tail__:auto").strip()
+        trig = int(payload.get("trigger_frame", 0) or 0)
+        enable_audio = bool(payload.get("enable_audio", True))
+        video_speed = float(payload.get("video_speed", 1.0) or 1.0)
+        appear_voice_path = str(payload.get("appear_voice_path", "") or "").strip()
+        bind_signboard_voices = payload.get("bind_signboard_voices") or []
+        signboard_title = str(payload.get("signboard_title", "") or "").strip()
+
+        def _do():
+            eff_mp4_path = (
+                spv.render_speed_adjusted_mp4(mp4_path, self.engine.data_root, video_speed, log=self.log)
+                if abs(video_speed - 1.0) >= 0.02
+                else mp4_path
+            )
+            bound_results: List[Dict[str, Any]] = []
+            for idx, pid in enumerate(pet_ids):
+                sk = sfx.list_pet_skills(self.game_root, pid)
+                if len(pet_ids) == 1 and sid_single > 0:
+                    sid = sid_single
+                elif sk.get("fifth_skill_ids"):
+                    sid = int(sk["fifth_skill_ids"][0])
+                elif sk.get("skills"):
+                    sid = int(sk["skills"][0]["id"])
+                else:
+                    raise spv.SeerPlanVideoError(f"未能自动找到精灵 #{pid} 的技能 ID，请手动指定技能")
+                # Pick valid source_seq for this pet (preserve smart modes __instant__ / __hit_tail__:*)
+                if src_seq == "__instant__" or src_seq.startswith("__hit_tail__:"):
+                    eff_seq = src_seq
+                else:
+                    avail_seqs = {s["name"] for s in (sk.get("sequences") or [])}
+                    skill_obj = next((x for x in (sk.get("skills") or []) if int(x.get("id", 0)) == sid), None)
+                    cat = int((skill_obj or {}).get("category", 0) or 0)
+                    cat_pref = {1: "attack", 2: "sa", 4: "cp"}.get(cat, "sa")
+                    eff_seq = src_seq if src_seq in avail_seqs else (
+                        next((c for c in (cat_pref, "attack", "sa", "cp") if c in avail_seqs), src_seq)
+                    )
+                r = sfx.install_pet_skill_video(
+                    self.game_root,
+                    self.engine.data_root,
+                    pid,
+                    sid,
+                    eff_mp4_path,
+                    source_seq=eff_seq,
+                    trigger_frame=trig,
+                    enable_audio=enable_audio if idx == 0 else False,
+                    log=self.log,
+                )
+                # Optional: also inject selected battle appear voice (3D battle-only gated)
+                if appear_voice_path and os.path.isfile(appear_voice_path):
+                    sfx.install_pet_multi_skill_voices(
+                        self.game_root,
+                        self.engine.data_root,
+                        pid,
+                        appear_audio_path=appear_voice_path,
+                        category_audio_paths={},
+                        battle_only_appear=True,
+                        trim_silence=True,
+                        log=self.log,
+                    )
+                # Optional: register all 3 appear voices into Signboard.bytes so main-screen clicks play them randomly!
+                if isinstance(bind_signboard_voices, list) and bind_signboard_voices:
+                    pet_nm = sk.get("pet_name") or signboard_title or f"#{pid}"
+                    for vi, vp in enumerate(bind_signboard_voices, 1):
+                        vpath = str(vp or "").strip()
+                        if vpath and os.path.isfile(vpath):
+                            sfx.install_signboard_voice(
+                                self.game_root,
+                                self.engine.data_root,
+                                int(pid),
+                                f"{pet_nm} · 登场语音 {vi}",
+                                audio_path=vpath,
+                                trim_silence=True,
+                                log=self.log,
+                            )
+                bound_results.append({"pet_id": pid, "pet_name": sk.get("pet_name", f"#{pid}"), "skill_id": sid, **r})
+            return {
+                "result": {
+                    "count": len(bound_results),
+                    "items": bound_results,
+                    "skill_id": bound_results[0]["skill_id"] if bound_results else 0,
+                },
+                "skill_fx": self.api_skill_fx_state({}),
+                "state": self.get_state(),
+            }
+
+        return self._run_exclusive(_do)
+
+    def api_swf_extract_video_mp4(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        swf_path = str(payload.get("swf_path", "") or "").strip()
+        if not swf_path:
+            picked = self.api_skill_fx_pick_file({"kind": "swf"})
+            swf_path = str(picked.get("path") or "").strip()
+            if not swf_path:
+                return {"cancelled": True}
+        out_name = str(payload.get("output_name", "") or "").strip()
+        res = spv.extract_swf_video_to_mp4(swf_path, self.engine.data_root, output_name=out_name, log=self.log)
+        return {"cancelled": False, "result": res}
+
     def dispatch(self, method: str, payload: Dict[str, Any]) -> Any:
         fn = getattr(self, f"api_{method}", None)
         if fn is None or not callable(fn):
@@ -2585,6 +3110,7 @@ def start_local_server(
                 "/static/sumo_studio.js",
                 "/static/littlehero_studio.js",
                 "/static/swf_studio.js",
+                "/static/skill_fx_studio.js",
                 "/static/pet_anim_hd.js",
                 "/static/pet_picker.js",
                 "/static/avatar_cropper.js",
@@ -2607,6 +3133,10 @@ def start_local_server(
                     ),
                     "/static/swf_studio.js": (
                         "swf_studio.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/skill_fx_studio.js": (
+                        "skill_fx_studio.js",
                         "application/javascript; charset=utf-8",
                     ),
                     "/static/pet_anim_hd.js": (
@@ -2792,6 +3322,119 @@ def start_local_server(
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(data)
+                return
+
+            if path == "/api/skill_fx/audio_preview":
+                qs = parse_qs(urlparse(self.path).query)
+                ap_raw = (qs.get("path") or [""])[0].strip()
+                swf_dir_abs = os.path.abspath(swfc.swf_custom_dir(ctrl.engine.data_root)).lower()
+                sp_dir_abs = os.path.abspath(spv.seerplan_cache_dir(ctrl.engine.data_root)).lower()
+                if not ap_raw:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Missing path")
+                    return
+                ap_abs = os.path.abspath(ap_raw)
+                ap_low = ap_abs.lower()
+                allowed = (
+                    ap_low.startswith(swf_dir_abs + os.sep)
+                    or ap_low.startswith(sp_dir_abs + os.sep)
+                    or ap_low in ctrl._allowed_preview_audio
+                )
+                if not allowed or not os.path.isfile(ap_abs):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                try:
+                    wav_b = sfx.render_audio_preview_wav(ap_abs)
+                except Exception:
+                    self.send_response(HTTPStatus.INTERNAL_SERVER_ERROR)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(wav_b)
+                return
+
+            if path.startswith("/api/skill_fx/signboard_audio/"):
+                vid = unquote(path[len("/api/skill_fx/signboard_audio/") :]).strip("/")
+                try:
+                    wav_b = sfx.get_signboard_audio_wav(ctrl.game_root, vid)
+                except Exception:
+                    wav_b = None
+                if not wav_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(wav_b)
+                return
+
+            if path.startswith("/api/seerplan/preview/"):
+                item_id = unquote(path[len("/api/seerplan/preview/") :]).strip("/")
+                fp = spv.resolve_seerplan_preview_path(item_id)
+                if not fp:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                with open(fp, "rb") as f:
+                    data = f.read()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            if path.startswith("/api/seerplan/video/"):
+                item_id = unquote(path[len("/api/seerplan/video/") :]).strip("/")
+                fp = spv.resolve_seerplan_video_path(ctrl.engine.data_root, item_id)
+                if not fp or not os.path.isfile(fp):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                total = os.path.getsize(fp)
+                rng = self.headers.get("Range", "").strip()
+                start, end = 0, total - 1
+                partial = False
+                if rng.startswith("bytes="):
+                    try:
+                        s_part, e_part = rng[6:].split("-", 1)
+                        if s_part:
+                            start = int(s_part)
+                        if e_part:
+                            end = min(total - 1, int(e_part))
+                        if start <= end < total:
+                            partial = True
+                    except Exception:
+                        partial = False
+                length = (end - start + 1) if partial else total
+                with open(fp, "rb") as f:
+                    if partial:
+                        f.seek(start)
+                        chunk = f.read(length)
+                    else:
+                        chunk = f.read()
+                self.send_response(HTTPStatus.PARTIAL_CONTENT if partial else HTTPStatus.OK)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(chunk)))
+                if partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(chunk)
                 return
 
             if path.startswith("/api/lh/audio/"):
@@ -3295,6 +3938,7 @@ def start_local_server(
                 lhs.LittleHeroStudioError,
                 swfc.SwfCompilerError,
                 cswf.CommunitySwfError,
+                sfx.SkillFxError,
             ) as e:
                 ctrl.log(f"[错误] {e}")
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": str(e)})
