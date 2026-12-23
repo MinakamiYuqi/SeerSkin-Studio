@@ -1,24 +1,23 @@
 {
-  "pc_version": "1.6.1",
-  "android_version": "1.6.1",
-  "tag": "v1.6.1",
+  "pc_version": "1.6.2",
+  "android_version": "1.6.2",
+  "tag": "v1.6.2",
   "released_at": "2026-12-24",
   "pc_exe_name": "SeerSkinStudio.exe",
-  "pc_exe_size": 31644110,
-  "pc_exe_sha256": "71e01a05e1449db4eb0508a734974780f1b8d66b32c4573fb68699847cd1076d",
-  "android_apk_name": "SeerSkinStudio-Android-v1.6.1.apk",
-  "android_apk_size": 26289909,
-  "android_apk_sha256": "aef04965a14deb4a3bf8910b8f64736b63f7fb1c4fbc2e59b9c5a6a6278874d7",
-  "release_url": "https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/tag/v1.6.1",
+  "pc_exe_size": 31653577,
+  "pc_exe_sha256": "176de184c559e91a2f40403c358571ef8b8753f3df7d256fe2e9d71303892168",
+  "android_apk_name": "SeerSkinStudio-Android-v1.6.2.apk",
+  "android_apk_size": 27332583,
+  "android_apk_sha256": "04b870da2b27519a79802145af8b0d3db3afaef466ac839ff824d1cf817841f5",
+  "release_url": "https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/tag/v1.6.2",
   "highlights": [
-    "新增国内免梯直连优先的在线版本检测与高速下载（启动静默检测、仅在公告与设置页温和提醒、绝不强制更新）",
-    "左侧新增独立全屏「⚔️ 技能实机预览台」，支持免写游戏直接预览大招视频、衔接收招、追击动作与语音，并可一键切换对比官方原版动作",
-    "赛尔计划大招影院支持给无声大招叠加自定义语音/BGM、登场多句语音启动自动轮换、皮肤自动溯源本体技能且多第五技能自动优先最新第五技能",
-    "自由换肤支持显式勾选「⚡ 继承专属大招」，并修复无为觉者等精灵预览与改皮后重启报错问题"
+    "全部 99 支赛尔计划高清大招动画 + 6 条附带登场语音已托管至独立素材库 SeerSkin-Assets，无需自备压缩包，点击任意卡片即可国内 5 路免梯按需秒下、校验 SHA-256 并直接试看装入",
+    "内置国内免梯直连在线更新检测与高速下载（启动静默检测、仅在公告与设置页温和提醒、绝不强制更新）",
+    "独立全屏「⚔️ 技能实机预览台」支持免写游戏试演大招视频/衔接收招/追击动作/语音与官方原版对比"
   ],
   "android_highlights": [
-    "新增国内免梯直连优先的在线版本检测与 APK 高速下载（SHA-256 校验 + 一键调起系统安装，启动静默检测、绝不强制更新）",
-    "玩家自制 SWF 云端展厅扩充至 39 款（新增 6 款台服未和谐 + ghfast 加速节点），同步超大位图 SWF 智能预降倍防爆内存优化",
-    "「工坊 → 演出倍速」新增战斗视频直出声音开关与任意精灵绑定高清有声 MP4 大招（支持皮肤技能自动溯源、最新第五技能优先与衔接命中收尾）"
+    "安卓端重磅上线「🎬 赛计大招 (99)」高清影院：内置 1 MB 缩略图，点开任意角色即可通过国内 5 路免梯镜像从独立素材库按需秒下 2–6 MB 高清 MP4、校验 SHA-256、原生播放器试看并多选精灵/皮肤一键绑定最新第五技能",
+    "同步国内免梯在线版本检测与 APK 高速下载（SHA-256 校验 + 一键安装，绝不强制更新）",
+    "同步 39 款玩家自制 SWF 展厅（含 6 款台服未和谐 + 超大位图防爆保护）与战斗视频直出声音开关"
   ]
 }

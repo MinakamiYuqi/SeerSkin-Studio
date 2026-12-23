@@ -10,6 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -54,6 +57,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.minakami.seerskin.BuildConfig
 import com.minakami.seerskin.core.AndroidSkinEngine
 import com.minakami.seerskin.core.AppUpdater
+import com.minakami.seerskin.core.SeerPlanRepository
 import com.minakami.seerskin.storage.StorageBridge
 import com.minakami.seerskin.storage.WirelessPairingService
 
@@ -539,7 +543,7 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                         lineHeight = 18.sp,
                     )
                     Text(
-                        "• v1.6.1 同步升级：新增国内免梯直连优先的在线版本检测与 APK 高速下载（启动静默检测、绝不强制更新）；玩家自制 SWF 展厅扩充至 39 款（新增 6 款台服未和谐），同步超大位图 SWF 智能预降倍防爆内存优化；「工坊 → 视频大招」新增任意精灵绑定高清有声 MP4 大招与战斗视频直出声音开关！",
+                        "• v1.6.2 赛计大招影院双端云端上线：新增独立素材库按需直连下载的「🎬 赛计大招 (99)」高清影院，支持国内 5 路免梯高速拉取、SHA-256 校验、原生试看与多选精灵/皮肤一键绑定最新第五技能；同步国内免梯在线自动更新与 39 款玩家自制 SWF 展厅！",
                         fontSize = 12.5.sp,
                         color = Color(0xFF7DD3FC),
                         lineHeight = 18.sp,
@@ -1482,13 +1486,15 @@ private fun PetCatalogCard(
 
 @Composable
 private fun WorkshopTab(vm: StudioViewModel) {
-    // Beginner-friendly order synced with PC v1.5.2: Community SWF gallery FIRST, ✨ 作者自制 LAST
+    // Beginner-friendly order: Community SWF gallery -> SWF Converter -> SeerPlan Theater (99) -> Video Speed/Bind
     val subTab = vm.selectedWorkshopSubTab
-    val commCnt = vm.communitySnapshot?.items?.size ?: 33
+    val commCnt = vm.communitySnapshot?.items?.size ?: 39
+    val spCnt = vm.seerPlanItems.size.let { if (it > 0) it else 99 }
     val tabs = listOf(
         "🎭 玩家自制 ($commCnt)",
         "⚡ SWF 转换",
-        "🎬 演出倍速",
+        "🎬 赛计大招 ($spCnt)",
+        "⏩ 演出倍速",
         "🧬 多形态改调用",
         "🖼️ 头像/图集",
         "✨ 作者自制",
@@ -1511,10 +1517,460 @@ private fun WorkshopTab(vm: StudioViewModel) {
         when (subTab) {
             0 -> CommunitySwfSubTab(vm)
             1 -> SwfWorkshopSubTab(vm)
-            2 -> PetVideosSpeedSubTab(vm)
-            3 -> SpecialCallSubTab(vm)
-            4 -> CustomImportSubTab(vm)
+            2 -> SeerPlanTheaterSubTab(vm)
+            3 -> PetVideosSpeedSubTab(vm)
+            4 -> SpecialCallSubTab(vm)
+            5 -> CustomImportSubTab(vm)
             else -> BuiltinAuthorSkinsSubTab(vm)
+        }
+    }
+}
+
+@Composable
+private fun SeerPlanTheaterSubTab(vm: StudioViewModel) {
+    var query by remember { mutableStateOf("") }
+    var filterMode by remember { mutableStateOf("all") } // all | audio | downloaded
+    var activeBindItem by remember { mutableStateOf<SeerPlanRepository.SeerPlanItem?>(null) }
+
+    val allItems = vm.seerPlanItems
+    val dlCount = remember(allItems) { allItems.count { it.downloaded } }
+    val audCount = remember(allItems) { allItems.count { it.hasAudio } }
+    val filtered = remember(allItems, query, filterMode) {
+        val q = query.trim().lowercase()
+        allItems.filter { it ->
+            val passFilter = when (filterMode) {
+                "audio" -> it.hasAudio
+                "downloaded" -> it.downloaded
+                else -> true
+            }
+            if (!passFilter) return@filter false
+            if (q.isEmpty()) return@filter true
+            it.title.lowercase().contains(q) ||
+                it.targetPid.contains(q) ||
+                it.targetName.lowercase().contains(q) ||
+                it.filename.lowercase().contains(q)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, AccentTeal),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("🎬 赛尔计划高清大招影院（${allItems.size} 支）", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                        SmallBadge("已缓存 $dlCount/${allItems.size}", AccentTeal, Color(0x2214B8A6))
+                    }
+                    Text(
+                        "仅内置轻量缩略图，点击任意大招即可通过国内免梯高速镜像（gh-proxy / jsDelivr / ghfast）按需下载单支 MP4 并校验 SHA-256，支持试看与多选精灵/皮肤一键绑定最新第五技能！",
+                        fontSize = 11.5.sp,
+                        color = TextSec,
+                        lineHeight = 16.5.sp,
+                    )
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("搜角色名或序号，如 雷伊 / 艾夏拉 / 蓓丽安特 / 4644", fontSize = 12.5.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        leadingIcon = { Icon(Icons.Default.Search, null, tint = TextSec) },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Default.Close, null, tint = TextSec)
+                                }
+                            }
+                        },
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = filterMode == "all",
+                            onClick = { filterMode = "all" },
+                            label = { Text("全部(${allItems.size})", fontSize = 11.5.sp) },
+                        )
+                        FilterChip(
+                            selected = filterMode == "audio",
+                            onClick = { filterMode = "audio" },
+                            label = { Text("🔊 含原声($audCount)", fontSize = 11.5.sp) },
+                        )
+                        FilterChip(
+                            selected = filterMode == "downloaded",
+                            onClick = { filterMode = "downloaded" },
+                            label = { Text("已下载($dlCount)", fontSize = 11.5.sp) },
+                        )
+                    }
+                }
+            }
+        }
+
+        val dlProg = vm.seerPlanDlProgress
+        if (dlProg != null) {
+            item {
+                val frac = if (dlProg.totalBytes > 0L) (dlProg.downloadedBytes.toFloat() / dlProg.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                val pct = (frac * 100f).toInt()
+                val spd = if (dlProg.speedBytesPerSec > 0L) " · ${formatBytesCompact(dlProg.speedBytesPerSec)}/s" else ""
+                Surface(
+                    color = Color(0xFF102038),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AccentTeal),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "⬇️ 正在下载「${dlProg.title}」(${dlProg.nodeLabel})",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                color = Color.White,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            OutlinedButton(
+                                onClick = { vm.cancelSeerPlanDownload() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp),
+                            ) {
+                                Text("取消", fontSize = 11.sp, color = AccentDanger)
+                            }
+                        }
+                        if (dlProg.totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { frac },
+                                color = AccentTeal,
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)),
+                            )
+                            Text(
+                                "${formatBytesCompact(dlProg.downloadedBytes)} / ${formatBytesCompact(dlProg.totalBytes)} ($pct%)$spd",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = TextSec,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                color = AccentTeal,
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        items(filtered, key = { it.id }) { item ->
+            val previewBmp = if (item.previewAssetPath.isNotEmpty()) rememberAssetBitmap(item.previewAssetPath) else null
+            val mbText = "%.2f MB".format(item.sizeBytes / (1024.0 * 1024.0))
+            val isThisDl = vm.seerPlanDlProgress?.itemId == item.id
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, if (item.downloaded) AccentTeal else BorderBlue),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp)
+                            .background(Color(0xFF0B1020))
+                            .clickable {
+                                if (item.downloaded) activeBindItem = item
+                                else if (!isThisDl) vm.downloadSeerPlanVideo(item) { fresh -> activeBindItem = fresh }
+                            },
+                    ) {
+                        if (previewBmp != null) {
+                            Image(
+                                bitmap = previewBmp.asImageBitmap(),
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Surface(
+                            color = Color(0xBB0B1020),
+                            shape = RoundedCornerShape(99.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp),
+                        ) {
+                            Text(
+                                if (item.downloaded) "✅ 已缓存" else "☁️ $mbText",
+                                fontSize = 11.sp,
+                                color = if (item.downloaded) Color(0xFF4ADE80) else Color(0xFF93C5FD),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(item.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (item.hasAudio) {
+                                SmallBadge("🔊 含原声", AccentTeal, Color(0x2214B8A6))
+                            }
+                            SmallBadge("${item.duration}s · $mbText", TextSec, Color(0x1F94A3B8))
+                            if (item.targetPid.isNotEmpty()) {
+                                SmallBadge("#${item.targetPid}", Color(0xFF93C5FD), Color(0x223B82F6))
+                            }
+                        }
+                        if (item.sourceNote.isNotEmpty()) {
+                            Text(item.sourceNote, fontSize = 11.5.sp, color = AccentTeal, lineHeight = 16.sp)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (item.downloaded) {
+                                Button(
+                                    onClick = { activeBindItem = item },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("▶️ 试看 & 选精灵装入", fontSize = 12.5.sp)
+                                }
+                                OutlinedButton(onClick = { vm.deleteSeerPlanCache(item) }) {
+                                    Icon(Icons.Default.Delete, null, tint = AccentDanger, modifier = Modifier.size(16.dp))
+                                }
+                            } else {
+                                Button(
+                                    onClick = { vm.downloadSeerPlanVideo(item) { fresh -> activeBindItem = fresh } },
+                                    enabled = vm.seerPlanDlProgress == null,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(if (isThisDl) "下载中..." else "⬇️ 国内直连下载 ($mbText) 并试看", fontSize = 12.5.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val modalItem = activeBindItem
+    if (modalItem != null) {
+        SeerPlanBindModalDialog(
+            item = modalItem,
+            vm = vm,
+            onDismiss = { activeBindItem = null },
+        )
+    }
+}
+
+@Composable
+private fun SeerPlanBindModalDialog(
+    item: SeerPlanRepository.SeerPlanItem,
+    vm: StudioViewModel,
+    onDismiss: () -> Unit,
+) {
+    val autoPid = remember(item.id) {
+        val n = item.targetPid.toIntOrNull() ?: 0
+        if (n >= 2500) item.targetPid else ""
+    }
+    var targetPidsRaw by remember(item.id) { mutableStateOf(autoPid) }
+    var skillProfile by remember(item.id) { mutableStateOf<AndroidSkinEngine.PetSkillProfile?>(null) }
+    var selectedSkillId by remember(item.id) { mutableIntStateOf(0) }
+    var skillMenuOpen by remember { mutableStateOf(false) }
+    var seqMode by remember { mutableStateOf("__hit_tail__:auto") }
+    var enableAudio by remember { mutableStateOf(true) }
+
+    val parsedPids = remember(targetPidsRaw) {
+        try {
+            AndroidSkinEngine.parsePetIdList(targetPidsRaw)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    LaunchedEffect(parsedPids, vm.gameValid) {
+        if (vm.gameValid && parsedPids.size == 1) {
+            val prof = vm.loadPetSkills(parsedPids.first())
+            skillProfile = prof
+            selectedSkillId = prof?.fifthSkillIds?.firstOrNull()
+                ?: prof?.skills?.firstOrNull()?.id
+                ?: 0
+        } else {
+            skillProfile = null
+            selectedSkillId = 0
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Card(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 760.dp),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = BgCard),
+            border = BorderStroke(1.dp, AccentTeal),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "🎬 ${item.title} (${item.duration}s)",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, null, tint = TextSec)
+                    }
+                }
+
+                // Native MP4 Preview Player
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(185.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black),
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                val mc = MediaController(ctx)
+                                mc.setAnchorView(this)
+                                setMediaController(mc)
+                                setVideoPath(item.localFilePath)
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = true
+                                    start()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                PetPickerField(
+                    value = targetPidsRaw,
+                    onValueChange = { targetPidsRaw = it },
+                    label = "装到哪些精灵 / 皮肤身上（支持中文搜索与多选）",
+                    placeholder = "搜索精灵或皮肤，如 雷伊 / 4911 / 1400588",
+                    vm = vm,
+                    multiSelect = true,
+                    pickerTitle = "搜索并选择要装入大招的精灵/皮肤",
+                )
+
+                if (parsedPids.size > 1) {
+                    Text(
+                        "✨ 已多选 ${parsedPids.size} 只精灵，装入时将自动分别为每只识别最新第五技能！",
+                        fontSize = 12.sp,
+                        color = AccentTeal,
+                    )
+                } else {
+                    val prof = skillProfile
+                    if (prof != null && prof.skills.isNotEmpty()) {
+                        val curSk = prof.skills.firstOrNull { it.id == selectedSkillId } ?: prof.skills.first()
+                        Box(Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { skillMenuOpen = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    "${if (curSk.isFifth) "★第五 " else ""}#${curSk.id} ${curSk.name}（${curSk.categoryLabel} 威力${curSk.power}）▾",
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = skillMenuOpen,
+                                onDismissRequest = { skillMenuOpen = false },
+                            ) {
+                                prof.skills.take(16).forEach { sk ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "${if (sk.isFifth) "[★第五] " else ""}#${sk.id} ${sk.name} (${sk.categoryLabel} 威力${sk.power})",
+                                                fontSize = 12.5.sp,
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedSkillId = sk.id
+                                            skillMenuOpen = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "__hit_tail__:auto" to "🎯 衔接命中收尾",
+                        "__instant__" to "⚡ 极速出伤害",
+                        "sa" to "🎬 完整收招",
+                    ).forEach { (mode, lbl) ->
+                        FilterChip(
+                            selected = seqMode == mode,
+                            onClick = { seqMode = mode },
+                            label = { Text(lbl, fontSize = 11.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { enableAudio = !enableAudio },
+                ) {
+                    Checkbox(checked = enableAudio, onCheckedChange = { enableAudio = it })
+                    Text("自动开启战斗视频直出声音（推荐）", fontSize = 12.sp, color = AccentTeal)
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(0.8f)) {
+                        Text("取消")
+                    }
+                    Button(
+                        onClick = {
+                            vm.bindSeerPlanVideoToPets(
+                                item = item,
+                                petIdsRaw = targetPidsRaw,
+                                singleSkillId = selectedSkillId,
+                                sourceSeqMode = seqMode,
+                                enableAudio = enableAudio,
+                            )
+                            onDismiss()
+                        },
+                        enabled = vm.gameValid && !vm.isBusy && parsedPids.isNotEmpty(),
+                        modifier = Modifier.weight(1.4f),
+                    ) {
+                        Text("🚀 确认绑定大招", fontSize = 13.sp)
+                    }
+                }
+            }
         }
     }
 }

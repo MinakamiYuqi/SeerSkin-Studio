@@ -3,7 +3,7 @@
 ![SeerSkin Studio Banner](web/static/notice_banner.jpg)
 
 > 联合制作：**Minakami佑栖** × **哈基米（Gemini）** ｜ 开源协议：MIT  
-> 当前版本：**PC `v1.6.1`** ｜ **Android `v1.6.1`**  
+> 当前版本：**PC `v1.6.2`** ｜ **Android `v1.6.2`**  
 > 成品下载：**[前往 Releases 下载 PC 单文件 EXE 与 Android 原生 APK](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)**
 
 独立开发的 **PC（Windows）+ 手机（Android）** 双端本地换肤与自制皮肤工作台。全程本地离线运行，仅读写本地 YooAsset 资源文件，不读写游戏内存、不触碰网络协议。
@@ -54,7 +54,7 @@
 
 ## Android 手机版核心特性（原生 Kotlin + C++ JNI）
 
-- **🔄 在线更新 & 39 款 SWF 展厅 & 任意精灵高清 MP4 大招绑定（v1.6.1 同步升级）**：新增国内免梯直连优先的在线版本检测与 APK 流式下载（SHA-256 校验 + 一键安装，绝不强制更新）；玩家自制 SWF 展厅扩充至 **39 款**（新增 6 款台服未和谐 + `ghfast.top` 加速镜像 + 超大位图 SWF 智能预降倍防爆内存）；「工坊 → 视频大招」新增 **🔊 战斗视频直出声音开关** 与 **🎬 任意精灵绑定高清有声 MP4 大招**（支持 `pet_skin` 皮肤技能溯源、自动优先最新第五技能、衔接命中收尾/极速出伤害，并在「管理 → 已生效」一键无损还原）。
+- **🎬 赛尔计划高清大招影院 & 在线更新 & 39 款 SWF 展厅（v1.6.1–v1.6.2 双端同步）**：新增独立云端素材库（`MinakamiYuqi/SeerSkin-Assets`）按需免梯下载的 **「🎬 赛计大招 (99)」** 高清影院（仅内置 1 MB 缩略图，点开即通过国内 5 路直连节点下载单支 2–6 MB MP4 并校验 SHA-256、原生播放器试看与多选精灵/皮肤一键绑定最新第五技能）；内置国内免梯在线更新（SHA-256 校验 + 一键安装，绝不强制更新）；玩家自制 SWF 展厅扩充至 **39 款**（新增 6 款台服未和谐 + 超大位图智能预降倍）；「演出倍速」同步支持战斗视频直出声音开关与本地 MP4 任意精灵大招绑定。
 - **免强制安装 Shizuku（4 通道智能授权 + v1.4.1 无线调试稳定性重构）**：内置本机无线调试 ADB 客户端（基于 `libadb-android`），配备 **真探活 `isActuallyAlive` + 45 秒空闲轻量保活心跳 + 持久化端口 + 切回前台自动无感重连** 与 **零冲突双引擎 mDNS 发现**（Android 14+ 原生 `registerServiceInfoCallback` / Android 11–13 串行 `resolveService` 防冲突、消除 IPv6/VPN 误杀、每 5 秒周期巡检）；通知栏免分屏支持 **直接回复 5 位连接端口 / 6 位配对码** 及一键 **「重试连接」**；同时自动兼容 **Shizuku**、**Root (`su`)** 及 **Android 10 及以下直读模式**。
 - **🎬 技能演出视频倍速 & `720p·30fps` 流畅重编码（v1.1.0–v1.1.4）**：支持 10 支技能/过场演出视频 `0.25x–10x` 倍速与自定义 `.mp4` 替换，默认使用原生 `MediaExtractor + MediaCodec + EGL + MediaMuxer` 真正抽帧重编码为 **`720p·30fps` + `moov` 前置**（含模拟器 EGL 兼容回退），彻底避免高倍速超帧导致安卓/模拟器卡顿与残影；同步缩放 `SkillTimeline` 录制轨道、固定总时长与 `preloadTime`，未缓存视频自动从官服 CDN 拉取并校验 MD5，自动识别旧版无损包支持一键升级。
 - **🧬 跨架构多形态改调用（v1.1.0+）**：支持修改 `ConfigPackage` 的 `monsters.bytes` 与 `pet_skin_poly`，内置 **帝皇之戎 `#4950 → #1400871`（变形后 `#2900871`）** 快捷模板并自动注入 5 条 `Assets/SkillTimeline/Effects/4950/*.prefab` 演出路由，变形前后双形态均可完整演出。

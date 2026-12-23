@@ -19,6 +19,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import urllib.request
 import zlib
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -198,13 +199,15 @@ def list_seerplan_videos(
         row["preview_url"] = f"/api/seerplan/preview/{it['id']}" if it.get("preview") else ""
         row["video_url"] = f"/api/seerplan/video/{it['id']}" if is_cached else ""
         # Resolve sidecar extra voices (e.g. 4643/4644 3 appear voices extracted from author SWF)
+        ev_raw = it.get("extra_voices") or []
         ev_out: List[Dict[str, Any]] = []
-        for ev in it.get("extra_voices") or []:
+        for ev in ev_raw:
             rel = str(ev.get("rel_path") or "").replace("/", os.sep)
             abs_p = os.path.join(cdir, rel) if rel else ""
             if abs_p and os.path.isfile(abs_p):
                 ev_out.append({**ev, "abs_path": abs_p})
         row["extra_voices"] = ev_out
+        row["extra_voices_total"] = len(ev_raw)
         items.append(row)
 
     # Include any extra user-dropped MP4 files in cache dir not yet in catalog
@@ -264,6 +267,159 @@ def resolve_seerplan_preview_path(item_id: str) -> Optional[str]:
         return None
     p = os.path.join(seerplan_builtin_dir(), "previews", f"{safe}.jpg")
     return p if os.path.isfile(p) else None
+
+
+SEERPLAN_ASSETS_REPO = "MinakamiYuqi/SeerSkin-Assets"
+SEERPLAN_ASSETS_BRANCH = "main"
+
+_SEERPLAN_RAW_MIRRORS: Tuple[Tuple[str, str, str, bool], ...] = (
+    ("gh_proxy", "国内直连 (gh-proxy)", "https://gh-proxy.com/https://raw.githubusercontent.com/{repo}/{branch}/seerplan_videos/{rel}", False),
+    ("gcore_jsdelivr", "国内直连 (gcore CDN)", "https://gcore.jsdelivr.net/gh/{repo}@{branch}/seerplan_videos/{rel}", False),
+    ("testingcf_jsdelivr", "国内直连 (testingcf CDN)", "https://testingcf.jsdelivr.net/gh/{repo}@{branch}/seerplan_videos/{rel}", False),
+    ("ghfast", "国内直连 (ghfast)", "https://ghfast.top/https://raw.githubusercontent.com/{repo}/{branch}/seerplan_videos/{rel}", False),
+    ("github_raw", "GitHub Raw", "https://raw.githubusercontent.com/{repo}/{branch}/seerplan_videos/{rel}", True),
+)
+
+
+def _download_asset_file_china_direct(
+    rel_path: str,
+    dst_path: str,
+    *,
+    repo: str = SEERPLAN_ASSETS_REPO,
+    branch: str = SEERPLAN_ASSETS_BRANCH,
+    expected_sha256: str = "",
+    expect_mp4: bool = False,
+    log: LogFn = print,
+) -> str:
+    """Download a single SeerPlan asset (MP4 or WAV) from SeerSkin-Assets prioritizing China-direct mirrors."""
+    clean_rel = str(rel_path).replace("\\", "/").lstrip("/")
+    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+    part_path = dst_path + ".part"
+    last_err: Optional[Exception] = None
+
+    attempts: List[Tuple[str, str, str, bool]] = []
+    for nid, label, tmpl, prefer_proxy in _SEERPLAN_RAW_MIRRORS:
+        url = tmpl.format(repo=repo, branch=branch, rel=clean_rel)
+        attempts.append((nid, label, url, prefer_proxy))
+        if not prefer_proxy:
+            attempts.append((nid + "_proxy", label + " (代理)", url, True))
+
+    for _nid, label, url, use_proxy in attempts:
+        try:
+            opener = urllib.request.build_opener() if use_proxy else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(url, headers={"User-Agent": "SeerSkinStudio/1.6.2"})
+            with opener.open(req, timeout=20) as resp:
+                if getattr(resp, "status", 200) >= 400:
+                    raise SeerPlanVideoError(f"HTTP {resp.status}")
+                hasher = hashlib.sha256()
+                first_chunk = b""
+                total = 0
+                with open(part_path, "wb") as f:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        if not first_chunk:
+                            first_chunk = chunk[:16]
+                            if expect_mp4 and (len(first_chunk) < 8 or first_chunk[4:8] != b"ftyp"):
+                                raise SeerPlanVideoError("返回内容不是有效 MP4 文件")
+                        f.write(chunk)
+                        hasher.update(chunk)
+                        total += len(chunk)
+            if total < 1024:
+                raise SeerPlanVideoError(f"下载文件过小 ({total} B)")
+            if expected_sha256:
+                got = hasher.hexdigest().lower()
+                if got != expected_sha256.lower():
+                    raise SeerPlanVideoError("SHA-256 校验不一致")
+            os.replace(part_path, dst_path)
+            return label
+        except Exception as exc:
+            last_err = exc
+            try:
+                if os.path.isfile(part_path):
+                    os.remove(part_path)
+            except Exception:
+                pass
+            continue
+    raise SeerPlanVideoError(f"云端下载 {clean_rel} 失败：{last_err}")
+
+
+def download_seerplan_item(
+    data_root: str,
+    item_id: str,
+    *,
+    log: LogFn = print,
+) -> Dict[str, Any]:
+    """On-demand download a single SeerPlan MP4 (plus any companion appear WAVs) via China-direct mirrors."""
+    cat_path = os.path.join(seerplan_builtin_dir(), "catalog.json")
+    if not os.path.isfile(cat_path):
+        raise SeerPlanVideoError("缺少内置赛尔计划大招索引 catalog.json")
+    with open(cat_path, "r", encoding="utf-8") as f:
+        cat = json.load(f)
+    repo = str(cat.get("repo") or SEERPLAN_ASSETS_REPO).strip()
+    branch = str(cat.get("branch") or SEERPLAN_ASSETS_BRANCH).strip()
+    target = next((x for x in (cat.get("items") or []) if str(x.get("id")) == str(item_id)), None)
+    if not target:
+        raise SeerPlanVideoError(f"未在索引中找到大招条目：{item_id}")
+
+    cdir = seerplan_cache_dir(data_root)
+    os.makedirs(cdir, exist_ok=True)
+    fn = str(target["filename"])
+    dst_mp4 = os.path.join(cdir, fn)
+    exp_sha = str(target.get("sha256") or "").strip().lower()
+    used_node = "本地已缓存"
+
+    need_dl = not os.path.isfile(dst_mp4)
+    if not need_dl and exp_sha:
+        h = hashlib.sha256()
+        with open(dst_mp4, "rb") as f:
+            h.update(f.read())
+        if h.hexdigest().lower() != exp_sha:
+            need_dl = True
+
+    if need_dl:
+        log(f"[赛计云端] 正在按需下载 {target.get('title', fn)} ({fn})...")
+        used_node = _download_asset_file_china_direct(
+            f"files/{fn}",
+            dst_mp4,
+            repo=repo,
+            branch=branch,
+            expected_sha256=exp_sha,
+            expect_mp4=True,
+            log=log,
+        )
+        log(f"[赛计云端] 已下载并校验 {fn}（节点：{used_node}）")
+
+    # Download any companion appear voices (e.g. 4643 / 4644)
+    voices_dl = 0
+    for ev in target.get("extra_voices") or []:
+        rel = str(ev.get("rel_path") or "").replace("\\", "/").lstrip("/")
+        if not rel:
+            continue
+        dst_w = os.path.join(cdir, rel.replace("/", os.sep))
+        if not os.path.isfile(dst_w):
+            try:
+                _download_asset_file_china_direct(
+                    rel,
+                    dst_w,
+                    repo=repo,
+                    branch=branch,
+                    expected_sha256=str(ev.get("sha256") or ""),
+                    expect_mp4=False,
+                    log=log,
+                )
+                voices_dl += 1
+            except Exception as exc:
+                log(f"[赛计云端] 附带语音 {rel} 下载跳过：{exc}")
+
+    return {
+        "id": item_id,
+        "filename": fn,
+        "local_path": dst_mp4,
+        "source_label": used_node,
+        "voices_downloaded": voices_dl,
+    }
 
 
 def import_seerplan_videos_from_source(

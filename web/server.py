@@ -2947,6 +2947,16 @@ class StudioController:
     def api_seerplan_list(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         return spv.list_seerplan_videos(self.engine.data_root, game_root=self.game_root)
 
+    def api_seerplan_download(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        item_id = str(payload.get("item_id", "") or "").strip()
+        if not item_id:
+            raise spv.SeerPlanVideoError("缺少大招条目 ID")
+        res = spv.download_seerplan_item(self.engine.data_root, item_id, log=self.log)
+        return {
+            "result": res,
+            "theater": spv.list_seerplan_videos(self.engine.data_root, game_root=self.game_root),
+        }
+
     def api_seerplan_import(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         src = str(payload.get("source_path", "") or "").strip()
         if not src:

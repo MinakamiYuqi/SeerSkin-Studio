@@ -866,10 +866,13 @@ window.skillFxStudio = (function () {
         const mb = ((it.size_bytes || 0) / 1048576).toFixed(2);
         const badge = it.cached
           ? '<span class="tag tag-ok">✅ 已就绪</span>'
-          : '<span class="tag">待导入本地</span>';
+          : '<span class="tag" style="background:rgba(59,130,246,0.14);color:#60a5fa;border:1px solid rgba(59,130,246,0.32)">☁️ 云端按需</span>';
         const audTag = it.has_audio ? '<span class="tag tag-teal">🔊 含原声</span>' : "";
-        const evCnt = (it.extra_voices || []).length;
+        const evCnt = Number(it.extra_voices_total || (it.extra_voices || []).length || 0);
         const voiceTag = evCnt ? `<span class="tag tag-skin">🎙️ 附${evCnt}句登场语音</span>` : "";
+        const btnHtml = it.cached
+          ? `<button class="btn btn-sm btn-primary" style="flex:1;justify-content:center" onclick="skillFxStudio.openSpModal('${esc(it.id)}')">▶️ 试看 &amp; 选精灵装入</button>`
+          : `<button class="btn btn-sm btn-teal" style="flex:1;justify-content:center" onclick="skillFxStudio.downloadAndOpenSpModal('${esc(it.id)}', this)">⬇️ 云端下载 (${mb}MB) 并试看</button>`;
         return `
           <div class="builtin-card">
             <div class="builtin-hero" style="background:#0f172a;cursor:pointer" onclick="skillFxStudio.openSpModal('${esc(it.id)}')">
@@ -880,7 +883,7 @@ window.skillFxStudio = (function () {
               <div class="row" style="gap:5px;flex-wrap:wrap">${badge}${audTag}${voiceTag}<span class="tag">${it.duration || 0}s · ${mb}MB</span></div>
               ${it.source_note ? `<div style="font-size:11.5px;color:var(--teal);line-height:1.4">${esc(it.source_note)}</div>` : ""}
               <div class="row" style="gap:6px;margin-top:auto;padding-top:6px;flex-wrap:wrap">
-                <button class="btn btn-sm btn-primary" style="flex:1;justify-content:center" ${it.cached ? "" : "disabled"} onclick="skillFxStudio.openSpModal('${esc(it.id)}')">▶️ 试看 &amp; 选精灵装入</button>
+                ${btnHtml}
               </div>
             </div>
           </div>`;
@@ -1008,10 +1011,46 @@ window.skillFxStudio = (function () {
     }
   }
 
+  async function downloadAndOpenSpModal(itemId, btnEl) {
+    const it = ((state.seerPlanData && state.seerPlanData.items) || []).find((x) => x.id === itemId);
+    if (!it) return;
+    if (it.cached) return openSpModal(itemId);
+    const oldHtml = btnEl ? btnEl.innerHTML : "";
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.innerHTML = '<span class="btn-spin"></span>国内直连下载中...';
+    }
+    try {
+      toast(`正在从国内镜像按需下载「${it.title}」...`);
+      const res = await api("seerplan_download", { item_id: itemId });
+      if (res && res.theater) {
+        state.seerPlanData = res.theater;
+        _updateSeerPlanPill(res.theater);
+        const chip = el("sfx-sp-count-chip");
+        if (chip) chip.textContent = `(${res.theater.cached_count}/${res.theater.total})`;
+        const st = el("sfx-sp-status");
+        if (st) st.textContent = `共收录 ${res.theater.total} 支赛尔计划大招动画，本地已就绪 ${res.theater.cached_count} 支（其余点击即刻国内免梯按需下载）`;
+        renderSeerPlanGrid();
+      }
+      toast(`✅ 「${it.title}」下载完成（${(res.result && res.result.source_label) || "国内镜像"}）`);
+      openSpModal(itemId);
+    } catch (e) {
+      toast("云端下载失败：" + e.message, true);
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.innerHTML = oldHtml;
+      }
+    }
+    pollLogs();
+  }
+
   function openSpModal(itemId) {
     const it = ((state.seerPlanData && state.seerPlanData.items) || []).find((x) => x.id === itemId);
     if (!it) return;
-    if (!it.cached) return toast("该视频尚未导入本地，请先点顶部「导入大招包(.rar/.zip)」", true);
+    if (!it.cached) {
+      downloadAndOpenSpModal(itemId, null);
+      return;
+    }
     state.activeSpItem = it;
     _ensureSpPicker();
 
@@ -1380,6 +1419,7 @@ window.skillFxStudio = (function () {
     loadSeerPlanTheater,
     renderSeerPlanGrid,
     importSeerPlan,
+    downloadAndOpenSpModal,
     openSpModal,
     closeSpModal,
     onSpPetsChanged,

@@ -19,6 +19,7 @@ import com.minakami.seerskin.core.CommunitySwfRepository
 import com.minakami.seerskin.core.ModesEngine
 import com.minakami.seerskin.core.ModesTables
 import com.minakami.seerskin.core.PetAnimationEngine
+import com.minakami.seerskin.core.SeerPlanRepository
 import com.minakami.seerskin.core.SwfBundleCompiler
 import com.minakami.seerskin.core.SwfParser
 import com.minakami.seerskin.storage.StorageBridge
@@ -124,6 +125,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     var communitySnapshot by mutableStateOf<CommunitySwfRepository.CatalogSnapshot?>(null)
         private set
+    var seerPlanItems by mutableStateOf<List<SeerPlanRepository.SeerPlanItem>>(emptyList())
+        private set
+    var seerPlanDlProgress by mutableStateOf<SeerPlanRepository.DownloadProgress?>(null)
+        private set
+    private var seerPlanDlJob: Job? = null
+    private val seerPlanDlCancelFlag = AtomicBoolean(false)
     var compiledSwfBundles by mutableStateOf<List<SwfBundleCompiler.CompiledBundleItem>>(emptyList())
         private set
     var currentSwfFile by mutableStateOf<File?>(null)
@@ -301,6 +308,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             CommunitySwfRepository.loadCatalog(ctx, refreshRemote = false) { appendLog(it) }
         } catch (_: Throwable) {
             communitySnapshot
+        }
+        seerPlanItems = try {
+            SeerPlanRepository.loadCatalog(ctx).second
+        } catch (_: Throwable) {
+            seerPlanItems
         }
         if (gameValid) {
             liveStatusMap = try { engine.inspectActiveLiveStatus() } catch (_: Throwable) { emptyMap() }
@@ -1551,6 +1563,98 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             ) { appendLog(it) }
             refreshLiveStateLocked()
             msg
+        }
+    }
+
+    fun downloadSeerPlanVideo(
+        item: SeerPlanRepository.SeerPlanItem,
+        onReady: (SeerPlanRepository.SeerPlanItem) -> Unit = {},
+    ) {
+        if (seerPlanDlJob?.isActive == true) {
+            snackMessage = "已有大招视频正在下载中，请稍候..."
+            return
+        }
+        seerPlanDlCancelFlag.set(false)
+        seerPlanDlJob = viewModelScope.launch {
+            try {
+                val (file, nodeLabel) = withContext(Dispatchers.IO) {
+                    SeerPlanRepository.downloadVideo(
+                        context = getApplication(),
+                        item = item,
+                        cancelFlag = seerPlanDlCancelFlag,
+                        onProgress = { p ->
+                            viewModelScope.launch(Dispatchers.Main) { seerPlanDlProgress = p }
+                        },
+                    )
+                }
+                val updatedList = withContext(Dispatchers.IO) {
+                    SeerPlanRepository.loadCatalog(getApplication()).second
+                }
+                seerPlanItems = updatedList
+                seerPlanDlProgress = null
+                appendLog("[赛计云端] 已下载「${item.title}」(${file.length() / 1024} KB，节点：$nodeLabel)")
+                snackMessage = "✅ 「${item.title}」下载完成（$nodeLabel）"
+                val fresh = updatedList.firstOrNull { it.id == item.id }
+                    ?: item.copy(downloaded = true, localFilePath = file.absolutePath)
+                onReady(fresh)
+            } catch (t: Throwable) {
+                seerPlanDlProgress = null
+                val msg = t.message ?: t.javaClass.simpleName
+                if (seerPlanDlCancelFlag.get()) {
+                    snackMessage = "已取消下载"
+                } else {
+                    appendLog("[赛计云端] 下载失败：$msg")
+                    snackMessage = "云端下载失败：$msg"
+                }
+            }
+        }
+    }
+
+    fun cancelSeerPlanDownload() {
+        seerPlanDlCancelFlag.set(true)
+        seerPlanDlJob?.cancel()
+        seerPlanDlProgress = null
+    }
+
+    fun deleteSeerPlanCache(item: SeerPlanRepository.SeerPlanItem) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                SeerPlanRepository.deleteCachedVideo(getApplication(), item)
+            }
+            seerPlanItems = withContext(Dispatchers.IO) {
+                SeerPlanRepository.loadCatalog(getApplication()).second
+            }
+            snackMessage = "已清理「${item.title}」本地视频缓存"
+        }
+    }
+
+    fun bindSeerPlanVideoToPets(
+        item: SeerPlanRepository.SeerPlanItem,
+        petIdsRaw: String,
+        singleSkillId: Int,
+        sourceSeqMode: String = "__hit_tail__:auto",
+        enableAudio: Boolean = true,
+    ) {
+        runTask("正在绑定赛尔计划大招「${item.title}」...") {
+            val mp4File = File(item.localFilePath)
+            require(mp4File.isFile) { "本地大招视频不存在，请先云端下载" }
+            val mp4Bytes = mp4File.readBytes()
+            val pids = AndroidSkinEngine.parsePetIdList(petIdsRaw)
+            require(pids.isNotEmpty()) { "请至少选择一只目标精灵或皮肤" }
+            var lastMsg = ""
+            for ((idx, pid) in pids.withIndex()) {
+                val sid = if (pids.size == 1 && singleSkillId > 0) singleSkillId else 0
+                lastMsg = engine.installPetSkillVideo(
+                    targetPid = pid,
+                    skillId = sid,
+                    mp4Bytes = mp4Bytes,
+                    sourceSeqMode = sourceSeqMode,
+                    enableAudio = enableAudio && idx == 0,
+                    sourceLabel = "赛计·${item.title}",
+                ) { appendLog(it) }
+            }
+            refreshLiveStateLocked()
+            if (pids.size == 1) lastMsg else "已为 ${pids.size} 只精灵批量绑定赛计大招「${item.title}」，重启游戏生效！"
         }
     }
 
