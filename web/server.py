@@ -45,6 +45,12 @@ class StudioController:
         self._swf_job_lock = threading.Lock()
         self._swf_job: Optional[Dict[str, Any]] = None
         self._swf_cancel_event = threading.Event()
+        self._cswf_dl_lock = threading.Lock()
+        self._cswf_dl_job: Dict[str, Any] = {"status": "idle"}
+        self._cswf_dl_pause = threading.Event()
+        self._cswf_dl_cancel = threading.Event()
+        self._cswf_dl_queue: List[str] = []
+        self._cswf_dl_send_to_workshop: bool = False
         self._log_lock = threading.Lock()
         self._logs: deque[Tuple[int, str]] = deque(maxlen=500)
         self._log_seq = 0
@@ -160,7 +166,7 @@ class StudioController:
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.5.3",
+            "version": "1.5.4",
             "browser_mode": bool(self.browser_mode),
             "game_root": self.game_root,
             "game_root_valid": valid,
@@ -576,6 +582,19 @@ class StudioController:
         finally:
             self._busy_lock.release()
 
+    @staticmethod
+    def _decode_b64_png(raw: Any) -> Optional[bytes]:
+        if not raw or not isinstance(raw, str):
+            return None
+        s = raw.strip()
+        if not s:
+            return None
+        if "," in s and s.lower().startswith("data:"):
+            s = s.split(",", 1)[1]
+        import base64
+
+        return base64.b64decode(s)
+
     def api_swap(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         target_pid = payload.get("target_pid")
         skin_pid = payload.get("skin_pid")
@@ -584,6 +603,7 @@ class StudioController:
         pair_transform = bool(payload.get("pair_transform", False))
         target_transform_pid = str(payload.get("target_transform_pid", "")).strip()
         skin_transform_pid = str(payload.get("skin_transform_pid", "")).strip()
+        custom_head_bytes = self._decode_b64_png(payload.get("custom_head_b64"))
 
         items = [(target_pid, skin_pid, head_target)]
         if pair_transform and target_transform_pid and skin_transform_pid:
@@ -595,11 +615,52 @@ class StudioController:
                     self.game_root,
                     items,
                     sync_head=sync_head,
+                    custom_head_png_bytes=custom_head_bytes,
                     log=self.log,
                 ),
                 "state": self.get_state(),
             }
         )
+
+    def api_avatar_sources(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_pid = str(payload.get("target_pid", "") or "").strip()
+        skin_pid_hint = str(payload.get("skin_pid", "") or "").strip()
+        bundle_name = os.path.basename(str(payload.get("bundle_name", "") or "").strip())
+        local_bp = ""
+        if bundle_name:
+            cand = os.path.join(swfc.swf_custom_dir(self.engine.data_root), bundle_name)
+            if os.path.isfile(cand):
+                local_bp = cand
+        return self.engine.load_avatar_editor_sources(
+            self.game_root,
+            target_pid,
+            skin_pid_hint=skin_pid_hint,
+            local_bundle_path=local_bp,
+            log=self.log,
+        )
+
+    def api_update_pet_head_only(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw_pids = payload.get("target_pids")
+        if isinstance(raw_pids, list):
+            pids = [str(x).strip().lstrip("#") for x in raw_pids if str(x).strip()]
+        else:
+            p1 = str(payload.get("target_pid", "") or "").strip().lstrip("#")
+            pids = [p1] if p1 else []
+        if not pids:
+            raise se.SkinEngineError("请先选择至少一只目标精灵")
+        head_bytes = self._decode_b64_png(payload.get("head_b64"))
+        if not head_bytes:
+            raise se.SkinEngineError("缺少裁剪后的 200×200 头像数据")
+
+        def _do():
+            res_list = []
+            for pid in pids:
+                res_list.append(
+                    self.engine.update_pet_head_only(self.game_root, pid, head_bytes, log=self.log)
+                )
+            return {"count": len(res_list), "items": res_list, "state": self.get_state()}
+
+        return self._run_exclusive(_do)
 
     def api_special_call(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         preset = str(payload.get("preset", "")).strip()
@@ -2118,8 +2179,8 @@ class StudioController:
         stem = os.path.splitext(bn)[0]
         source_label = str(payload.get("source_label", "") or "").strip() or f"SWF转换：{stem}"
 
-        head_bytes: Optional[bytes] = None
-        if use_head:
+        head_bytes: Optional[bytes] = self._decode_b64_png(payload.get("custom_head_b64"))
+        if use_head and head_bytes is None:
             for item in swfc.list_compiled_swf_bundles(self.engine.data_root):
                 if item["bundle_filename"] == bn and item.get("head_filename"):
                     hfp = os.path.join(out_dir, os.path.basename(str(item["head_filename"])))
@@ -2266,6 +2327,168 @@ class StudioController:
             log=self.log,
         )
 
+    def _cswf_dl_snapshot(self) -> Dict[str, Any]:
+        with self._cswf_dl_lock:
+            return dict(self._cswf_dl_job)
+
+    def _start_cswf_dl_thread(self, ids: List[str], send_to_workshop: bool) -> Dict[str, Any]:
+        self._cswf_dl_pause.clear()
+        self._cswf_dl_cancel.clear()
+        self._cswf_dl_queue = list(ids)
+        self._cswf_dl_send_to_workshop = send_to_workshop
+        with self._cswf_dl_lock:
+            self._cswf_dl_job = {
+                "status": "running",
+                "item_id": ids[0],
+                "title": ids[0],
+                "source_id": "gh_proxy",
+                "downloaded_bytes": 0,
+                "total_bytes": 0,
+                "speed_bps": 0,
+                "paused": False,
+                "status_text": "准备连接国内加速节点...",
+                "queue_index": 1,
+                "queue_total": len(ids),
+                "send_to_workshop": send_to_workshop,
+                "result": None,
+                "error": "",
+            }
+
+        def _worker():
+            last_res: Optional[Dict[str, Any]] = None
+            try:
+                for idx, sid in enumerate(ids):
+                    def _on_prog(p: Dict[str, Any], q_idx: int = idx + 1) -> None:
+                        if self._cswf_dl_cancel.is_set():
+                            return
+                        with self._cswf_dl_lock:
+                            self._cswf_dl_job.update(
+                                {
+                                    "status": "running",
+                                    "item_id": p["item_id"],
+                                    "title": p["title"],
+                                    "source_id": p["source_id"],
+                                    "downloaded_bytes": p["downloaded_bytes"],
+                                    "total_bytes": p["total_bytes"],
+                                    "speed_bps": p["speed_bps"],
+                                    "paused": False,
+                                    "status_text": p["status_text"],
+                                    "queue_index": q_idx,
+                                    "queue_total": len(ids),
+                                }
+                            )
+
+                    dl = cswf.download_community_swf_streaming(
+                        sid,
+                        self.engine.data_root,
+                        pause_event=self._cswf_dl_pause,
+                        cancel_event=self._cswf_dl_cancel,
+                        progress_cb=_on_prog,
+                        log=self.log,
+                    )
+                    last_res = dl
+
+                inspect_info = None
+                if send_to_workshop and last_res:
+                    ffdec = swfc.find_ffdec_cli(
+                        str(self._config.get("ffdec_cli", "") or ""),
+                        data_root=self.engine.data_root,
+                    )
+                    inspect_info = swfc.inspect_swf(
+                        last_res["swf_path"],
+                        ffdec_cli=ffdec,
+                        parse_scripts=True,
+                        log=self.log,
+                    )
+                with self._cswf_dl_lock:
+                    self._cswf_dl_job.update(
+                        {
+                            "status": "done",
+                            "paused": False,
+                            "speed_bps": 0,
+                            "status_text": "下载完成并校验通过",
+                            "result": {
+                                "item": last_res["item"] if last_res else None,
+                                "swf_path": last_res["swf_path"] if last_res else "",
+                                "from_cache": bool(last_res["from_cache"]) if last_res else False,
+                                "source": last_res["source"] if last_res else "",
+                                "inspect": inspect_info,
+                            },
+                        }
+                    )
+            except cswf.DownloadPausedError as pe:
+                with self._cswf_dl_lock:
+                    self._cswf_dl_job.update(
+                        {
+                            "status": "paused",
+                            "paused": True,
+                            "downloaded_bytes": pe.downloaded_bytes,
+                            "speed_bps": 0,
+                            "status_text": "已暂停（已保留断点，随时点继续）",
+                        }
+                    )
+            except cswf.DownloadCancelledError:
+                with self._cswf_dl_lock:
+                    self._cswf_dl_job = {"status": "cancelled"}
+            except Exception as e:
+                with self._cswf_dl_lock:
+                    self._cswf_dl_job.update(
+                        {
+                            "status": "paused",
+                            "paused": True,
+                            "speed_bps": 0,
+                            "error": str(e),
+                            "status_text": f"下载中断：{e}（点继续重试）",
+                        }
+                    )
+
+        threading.Thread(target=_worker, daemon=True, name="cswf-downloader").start()
+        return {"job": self._cswf_dl_snapshot()}
+
+    def api_community_swf_download_start(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw_ids = payload.get("ids")
+        if isinstance(raw_ids, list):
+            ids = [str(x).strip() for x in raw_ids if str(x).strip()]
+        else:
+            sid = str(payload.get("id", "") or "").strip()
+            ids = [sid] if sid else []
+        if not ids:
+            raise cswf.CommunitySwfError("请指定要下载的 SWF ID")
+        send_to_workshop = bool(payload.get("send_to_workshop", True))
+        return self._start_cswf_dl_thread(ids, send_to_workshop)
+
+    def api_community_swf_download_status(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return {"job": self._cswf_dl_snapshot()}
+
+    def api_community_swf_download_control(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        action = str(payload.get("action", "") or "").strip().lower()
+        if action == "pause":
+            self._cswf_dl_pause.set()
+            with self._cswf_dl_lock:
+                if self._cswf_dl_job.get("status") == "running":
+                    self._cswf_dl_job["paused"] = True
+                    self._cswf_dl_job["status"] = "paused"
+                    self._cswf_dl_job["speed_bps"] = 0
+                    self._cswf_dl_job["status_text"] = "正在暂停并保留断点..."
+            return {"job": self._cswf_dl_snapshot()}
+        if action == "cancel":
+            self._cswf_dl_cancel.set()
+            self._cswf_dl_pause.clear()
+            for sid in list(self._cswf_dl_queue):
+                cswf.clear_community_swf_part(sid, self.engine.data_root)
+            self._cswf_dl_queue = []
+            with self._cswf_dl_lock:
+                self._cswf_dl_job = {"status": "idle"}
+            return {"job": self._cswf_dl_snapshot()}
+        if action == "resume":
+            ids = list(self._cswf_dl_queue)
+            if not ids:
+                with self._cswf_dl_lock:
+                    self._cswf_dl_job = {"status": "idle"}
+                return {"job": self._cswf_dl_snapshot()}
+            return self._start_cswf_dl_thread(ids, self._cswf_dl_send_to_workshop)
+        raise cswf.CommunitySwfError(f"未知下载控制指令：{action}")
+
     def api_community_swf_download(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         item_id = str(payload.get("id", "") or "").strip()
         force = bool(payload.get("force", False))
@@ -2364,6 +2587,7 @@ def start_local_server(
                 "/static/swf_studio.js",
                 "/static/pet_anim_hd.js",
                 "/static/pet_picker.js",
+                "/static/avatar_cropper.js",
             ):
                 static_map = {
                     "/favicon.ico": ("icon.ico", "image/x-icon"),
@@ -2391,6 +2615,10 @@ def start_local_server(
                     ),
                     "/static/pet_picker.js": (
                         "pet_picker.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/avatar_cropper.js": (
+                        "avatar_cropper.js",
                         "application/javascript; charset=utf-8",
                     ),
                 }

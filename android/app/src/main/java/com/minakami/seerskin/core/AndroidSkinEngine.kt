@@ -209,9 +209,15 @@ class AndroidSkinEngine(
                     else -> "uncached"
                 }
 
-                val canFlashRevive = isEmptyShell && migratedTo.isEmpty() && pid < 10000
-                val canFlashRemaster = (pHit != null) && hasAnim && !isEmptyShell && modelKind != "skilltimeline"
-                val remasterRecommended = canFlashRemaster && bundleFsize in 1L until 2_500_000L
+                // Verified F-end pure-vector SWF scope (100% HTTP 200 & 0 bitmap-heavy, synced with PC v1.5.2):
+                // Only legacy special/scrapped models in 5001..5599 and 15001..15599 (excluding 404s 5146/15036/15498)
+                // suffer from low-res/black-face Unity auto-ports while having true pure-vector F-end SWFs.
+                val isLegacyVecRange = (pid in 5001..5599) || (pid in 15001..15599)
+                val isFend404 = pid == 5146 || pid == 15036 || pid == 15498
+                val canFlashRevive = isEmptyShell && migratedTo.isEmpty() && pid in 5001..5599 && !isFend404
+                val canFlashRemaster = (pHit != null) && hasAnim && !isEmptyShell &&
+                    modelKind != "skilltimeline" && isLegacyVecRange && !isFend404
+                val remasterRecommended = canFlashRemaster
 
                 val hasHead = hasCachedHead(pid)
                 val realIdName = if (realId > 0) (monsters[realId]?.name ?: "") else ""
@@ -496,6 +502,14 @@ class AndroidSkinEngine(
     data class LiveStatus(
         val live: Boolean,
         val reason: String,
+    )
+
+    data class AvatarSourceCandidates(
+        val officialHead: Bitmap?,
+        val officialLabel: String,
+        val modelFullBmp: Bitmap?,
+        val modelLabel: String,
+        val currentHead: Bitmap?,
     )
 
     private val dataRoot: File by lazy { File(context.filesDir, "userdata").apply { mkdirs() } }
@@ -1520,6 +1534,7 @@ class AndroidSkinEngine(
         skinLabel: String = "",
         syncHead: Boolean = true,
         headPngFile: File? = null,
+        customHeadBitmap: Bitmap? = null,
         log: (String) -> Unit = {},
     ): String = synchronized(lock) {
         require(bundleFile.isFile) { "自定义模型包不存在：${bundleFile.name}" }
@@ -1568,9 +1583,9 @@ class AndroidSkinEngine(
 
         var headDone = false
         var headReason = ""
-        if (syncHead && headPngFile != null && headPngFile.isFile) {
+        if (syncHead && (customHeadBitmap != null || (headPngFile != null && headPngFile.isFile))) {
             try {
-                val bmp = BitmapFactory.decodeFile(headPngFile.absolutePath)
+                val bmp = customHeadBitmap ?: BitmapFactory.decodeFile(headPngFile!!.absolutePath)
                 if (bmp != null) {
                     val headLm = loadManifest(HEAD_PKG)
                     val hh = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(tPid))
@@ -1581,7 +1596,7 @@ class AndroidSkinEngine(
                     } else {
                         headReason = "清单中无 #$tPid 头像资源"
                     }
-                    bmp.recycle()
+                    if (customHeadBitmap == null) bmp.recycle()
                 }
             } catch (e: Throwable) {
                 headReason = e.message ?: e.javaClass.simpleName
@@ -1839,6 +1854,7 @@ class AndroidSkinEngine(
     fun swapPets(
         pairs: List<Pair<String, String>>,
         syncHead: Boolean = true,
+        customHeadBitmap: Bitmap? = null,
         log: (String) -> Unit = {},
     ): String = synchronized(lock) {
         // Always ensure NewSeer is stopped before updating manifests so it reloads fresh bundles & heads
@@ -1924,86 +1940,127 @@ class AndroidSkinEngine(
             upsertRecord(records, PET_PKG, tPid, getPetName(sPid), "swap", tBundle, newHash, origBak, swapExtra)
             log("[模型] #$tPid (${getPetName(tPid)}) ← #$effSkinPid (${getPetName(sPid)}) (${newSize / 1024} KB，已重写独立 CAB 标识)")
 
-            // Optional head sync (with base.apk fallback + transformed/realId fallback + auto-CDN cache)
+            // Optional head sync:
+            //  1) Try official head in DefaultPackage (sPid / effSkinPid / +10000 / 1140xxxx->140xxxx / 29000xxxx->xxxx)
+            //  2) For special models (e.g. #5607/#15607 闪光英卡洛斯) or any skin missing an official head texture,
+            //     automatically render a crisp 200x200 head directly from the skin's own model bundle!
             if (syncHead && headLm != null) {
                 try {
                     val thHit = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(tPid))
-                    val shPidResolved = when {
-                        headLm.parsed.findAsset(HEAD_ASSET_FMT.format(sPid)) != null -> sPid
-                        effSkinPid != sPid && headLm.parsed.findAsset(HEAD_ASSET_FMT.format(effSkinPid)) != null -> effSkinPid
-                        sPid.length == 8 && sPid.startsWith("1140") &&
-                            headLm.parsed.findAsset(HEAD_ASSET_FMT.format(sPid.drop(1))) != null -> sPid.drop(1)
-                        else -> null
-                    }
-                    val shHit = shPidResolved?.let { headLm.parsed.findAsset(HEAD_ASSET_FMT.format(it)) }
+                    if (thHit == null) {
+                        val r = "清单中无目标 #$tPid 头像槽位"
+                        headSkippedReasons.add(r)
+                        log("[头像] 跳过 #$tPid：$r")
+                    } else {
+                        val thB = thHit.second
+                        val thRemote = remoteBundleDataPath(HEAD_PKG, thB.fhash)
+                        val tgtHeadBytes = if (thB.name in headBundleCache) null else try {
+                            ensureBundleCached(HEAD_PKG, thB, log)
+                        } catch (_: Throwable) {
+                            null
+                        }
 
-                    when {
-                        thHit == null -> {
-                            val r = "清单中无目标 #$tPid 头像"
+                        if (thB.name !in headBundleCache && tgtHeadBytes == null) {
+                            val r = "缺少目标头像包 ${thB.name}（请先在游戏背包查看一次 #$tPid）"
                             headSkippedReasons.add(r)
                             log("[头像] 跳过 #$tPid：$r")
-                        }
-                        shHit == null || shPidResolved == null -> {
-                            val r = "清单中无皮肤 #$sPid 独立头像"
-                            headSkippedReasons.add(r)
-                            log("[头像] 跳过 #$tPid：$r")
-                        }
-                        else -> {
-                            val thB = thHit.second
-                            val shB = shHit.second
-                            val thRemote = remoteBundleDataPath(HEAD_PKG, thB.fhash)
+                        } else {
+                            // Resolve official head candidate IDs
+                            val sPidInt = sPid.toIntOrNull() ?: 0
+                            val skinCatalogItem = cachedCatalogById[sPid]
+                            val isKnownMismatchedHead = sPid in setOf("5819", "15767") || skinCatalogItem?.hasRealIdConflict == true
+                            val hasOwnDirectOfficialHead = !isKnownMismatchedHead &&
+                                headLm.parsed.findAsset(HEAD_ASSET_FMT.format(sPid)) != null
+                            val preferRenderedModelHead = (skinCatalogItem?.isSpecialModel == true) && !hasOwnDirectOfficialHead
+                            val headCandIds = buildList {
+                                add(sPid)
+                                if (effSkinPid != sPid) add(effSkinPid)
+                                if (sPidInt in 5001..9999) add((sPidInt + 10000).toString())
+                                if (sPid.length == 8 && sPid.startsWith("1140")) add(sPid.drop(1))
+                                if (sPidInt in 290_000_000 until 300_000_000) add((sPidInt - 290_000_000).toString())
+                            }.distinct()
 
-                            val srcHeadRec = records.firstOrNull {
-                                it.pkg == HEAD_PKG && it.targetPid == shPidResolved
+                            var resolvedHeadBmp: Bitmap? = null
+                            var resolvedOwned = true
+                            var headSourceDesc = ""
+
+                            fun tryDecodeOfficialHead(): Boolean {
+                                for (candPid in headCandIds) {
+                                    val shHit = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(candPid)) ?: continue
+                                    val shB = shHit.second
+                                    val srcHeadRec = records.firstOrNull {
+                                        it.pkg == HEAD_PKG && it.targetPid == candPid
+                                    }
+                                    val cleanHeadSrc = if (shouldUseCleanBackupForSwapSource(srcHeadRec?.kind)) {
+                                        srcHeadRec?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+                                    } else {
+                                        null
+                                    }
+                                    val srcHeadBytes = when {
+                                        cleanHeadSrc != null -> cleanHeadSrc.readBytes()
+                                        shB.name in headBundleCache && thB.name == shB.name ->
+                                            UnityFsBundle.pack(headBundleCache[shB.name]!!.second)
+                                        else -> try {
+                                            ensureBundleCached(HEAD_PKG, shB, log)
+                                        } catch (_: Throwable) {
+                                            null
+                                        }
+                                    } ?: continue
+                                    val srcHeadBundle = UnityFsBundle.unpack(srcHeadBytes)
+                                    val srcSf = UnityFsBundle.parseSerializedFile(srcHeadBundle.mainSerializedNode().data)
+                                    val srcTex = UnityFsBundle.listTexture2Ds(srcSf).firstOrNull {
+                                        it.name == candPid || it.name.equals(candPid, ignoreCase = true)
+                                    } ?: continue
+                                    resolvedHeadBmp = UnityFsBundle.decodeTexture2D(srcHeadBundle, srcTex)
+                                    resolvedOwned = true
+                                    headSourceDesc = "#$candPid (${shB.name})"
+                                    return true
+                                }
+                                return false
                             }
-                            val cleanHeadSrc = if (shouldUseCleanBackupForSwapSource(srcHeadRec?.kind)) {
-                                srcHeadRec?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+
+                            fun tryRenderModelHead(): Boolean {
+                                val thumb = renderHeadBitmapFromSkinBytes(effSkinPid, skinBytes, petLm)
+                                if (thumb != null) {
+                                    resolvedHeadBmp = thumb
+                                    resolvedOwned = true
+                                    headSourceDesc = "#$effSkinPid 实机模型自动生成"
+                                    return true
+                                }
+                                return false
+                            }
+
+                            if (customHeadBitmap != null) {
+                                resolvedHeadBmp = customHeadBitmap
+                                resolvedOwned = false
+                                headSourceDesc = "用户自定义微调 200×200 头像"
+                            } else if (preferRenderedModelHead) {
+                                if (!tryRenderModelHead()) {
+                                    tryDecodeOfficialHead()
+                                }
                             } else {
-                                null
-                            }
-                            val srcHeadBytes = when {
-                                cleanHeadSrc != null -> cleanHeadSrc.readBytes()
-                                shB.name in headBundleCache && thB.name == shB.name ->
-                                    UnityFsBundle.pack(headBundleCache[shB.name]!!.second)
-                                else -> try {
-                                    ensureBundleCached(HEAD_PKG, shB, log)
-                                } catch (_: Throwable) {
-                                    null
+                                if (!tryDecodeOfficialHead()) {
+                                    tryRenderModelHead()
                                 }
                             }
-                            val tgtHeadBytes = if (thB.name in headBundleCache) null else try {
-                                ensureBundleCached(HEAD_PKG, thB, log)
-                            } catch (_: Throwable) {
-                                null
-                            }
 
-                            if (srcHeadBytes == null) {
-                                val r = "缺少皮肤头像包 ${shB.name}（请先在游戏皮肤/图鉴页查看一次 #$sPid）"
-                                headSkippedReasons.add(r)
-                                log("[头像] 跳过 #$tPid：$r")
-                            } else if (thB.name !in headBundleCache && tgtHeadBytes == null) {
-                                val r = "缺少目标头像包 ${thB.name}（请先在游戏背包查看一次 #$tPid）"
+                            val finalHeadBmp = resolvedHeadBmp
+                            if (finalHeadBmp == null) {
+                                val r = "皮肤 #$sPid 既无官方头像也无法从模型渲染头像"
                                 headSkippedReasons.add(r)
                                 log("[头像] 跳过 #$tPid：$r")
                             } else {
-                                preserveOriginalBundle(HEAD_PKG, thB.fhash, thRemote)
-                                val srcHeadBundle = UnityFsBundle.unpack(srcHeadBytes)
-                                val srcSf = UnityFsBundle.parseSerializedFile(srcHeadBundle.mainSerializedNode().data)
-                                val srcTex = UnityFsBundle.listTexture2Ds(srcSf).firstOrNull { it.name == shPidResolved }
-                                if (srcTex == null) {
-                                    val r = "皮肤头像包中未找到纹理 $shPidResolved"
-                                    headSkippedReasons.add(r)
-                                    log("[头像] 跳过 #$tPid：$r")
-                                } else {
-                                    val srcBmp = UnityFsBundle.decodeTexture2D(srcHeadBundle, srcTex)
+                                try {
+                                    preserveOriginalBundle(HEAD_PKG, thB.fhash, thRemote)
                                     val entry = headBundleCache.getOrPut(thB.name) {
                                         thB to UnityFsBundle.unpack(tgtHeadBytes!!)
                                     }
-                                    UnityFsBundle.patchTexture2D(entry.second, tPid, srcBmp, astcQuality = 20.0f)
-                                    srcBmp.recycle()
+                                    UnityFsBundle.patchTexture2D(entry.second, tPid, finalHeadBmp, astcQuality = 20.0f)
                                     headModifiedTargets.add(Triple(tPid, getPetName(sPid), thB))
-                                    File(headCacheDir, "$tPid.png").delete()
-                                    log("[头像] #$tPid 头像已同步 ← #$shPidResolved (${shB.name} -> ${thB.name})")
+                                    clearHeadCacheForPid(tPid)
+                                    log("[头像] #$tPid 头像已同步 ← $headSourceDesc -> ${thB.name}")
+                                } finally {
+                                    if (resolvedOwned) finalHeadBmp.recycle()
                                 }
                             }
                         }
@@ -2231,6 +2288,165 @@ class AndroidSkinEngine(
         "精灵 #$pid 自定义 200×200 头像已写入，重启游戏生效！"
     }
 
+    /**
+     * Update ONLY the pet's 200x200 head in DefaultPackage without touching PetAnimPackage or restoring anything.
+     * Preserves existing active swap kind/label and pristine original head backup so later restore remains byte-exact!
+     */
+    fun updatePetHeadOnly(targetPid: String, bitmap: Bitmap, log: (String) -> Unit = {}): String = synchronized(lock) {
+        if (bridge.isGameRunning()) {
+            bridge.forceStopGame()
+            Thread.sleep(350)
+        }
+        val pid = cleanPid(targetPid)
+        val records = loadActiveSwaps()
+        val existingPrimary = records.firstOrNull { it.targetPid == pid && it.kind != "pet_video" && it.pkg != HEAD_PKG }
+            ?: records.firstOrNull { it.targetPid == pid && it.kind != "pet_video" }
+        val keepKind = existingPrimary?.kind ?: "custom_head"
+        val keepLabel = existingPrimary?.skinLabel?.ifEmpty { "自定义头像" } ?: "自定义头像"
+        injectHeadInternal(pid, bitmap, keepLabel, keepKind, records, log)
+        saveActiveSwaps(records)
+        "已原地更新 #$pid (${getPetName(pid)}) 头像（保留当前模型不变），重开游戏生效！"
+    }
+
+    /**
+     * Load both official head and high-res (512x512) rendered model bitmap for the QQ-style AvatarCropDialog.
+     * Lets the user visually compare official head vs model render and pinch-zoom/pan freely.
+     */
+    fun loadAvatarEditorSources(
+        targetPid: String,
+        skinPidHint: String = "",
+        localBundlePath: String = "",
+        log: (String) -> Unit = {},
+    ): AvatarSourceCandidates {
+        val tPid = targetPid.trim().removePrefix("#").trim()
+        val records = loadActiveSwaps()
+        val activeRec = if (tPid.isNotEmpty()) {
+            records.firstOrNull { it.targetPid == tPid && it.kind != "pet_video" && it.pkg == PET_PKG }
+                ?: records.firstOrNull { it.targetPid == tPid && it.kind != "pet_video" }
+        } else null
+        val activeExtra = activeRec?.let { parseExtraJson(it.extraJson) }
+
+        val resolvedBundlePath = localBundlePath.trim().ifEmpty {
+            activeExtra?.optString("bundlePath", "").orEmpty()
+        }
+        val resolvedSkinPid = skinPidHint.trim().removePrefix("#").trim().ifEmpty {
+            activeExtra?.optString("skinPid", "").orEmpty()
+        }
+        val srcPid = resolvedSkinPid.ifEmpty { tPid }
+
+        val petLm = try { loadManifest(PET_PKG) } catch (_: Throwable) { null }
+        val headLm = try { loadManifest(HEAD_PKG) } catch (_: Throwable) { null }
+        val realIdMap = try { ensureRealIdMapLoaded() } catch (_: Throwable) { emptyMap() }
+
+        // 1) Official head candidate (auto-pulls from CDN if uncached!)
+        var officialHead: Bitmap? = null
+        var officialLabel = ""
+        if (headLm != null && srcPid.isNotEmpty() && srcPid.all(Char::isDigit)) {
+            val sInt = srcPid.toIntOrNull() ?: 0
+            val effPid = (realIdMap[srcPid]?.takeIf { it > 0 }?.toString()) ?: srcPid
+            val cands = buildList {
+                add(srcPid)
+                if (effPid != srcPid) add(effPid)
+                if (sInt in 5001..9999) add((sInt + 10000).toString())
+                if (srcPid.length == 8 && srcPid.startsWith("1140")) add(srcPid.drop(1))
+                if (sInt in 290_000_000 until 300_000_000) add((sInt - 290_000_000).toString())
+            }.distinct()
+            for (cand in cands) {
+                val hh = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(cand)) ?: continue
+                val hb = hh.second
+                val srcRec = records.firstOrNull { it.pkg == HEAD_PKG && it.targetPid == cand }
+                val pristineBak = if (shouldUseCleanBackupForSwapSource(srcRec?.kind)) {
+                    srcRec?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+                } else null
+                val rawBytes = try {
+                    pristineBak?.readBytes() ?: ensureBundleCached(HEAD_PKG, hb, log)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                try {
+                    val u = UnityFsBundle.unpack(rawBytes)
+                    val sf = UnityFsBundle.parseSerializedFile(u.mainSerializedNode().data)
+                    val tex = UnityFsBundle.listTexture2Ds(sf).firstOrNull {
+                        it.name == cand || it.name.equals(cand, ignoreCase = true)
+                    } ?: continue
+                    officialHead = UnityFsBundle.decodeTexture2D(u, tex, premultiplyAlpha = true)
+                    officialLabel = "#$cand 官方头像"
+                    break
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        // 2) High-res 512x512 model bitmap (from local SWF bundle OR skin's PetAnimPackage bundle OR target's live bundle)
+        var modelFullBmp: Bitmap? = null
+        var modelLabel = ""
+        if (resolvedBundlePath.isNotEmpty() && File(resolvedBundlePath).isFile) {
+            try {
+                val bytes = File(resolvedBundlePath).readBytes()
+                modelFullBmp = renderFullModelBitmapFromBytes("local", bytes, null, size = 512)
+                if (modelFullBmp != null) {
+                    modelLabel = File(resolvedBundlePath).nameWithoutExtension
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        if (modelFullBmp == null && petLm != null && srcPid.isNotEmpty() && srcPid.all(Char::isDigit)) {
+            var effModelPid = srcPid
+            var hit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(effModelPid))
+            if (hit == null) {
+                val rid = realIdMap[srcPid] ?: 0
+                if (rid > 0) {
+                    hit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(rid.toString()))
+                    if (hit != null) effModelPid = rid.toString()
+                }
+            }
+            if (hit != null) {
+                val mb = hit.second
+                val srcRec = records.firstOrNull { it.pkg == PET_PKG && it.bundleName == mb.name }
+                val cleanBak = if (resolvedSkinPid.isNotEmpty() && shouldUseCleanBackupForSwapSource(srcRec?.kind)) {
+                    srcRec?.backupPath?.let { File(it) }?.takeIf { it.isFile }
+                } else null
+                val bytes = try {
+                    cleanBak?.readBytes() ?: ensureBundleCached(PET_PKG, mb, log)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (bytes != null) {
+                    modelFullBmp = renderFullModelBitmapFromBytes(effModelPid, bytes, petLm, size = 512)
+                    if (modelFullBmp != null) {
+                        modelLabel = "#$effModelPid 实机模型"
+                    }
+                }
+            }
+        }
+
+        // 3) Current in-game head of targetPid (for visual reference)
+        val currentHead = if (tPid.isNotEmpty() && tPid.all(Char::isDigit) && headLm != null) {
+            try {
+                val hh = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(tPid))
+                val bytes = hh?.let { readBundleBytesOrApk(HEAD_PKG, it.second.fhash) }
+                if (bytes != null) {
+                    val u = UnityFsBundle.unpack(bytes)
+                    val sf = UnityFsBundle.parseSerializedFile(u.mainSerializedNode().data)
+                    val tex = UnityFsBundle.listTexture2Ds(sf).firstOrNull {
+                        it.name == tPid || it.name.equals(tPid, ignoreCase = true)
+                    }
+                    tex?.let { UnityFsBundle.decodeTexture2D(u, it, premultiplyAlpha = true) }
+                } else null
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
+
+        return AvatarSourceCandidates(
+            officialHead = officialHead,
+            officialLabel = officialLabel,
+            modelFullBmp = modelFullBmp,
+            modelLabel = modelLabel,
+            currentHead = currentHead,
+        )
+    }
+
     private fun injectHeadInternal(
         pid: String,
         bitmap: Bitmap,
@@ -2244,8 +2460,7 @@ class AndroidSkinEngine(
             ?: throw IllegalArgumentException("未在 DefaultPackage 中找到精灵 #$pid 的头像资源")
         val hb = hit.second
         val hRemote = remoteBundleDataPath(HEAD_PKG, hb.fhash)
-        val rawHeadBytes = readBundleBytesOrApk(HEAD_PKG, hb.fhash)
-            ?: throw IllegalStateException("本地未缓存精灵 #$pid 所在头像包，请先在游戏图鉴中浏览一次")
+        val rawHeadBytes = ensureBundleCached(HEAD_PKG, hb, log)
         val bak = preserveOriginalBundle(HEAD_PKG, hb.fhash, hRemote)
         val bundle = UnityFsBundle.unpack(rawHeadBytes)
         UnityFsBundle.patchTexture2D(bundle, pid, bitmap, astcQuality = 20.0f)
@@ -2253,7 +2468,7 @@ class AndroidSkinEngine(
         val (nh, nc, ns) = writePatchedCacheBundle(HEAD_PKG, packed)
         commitManifestUpdates(headLm, listOf(YooManifest.PatchUpdate(hb, nh, nc, ns)))
         upsertRecord(records, HEAD_PKG, pid, label, kind, hb, nh, bak)
-        File(headCacheDir, "$pid.png").delete()
+        clearHeadCacheForPid(pid)
         log("[头像] #$pid 专属头像已写入 DefaultPackage (${ns / 1024} KB)")
     }
 
@@ -2337,14 +2552,14 @@ class AndroidSkinEngine(
             val meta = try {
                 val cacheKey = when {
                     isCached -> b.fhash
-                    isShareCached && shareBundle != null -> shareBundle.fhash
+                    isShareCached -> shareBundle.fhash
                     else -> null
                 }
                 if (cacheKey != null) {
                     videoMetaCache[cacheKey] ?: run {
                         val raw = when {
                             isCached -> bridge.readBytes(remoteBundleDataPath(PET_PKG, b.fhash))
-                            isShareCached && shareBundle != null -> bridge.readBytes(remoteBundleDataPath(HEAD_PKG, shareBundle.fhash))
+                            isShareCached -> bridge.readBytes(remoteBundleDataPath(HEAD_PKG, shareBundle.fhash))
                             else -> null
                         }
                         val parsed = raw?.let { SkillTimelinePatcher.readFirstVideoClipMeta(UnityFsBundle.unpack(it)) }
@@ -2961,6 +3176,95 @@ class AndroidSkinEngine(
         }
     }
 
+    private fun clearHeadCacheForPid(pid: String) {
+        val pidS = pid.trim()
+        if (pidS.isEmpty()) return
+        try {
+            File(headCacheDir, "$pidS.png").delete()
+            avatarMemCache.remove("h_$pidS")
+            avatarMemCache.remove("t_$pidS")
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Render a crisp full-body standby frame-0 bitmap from a PetAnimPackage or compiled SWF bundle
+     * (supporting split-atlas share_assets_swf dependency bundles).
+     */
+    private fun renderFullModelBitmapFromBytes(
+        effSkinPid: String,
+        skinBytes: ByteArray,
+        petLm: LoadedManifest?,
+        size: Int = 512,
+    ): Bitmap? {
+        return try {
+            val bundle = UnityFsBundle.unpack(skinBytes)
+            val sf = UnityFsBundle.parseSerializedFile(bundle.mainSerializedNode().data)
+            var atlasTex = UnityFsBundle.listTexture2Ds(sf).firstOrNull()
+            var atlasOwner = bundle
+            if (atlasTex == null && petLm != null) {
+                val depCands = ArrayList<YooManifest.BundleRecord>()
+                val hit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(effSkinPid))
+                val rec = hit?.let { petLm.parsed.findAssetRecord(it.first) }
+                if (rec != null) {
+                    for (bid in rec.dependIds) {
+                        val depB = petLm.parsed.bundles.getOrNull(bid) ?: continue
+                        if ("share_assets_swf" in depB.name.lowercase()) depCands.add(depB)
+                    }
+                }
+                for (nm in listOf(
+                    "petanimpackage_share_assets_swf_$effSkinPid.bundle",
+                    "petanimpackage_share_assets_swf_$effSkinPid",
+                )) {
+                    petLm.parsed.bundleByName[nm]?.let { b ->
+                        if (depCands.none { it.index == b.index }) depCands.add(b)
+                    }
+                }
+                for (depB in depCands) {
+                    val depBytes = readBundleBytesOrApk(PET_PKG, depB.fhash) ?: continue
+                    val depBundle = UnityFsBundle.unpack(depBytes)
+                    val depSf = UnityFsBundle.parseSerializedFile(depBundle.mainSerializedNode().data)
+                    val depTex = UnityFsBundle.listTexture2Ds(depSf).firstOrNull()
+                    if (depTex != null && depTex.width > 0 && depTex.height > 0) {
+                        atlasTex = depTex
+                        atlasOwner = depBundle
+                        break
+                    }
+                }
+            }
+            if (atlasTex == null) return null
+            val frame0 = PetThumbnailRenderer.extractStandbyFrame0(
+                bundle = bundle,
+                texWidthOverride = atlasTex.width,
+                texHeightOverride = atlasTex.height,
+            ) ?: return null
+            val atlasBmp = UnityFsBundle.decodeTexture2D(atlasOwner, atlasTex, premultiplyAlpha = true, maxDim = 2048)
+            try {
+                PetThumbnailRenderer.renderFrame0Bitmap(atlasBmp, frame0, size = size)
+            } finally {
+                atlasBmp.recycle()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Render a crisp 200x200 head icon directly from a PetAnimPackage bundle's standby frame 0.
+     */
+    private fun renderHeadBitmapFromSkinBytes(
+        effSkinPid: String,
+        skinBytes: ByteArray,
+        petLm: LoadedManifest,
+    ): Bitmap? {
+        val fullThumb = renderFullModelBitmapFromBytes(effSkinPid, skinBytes, petLm, size = 320) ?: return null
+        return try {
+            PetThumbnailRenderer.smartCropHead200(fullThumb)
+        } finally {
+            fullThumb.recycle()
+        }
+    }
+
     // ------------------------------------------------------------------
     // 7. Byte-Exact Restore (Single / Video-only / All) + Live Status & Reload
     // ------------------------------------------------------------------
@@ -2983,22 +3287,25 @@ class AndroidSkinEngine(
         if (targets.isEmpty()) return "当前没有需要还原的记录。"
 
         val keepRecords = if (onlyPid != null) {
-            records.filterNot { it in targets }
+            records.filterNot { it in targets }.toMutableList()
         } else {
-            emptyList()
+            mutableListOf()
         }
         val sharedActiveBundles = keepRecords.map { it.pkg to it.bundleName }.toSet()
 
         val byPkg = targets.groupBy { it.pkg }
         var restoredBundles = 0
+        val restoredHeadPids = HashSet<String>()
 
         for ((pkg, list) in byPkg) {
             val lm = loadManifest(pkg)
             val bundleUpdates = LinkedHashMap<String, Triple<String, String, Long>>()
             val rmAssetPathsLower = HashSet<String>()
             val seenBundles = HashSet<String>()
+            val partialHeadReverts = LinkedHashMap<String, MutableList<ActiveSwapRecord>>()
 
             for (rec in list) {
+                if (pkg == HEAD_PKG) restoredHeadPids.add(rec.targetPid)
                 val aliases = parseExtraJson(rec.extraJson).optJSONArray("aliasAssetPaths")
                 if (aliases != null) {
                     for (i in 0 until aliases.length()) {
@@ -3007,14 +3314,31 @@ class AndroidSkinEngine(
                     }
                 }
                 if (onlyPid != null && (pkg to rec.bundleName) in sharedActiveBundles) {
-                    log("[还原] 跳过共享包 $pkg / ${rec.bundleName}（其余活跃记录仍在引用，全部还原可彻底恢复）")
+                    // Shared head bundle (300 pet heads per bundle): NEVER skip! Surgically restore this pet's original
+                    // 200x200 head from the pristine backup into the live shared bundle while preserving other active pets!
+                    if (pkg == HEAD_PKG && "pet_head" in rec.bundleName.lowercase()) {
+                        partialHeadReverts.getOrPut(rec.bundleName) { ArrayList() }.add(rec)
+                    } else {
+                        log("[还原] 跳过共享包 $pkg / ${rec.bundleName}（其余活跃记录仍在引用，全部还原可彻底恢复）")
+                    }
                     continue
                 }
                 if (!seenBundles.add(rec.bundleName)) continue
-                lm.parsed.bundleByName[rec.bundleName] ?: continue
+                val curBundle = lm.parsed.bundleByName[rec.bundleName] ?: continue
                 val bakFile = File(rec.backupPath)
-                if (bakFile.isFile) {
-                    val origBytes = bakFile.readBytes()
+                var origBytes: ByteArray? = if (bakFile.isFile) bakFile.readBytes() else null
+                if (origBytes == null) {
+                    // Fallback: read pristine original from base.apk or official CDN if backup file was ever cleaned
+                    origBytes = readBundleBytesOrApk(pkg, rec.origFhash) ?: try {
+                        downloadRawCdnBundleBytes(
+                            pkg,
+                            curBundle.copy(fhash = rec.origFhash, fcrc = rec.origFcrc, fsize = rec.origFsize),
+                        )
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                if (origBytes != null) {
                     bridge.writeBytes(remoteBundleDataPath(pkg, rec.origFhash), origBytes)
                     bridge.writeBytes(
                         remoteBundleInfoPath(pkg, rec.origFhash),
@@ -3026,6 +3350,67 @@ class AndroidSkinEngine(
                 log("[还原] $pkg / ${rec.bundleName} -> 官方原版 (${rec.origFhash.take(10)}...)")
             }
 
+            // Surgically revert individual pet heads inside shared DefaultPackage head bundles
+            for ((bname, revertRecs) in partialHeadReverts) {
+                val curBundle = lm.parsed.bundleByName[bname] ?: continue
+                val sampleRec = revertRecs.first()
+                val bakFile = File(sampleRec.backupPath)
+                val origBundleBytes = (if (bakFile.isFile) bakFile.readBytes() else null)
+                    ?: readBundleBytesOrApk(HEAD_PKG, sampleRec.origFhash)
+                    ?: try {
+                        downloadRawCdnBundleBytes(
+                            HEAD_PKG,
+                            curBundle.copy(
+                                fhash = sampleRec.origFhash,
+                                fcrc = sampleRec.origFcrc,
+                                fsize = sampleRec.origFsize,
+                            ),
+                        )
+                    } catch (_: Throwable) {
+                        null
+                    }
+                val curBundleBytes = readBundleBytesOrApk(HEAD_PKG, curBundle.fhash)
+                if (origBundleBytes == null || curBundleBytes == null) {
+                    log("[还原] 共享头像包 $bname 缺少原包或当前包，无法局部还原头像（请点「一键全部还原」）")
+                    continue
+                }
+                try {
+                    val origU = UnityFsBundle.unpack(origBundleBytes)
+                    val origSf = UnityFsBundle.parseSerializedFile(origU.mainSerializedNode().data)
+                    val origTextures = UnityFsBundle.listTexture2Ds(origSf)
+                    val curU = UnityFsBundle.unpack(curBundleBytes)
+                    var patchedAny = false
+                    for (rr in revertRecs) {
+                        val origTex = origTextures.firstOrNull {
+                            it.name == rr.targetPid || it.name.equals(rr.targetPid, ignoreCase = true)
+                        } ?: continue
+                        val origBmp = UnityFsBundle.decodeTexture2D(origU, origTex)
+                        try {
+                            UnityFsBundle.patchTexture2D(curU, rr.targetPid, origBmp, astcQuality = 20.0f)
+                            patchedAny = true
+                            log("[还原] 已将共享头像包 $bname 中 #${rr.targetPid} 精准还原为官方原版头像")
+                        } finally {
+                            origBmp.recycle()
+                        }
+                    }
+                    if (patchedAny) {
+                        val packed = UnityFsBundle.pack(curU)
+                        val (nh, nc, ns) = writePatchedCacheBundle(HEAD_PKG, packed)
+                        bundleUpdates[bname] = Triple(nh, nc, ns)
+                        restoredBundles++
+                        // Update remaining active records pointing to this shared head bundle so live status stays green
+                        for (i in keepRecords.indices) {
+                            val kr = keepRecords[i]
+                            if (kr.pkg == HEAD_PKG && kr.bundleName == bname) {
+                                keepRecords[i] = kr.copy(newFhash = nh)
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    log("[还原] 局部还原共享头像包 $bname 失败：${e.message}")
+                }
+            }
+
             if (rmAssetPathsLower.isNotEmpty()) {
                 commitManifestRebuilt(lm, bundleUpdates, removeAssetPathsLower = rmAssetPathsLower)
             } else if (bundleUpdates.isNotEmpty()) {
@@ -3034,6 +3419,14 @@ class AndroidSkinEngine(
                 }
                 commitManifestUpdates(lm, updatesList)
             }
+        }
+
+        // Clear local head thumbnail disk & memory caches so in-app avatars refresh immediately too
+        for (hp in restoredHeadPids) {
+            clearHeadCacheForPid(hp)
+        }
+        for (rec in targets) {
+            clearHeadCacheForPid(rec.targetPid)
         }
 
         saveActiveSwaps(keepRecords)

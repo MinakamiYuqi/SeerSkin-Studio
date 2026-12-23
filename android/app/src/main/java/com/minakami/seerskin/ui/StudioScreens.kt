@@ -210,6 +210,17 @@ fun StudioMainScreen(vm: StudioViewModel) {
                     }
                 }
 
+                // Persistent non-blocking SWF downloader bar (real-time progress, speed, mirror, pause/resume & cancel!)
+                val dlProg = vm.swfDownloadProgress
+                if (dlProg != null) {
+                    SwfDownloadProgressBar(
+                        prog = dlProg,
+                        onPause = { vm.pauseCommunitySwfDownload() },
+                        onResume = { vm.resumeCommunitySwfDownload() },
+                        onCancel = { vm.cancelCommunitySwfDownload() },
+                    )
+                }
+
                 when (selectedTab) {
                     0 -> SwapCatalogTab(vm)
                     1 -> SumoTabScreen(vm)
@@ -459,65 +470,29 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                     }
                 }
 
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     Text(
-                        "• 免费本地离线：仅修改手机本地 YooAsset 缓存，首次写入自动备份官方原包，随时可「一键全部还原官方」。",
+                        "• 免费本地离线：仅修改手机本地 YooAsset 缓存，首次写入自动备份官方原包，随时可在「管理 → 已生效」单只或一键全部还原官方（含共享头像包精准单只还原）。",
                         fontSize = 12.5.sp,
                         color = TextSec,
                         lineHeight = 18.sp,
                     )
                     Text(
-                        "• 免强装 Shizuku：内置本机无线调试配对，同时自动兼容 Shizuku 与 Root，按引导 30 秒即可读写游戏目录。",
-                        fontSize = 12.5.sp,
-                        color = TextSec,
-                        lineHeight = 18.sp,
-                    )
-                    Text(
-                        "• 演出倍速与防卡顿（v1.1.4 升级）：「自制工坊 → 演出倍速」默认采用 720p·30fps 流畅重编码 + moov 前置（含模拟器 EGL 兼容回退），并自动识别旧版无损改头包提示一键升级，彻底解决卡顿与残影。",
-                        fontSize = 12.5.sp,
-                        color = TextSec,
-                        lineHeight = 18.sp,
-                    )
-                    Text(
-                        "• 苏摩小屋 & 群星牌 & 透明动图 GIF 表情包（v1.4.0 超级更新）：新增底部「苏摩」与「群星牌」双主页！支持 73 只团子互换、68 只总骨架 9 部件「贴贴混血」捏团子 DIY 与分享码、随机台词编辑、4 套 3D 棋盘、24 位小小精灵与顶配 DIY 组装（特效壳 + 虚拟 CV + 大招影院 + 任意音频替换）、410 张卡面/异画与 55 位英雄换肤；更内置端侧纯透明底循环 GIF / PNG 表情包录制（可加可爱气泡台词），一键存手机相册并直接发给 QQ/微信群友！",
-                        fontSize = 12.5.sp,
-                        color = Color(0xFFF9A8D4),
-                        lineHeight = 18.sp,
-                    )
-                    Text(
-                        "• 原生 Flash .swf 矢量编译器 & 玩家自制展厅（v1.3.0 重磅同步）：「工坊 → ⚡ Flash .swf」内置纯手机端 Skia 矢量引擎（支持官服 F 端序号一键拉取复活绝版空壳/8K矢量重制老精灵，支持本地 .swf 导入、DoABC 命中帧识别、宽屏黑幕全屏延展、60FPS 试看与 4K/8K ASTC_5x5 一键装入）；「🎭 玩家自制」内置 23 款经典未和谐/玩家魔改预览与云端按需下载（含混圆天尊双形态卡内切换与 15 款 B站UP主 索子黄金葱署名）！",
+                        "• 新手友好体验大升级（v1.5.0）：全站选精灵全部支持中文搜索与多选批量换肤/批量装入；新增 QQ 同款「官方头像 / 模型缩略图 / 相册」双指缩放拖动头像裁切器，在换肤、工坊与「管理 → 已生效」的「🖼️ 改头像」按钮均可免还原原地随时微调头像；精准标出 122 只易糊/黑脸老旧特殊建模的一键「💎 高清重制(防糊)」引导。",
                         fontSize = 12.5.sp,
                         color = Color(0xFF7DD3FC),
                         lineHeight = 18.sp,
                     )
                     Text(
-                        "• 演出实时预览与全分类图鉴（v1.2.2）：支持图鉴内直接点击「🎬 演出」观看 FTRuntime 60FPS、Spine 4.0 与技能视频演出；补齐全部 12 项图鉴筛选、25 条特殊建模备注与关键词搜索、特殊建模一键批量拉取。",
+                        "• 33 款玩家自制 SWF 展厅 & 原生矢量编译器：点底部「工坊」直达 33 款玩家自制展厅（新增小米饭 8 款匠心/龙魂/整活新作 + 荒魂·混元天尊双形态卡内切换），同步升级滤镜内 Overlay 等全套混合模式与遮罩合成，复杂自制皮肤还原度拉满！",
                         fontSize = 12.5.sp,
                         color = AccentTeal,
                         lineHeight = 18.sp,
                     )
                     Text(
-                        "• 特殊/隐藏图鉴与真身截图（v1.2.1）：新增「🌟 特殊/隐藏」专属筛选与 6 大子标签，自动反查中文名、原生渲染第 0 帧真身缩略图、识别 43 个无演出空壳模型及活动号实调冲突，图鉴默认倒序查看并支持正/倒序切换！",
+                        "• 全生态工坊一应俱全：支持免装 Shizuku 本机无线调试、60FPS 动画实时预览、720p 流畅演出倍速、苏摩 9 部件混血捏团子与随机台词、群星牌棋盘/卡面/顶配小小精灵 DIY、端侧透明动图 GIF 表情包存相册，以及「工坊 → ✨ 作者自制」3 款奶龙魔改彩蛋！",
                         fontSize = 12.5.sp,
-                        color = TextSec,
-                        lineHeight = 18.sp,
-                    )
-                    Text(
-                        "• 手动/自动拉取缓存（v1.2.0）：「自由换肤」新增官服 CDN 手动拉取缓存（支持隐藏/测试序号批量拉取），换肤遇到未缓存精灵自动从官服下载并自动解析复用本体 real_id！",
-                        fontSize = 12.5.sp,
-                        color = TextSec,
-                        lineHeight = 18.sp,
-                    )
-                    Text(
-                        "• 跨架构改调用（v1.1.0 新增）：「多形态改调用」内置帝皇之戎 #4950 → #1400871 快捷模板，自动注入 5 条演出路由，变形前后双形态均可完整演出。",
-                        fontSize = 12.5.sp,
-                        color = TextSec,
-                        lineHeight = 18.sp,
-                    )
-                    Text(
-                        "• 彩蛋合集：「自制工坊 → ✨ 作者自制」内置东辉 / 盖亚 / 嬴政 3 款奶龙魔改皮肤，手机端实时无损合成高清 ASTC 贴图与专属头像！",
-                        fontSize = 12.5.sp,
-                        color = TextSec,
+                        color = Color(0xFFF9A8D4),
                         lineHeight = 18.sp,
                     )
                     HorizontalDivider(color = BorderBlue, modifier = Modifier.padding(vertical = 4.dp))
@@ -550,6 +525,8 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
     var skinPid by remember { mutableStateOf("") }
     var cachePidsInput by remember { mutableStateOf("") }
     var cacheIncludeHead by remember { mutableStateOf(true) }
+    var showCachePanel by remember { mutableStateOf(false) }
+    var showMoreFilters by remember { mutableStateOf(false) }
     var syncHead by remember { mutableStateOf(true) }
     var pairTransform by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
@@ -558,6 +535,19 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
     var displayLimit by remember { mutableIntStateOf(120) }
     var previewDialogPet by remember { mutableStateOf<Pair<String, AndroidSkinEngine.PetCatalogItem?>?>(null) }
     var animPreviewPid by remember { mutableStateOf<String?>(null) }
+    var showSwapAvatarCrop by remember { mutableStateOf(false) }
+    var customSwapHeadBmp by remember { mutableStateOf<Bitmap?>(null) }
+
+    // Clear custom cropped swap head whenever user switches to a different skin
+    LaunchedEffect(skinPid) {
+        customSwapHeadBmp?.let { if (!it.isRecycled) it.recycle() }
+        customSwapHeadBmp = null
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            customSwapHeadBmp?.let { if (!it.isRecycled) it.recycle() }
+        }
+    }
 
     LaunchedEffect(vm.pendingCatalogSearch) {
         val q = vm.pendingCatalogSearch
@@ -569,8 +559,20 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
         }
     }
 
-    val targetItem = remember(targetPid, vm.catalog) { vm.catalog.firstOrNull { it.id == targetPid.trim() } }
-    val skinItem = remember(skinPid, vm.catalog) { vm.catalog.firstOrNull { it.id == skinPid.trim() } }
+    val targetIds = remember(targetPid) {
+        targetPid.trim()
+            .split(Regex("[\\s,，;；/]+"))
+            .map { it.removePrefix("#").trim() }
+            .filter { it.isNotEmpty() && it.all(Char::isDigit) }
+            .distinct()
+    }
+    val primaryTargetPid = targetIds.firstOrNull().orEmpty()
+    val targetItem = remember(primaryTargetPid, vm.catalog) { vm.catalog.firstOrNull { it.id == primaryTargetPid } }
+    val hasAnyTransformTarget = remember(targetIds, vm.catalog) {
+        val byId = vm.catalog.associateBy { it.id }
+        targetIds.any { (byId[it]?.transform ?: 0) > 0 }
+    }
+    val skinItem = remember(skinPid, vm.catalog) { vm.catalog.firstOrNull { it.id == skinPid.trim().removePrefix("#") } }
 
     val (filteredAll, specialCounts) = remember(vm.catalog, searchQuery, filterMode, specialSubFilter, vm.catalogOrderDesc) {
         AndroidSkinEngine.filterAndSortCatalog(
@@ -595,95 +597,126 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                 shape = RoundedCornerShape(14.dp),
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("自由换肤", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                PetAvatarBox(
-                                    pid = targetPid.trim(),
-                                    item = targetItem,
-                                    vm = vm,
-                                    boxSize = 40.dp,
-                                    onClick = if (targetPid.trim().isNotEmpty()) {
-                                        { previewDialogPet = targetPid.trim() to targetItem }
-                                    } else {
-                                        null
-                                    },
-                                )
-                                Text(
-                                    text = targetItem?.name ?: "目标预览",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = TextSec,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            OutlinedTextField(
-                                value = targetPid,
-                                onValueChange = { targetPid = it },
-                                label = { Text("目标精灵 ID") },
-                                placeholder = { Text("如 4422") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                supportingText = {
-                                    Text(
-                                        targetItem?.let { describeItemShort(it) } ?: "输入或下方点选",
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("⚡ 自由换肤", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = TextPrimary)
+                            Text(
+                                "第 1 步选要改的精灵（可多选），第 2 步选想要的皮肤外观",
+                                fontSize = 11.5.sp,
+                                color = TextSec,
                             )
                         }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                PetAvatarBox(
-                                    pid = skinPid.trim(),
-                                    item = skinItem,
-                                    vm = vm,
-                                    boxSize = 40.dp,
-                                    onClick = if (skinPid.trim().isNotEmpty()) {
-                                        { previewDialogPet = skinPid.trim() to skinItem }
-                                    } else {
-                                        null
-                                    },
-                                )
-                                Text(
-                                    text = skinItem?.name ?: "皮肤预览",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = TextSec,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            OutlinedTextField(
-                                value = skinPid,
-                                onValueChange = { skinPid = it },
-                                label = { Text("皮肤外观 ID") },
-                                placeholder = { Text("如 4468") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                supportingText = {
-                                    Text(
-                                        skinItem?.let { describeItemShort(it, forSkin = true) } ?: "未缓存也可自动拉取",
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                        if (targetPid.isNotBlank() || skinPid.isNotBlank()) {
+                            TextButton(
+                                onClick = { targetPid = ""; skinPid = "" },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("清空", fontSize = 11.5.sp, color = TextSec) }
                         }
                     }
 
-                    if (targetItem != null && targetItem.transform > 0) {
+                    // Step 1: Target pet(s) with avatar preview + searchable multi-select
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PetAvatarBox(
+                            pid = primaryTargetPid,
+                            item = targetItem,
+                            vm = vm,
+                            boxSize = 48.dp,
+                            onClick = if (primaryTargetPid.isNotEmpty()) {
+                                { previewDialogPet = primaryTargetPid to targetItem }
+                            } else null,
+                        )
+                        PetPickerField(
+                            value = targetPid,
+                            onValueChange = { targetPid = it },
+                            label = "① 要被替换的精灵（支持多选批量）",
+                            placeholder = "点右侧「选多只」搜中文名，或输序号",
+                            vm = vm,
+                            multiSelect = true,
+                            pickerTitle = "选择要被替换的目标精灵（可多选）",
+                            defaultFilter = "cached",
+                            supportingHint = "如把你仓库里的精灵换成别的外观，可一次多选几只",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    // Step 2: Skin appearance with avatar preview + searchable single-select
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PetAvatarBox(
+                            pid = skinPid.trim().removePrefix("#"),
+                            item = skinItem,
+                            vm = vm,
+                            boxSize = 48.dp,
+                            onClick = if (skinPid.trim().isNotEmpty()) {
+                                { previewDialogPet = skinPid.trim().removePrefix("#") to skinItem }
+                            } else null,
+                        )
+                        PetPickerField(
+                            value = skinPid,
+                            onValueChange = { skinPid = it },
+                            label = "② 替换成的皮肤外观",
+                            placeholder = "点右侧「选精灵」搜名称，未缓存也会自动拉取",
+                            vm = vm,
+                            multiSelect = false,
+                            pickerTitle = "选择想要替换成的皮肤外观",
+                            defaultFilter = "all",
+                            supportingHint = skinItem?.let { describeItemShort(it, forSkin = true) }
+                                ?: "支持原皮、付费皮肤、特殊建模（无官方头像会自动用实机模型生成）",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    // Active warning banner for the 122 verified legacy low-res vector special models
+                    if (skinItem != null && skinItem.remasterRecommended) {
+                        Surface(
+                            color = Color(0xFF2B2112),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.75f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    "⚠️ 「${skinItem.name} #${skinItem.id}」属于早期低清矢量建模，直接替换可能出现模糊或黑脸！",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFFDE68A),
+                                    lineHeight = 17.sp,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "推荐先用官服 F 端矢量高清重制，画质立刻变清晰",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFE5E7EB),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    FilledTonalButton(
+                                        onClick = { vm.fetchOfficialSwfAndLoad(skinItem.id, isSkin = false, preset8k = true) },
+                                        enabled = !vm.isBusy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) { Text("💎 一键高清重制", fontSize = 11.5.sp) }
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasAnyTransformTarget) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -695,7 +728,7 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                         ) {
                             Checkbox(checked = pairTransform, onCheckedChange = { pairTransform = it })
                             Text(
-                                "检测到变形双形态（#${targetItem.transform}），同时联动替换",
+                                "检测到所选目标含变形双形态，同时联动替换变形后外观",
                                 fontSize = 12.sp,
                                 color = AccentTeal,
                                 fontWeight = FontWeight.SemiBold,
@@ -715,52 +748,139 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                             Checkbox(checked = syncHead, onCheckedChange = { syncHead = it })
                             Text("同步替换头像", fontSize = 13.sp, color = TextPrimary)
                         }
-                        Button(
-                            onClick = { vm.performSwap(targetPid, skinPid, syncHead, pairTransform) },
-                            enabled = vm.gameValid && !vm.isBusy,
-                        ) {
-                            Icon(Icons.Default.Bolt, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("立即执行换肤")
+                        if (syncHead && skinPid.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = { showSwapAvatarCrop = true },
+                                enabled = vm.gameValid && !vm.isBusy,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    if (customSwapHeadBmp != null) "✂️ 重调头像" else "✂️ 选头像 / 微调",
+                                    fontSize = 11.5.sp,
+                                    color = AccentTeal,
+                                )
+                            }
                         }
+                    }
+
+                    if (syncHead && customSwapHeadBmp != null && !customSwapHeadBmp!!.isRecycled) {
+                        Surface(
+                            color = Color(0x1F14B8A6),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Image(
+                                    bitmap = customSwapHeadBmp!!.asImageBitmap(),
+                                    contentDescription = "已自选头像",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .border(1.dp, AccentTeal, RoundedCornerShape(6.dp)),
+                                )
+                                Text(
+                                    "已自选 200×200 微调头像（本次换肤将直接使用此图）",
+                                    fontSize = 11.5.sp,
+                                    color = Color(0xFFCCFBF1),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        customSwapHeadBmp?.let { if (!it.isRecycled) it.recycle() }
+                                        customSwapHeadBmp = null
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                ) { Text("恢复自动", fontSize = 11.sp, color = TextSec) }
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            vm.performSwap(
+                                targetPidsRaw = targetPid,
+                                skinPid = skinPid,
+                                syncHead = syncHead,
+                                pairTransform = pairTransform,
+                                customHeadBitmap = if (syncHead) customSwapHeadBmp else null,
+                            )
+                        },
+                        enabled = vm.gameValid && targetIds.isNotEmpty() && skinPid.isNotBlank() && !vm.isBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.Bolt, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (targetIds.size > 1) "批量换肤 (${targetIds.size} 只)" else "立即执行换肤")
                     }
                 }
             }
         }
 
+        // Collapsible advanced CDN pull card (saves precious mobile viewport space for beginners!)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = BgCard),
-                border = BorderStroke(1.dp, BorderBlue),
-                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, BorderBlue.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(12.dp),
             ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("📥 手动下载精灵缓存（含隐藏 / 测试序号）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = AccentTeal)
-                    OutlinedTextField(
-                        value = cachePidsInput,
-                        onValueChange = { cachePidsInput = it },
-                        label = { Text("输入精灵序号（逗号或空格分隔）") },
-                        placeholder = { Text("如 15003, 5357, 15823") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showCachePanel = !showCachePanel },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Text(
+                            "📥 高级工具：手动从官服拉取指定序号缓存",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = AccentTeal,
+                        )
+                        Icon(
+                            if (showCachePanel) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = TextSec,
+                        )
+                    }
+                    if (showCachePanel) {
+                        Spacer(Modifier.height(10.dp))
+                        PetPickerField(
+                            value = cachePidsInput,
+                            onValueChange = { cachePidsInput = it },
+                            label = "选择或输入要拉取的精灵序号（可多选）",
+                            placeholder = "如 15003, 5357, 15823",
+                            vm = vm,
+                            multiSelect = true,
+                            pickerTitle = "搜索并多选要拉取缓存的精灵",
+                            defaultFilter = "uncached",
+                            supportingHint = "换肤时软件会自动拉取，这里用于提前下载隐藏/测试序号缓存",
+                        )
+                        Spacer(Modifier.height(8.dp))
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { cacheIncludeHead = !cacheIncludeHead },
                         ) {
-                            Checkbox(checked = cacheIncludeHead, onCheckedChange = { cacheIncludeHead = it })
-                            Text("同步拉取头像", fontSize = 12.5.sp, color = TextPrimary)
-                        }
-                        FilledTonalButton(
-                            onClick = { vm.cachePetsFromCdn(cachePidsInput, cacheIncludeHead) },
-                            enabled = vm.gameValid && !vm.isBusy,
-                        ) {
-                            Text("从官服拉取缓存", fontSize = 12.5.sp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable { cacheIncludeHead = !cacheIncludeHead },
+                            ) {
+                                Checkbox(checked = cacheIncludeHead, onCheckedChange = { cacheIncludeHead = it })
+                                Text("同步拉取头像", fontSize = 12.5.sp, color = TextPrimary)
+                            }
+                            FilledTonalButton(
+                                onClick = { vm.cachePetsFromCdn(cachePidsInput, cacheIncludeHead) },
+                                enabled = vm.gameValid && cachePidsInput.isNotBlank() && !vm.isBusy,
+                            ) {
+                                Text("从官服拉取缓存", fontSize = 12.5.sp)
+                            }
                         }
                     }
                 }
@@ -775,11 +895,19 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                         searchQuery = it
                         displayLimit = 120
                     },
-                    placeholder = { Text("搜索本地图鉴（中文名/序号/备注，如 雷伊 / 废案 / 5357）") },
+                    placeholder = { Text("搜索本地图鉴（中文名/序号/备注，如 雷伊 / 废案 / 英卡洛斯）") },
                     leadingIcon = { Icon(Icons.Default.Search, null) },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchQuery = ""; displayLimit = 120 }) {
+                                Icon(Icons.Default.Close, contentDescription = "清除搜索", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // Primary beginner-friendly filter row (5 core categories + sort + expandable advanced categories)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -789,21 +917,14 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val tabs = listOf(
+                        val primaryTabs = listOf(
                             "cached" to "已缓存",
-                            "uncached" to "未缓存",
-                            "special" to "🌟 特殊/隐藏",
-                            "spine" to "✨ Spine演出",
+                            "special" to "🌟 特殊建模",
                             "skin" to "精灵皮肤",
                             "transform" to "含变形",
-                            "boss" to "活动/BOSS",
-                            "real_id" to "复用原模型",
-                            "ui_flypet" to "UI飞宠",
-                            "config_only" to "仅配置",
-                            "noanim" to "无演出空壳",
                             "all" to "全部",
                         )
-                        items(tabs, key = { it.first }) { (key, lbl) ->
+                        items(primaryTabs, key = { it.first }) { (key, lbl) ->
                             FilterChip(
                                 selected = filterMode == key,
                                 onClick = {
@@ -811,6 +932,20 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                                     displayLimit = 120
                                 },
                                 label = { Text(lbl, fontSize = 11.5.sp, maxLines = 1) },
+                            )
+                        }
+                        item(key = "more_btn") {
+                            val isAdvancedSelected = filterMode !in setOf("cached", "special", "skin", "transform", "all")
+                            FilterChip(
+                                selected = showMoreFilters || isAdvancedSelected,
+                                onClick = { showMoreFilters = !showMoreFilters },
+                                label = {
+                                    Text(
+                                        if (showMoreFilters) "更多分类 ▴" else "更多分类 ▾",
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                    )
+                                },
                             )
                         }
                     }
@@ -828,6 +963,30 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                             )
                         },
                     )
+                }
+
+                if (showMoreFilters || filterMode !in setOf("cached", "special", "skin", "transform", "all")) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val advTabs = listOf(
+                            "uncached" to "未缓存",
+                            "spine" to "✨ Spine演出",
+                            "boss" to "活动/BOSS",
+                            "real_id" to "复用原模型",
+                            "ui_flypet" to "UI飞宠",
+                            "config_only" to "仅配置",
+                            "noanim" to "无演出空壳",
+                        )
+                        items(advTabs, key = { it.first }) { (key, lbl) ->
+                            FilterChip(
+                                selected = filterMode == key,
+                                onClick = {
+                                    filterMode = key
+                                    displayLimit = 120
+                                },
+                                label = { Text(lbl, fontSize = 11.sp, maxLines = 1) },
+                            )
+                        }
+                    }
                 }
 
                 if (filterMode == "special") {
@@ -1013,6 +1172,23 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
             onDismiss = { animPreviewPid = null },
         )
     }
+
+    if (showSwapAvatarCrop && skinPid.isNotBlank()) {
+        val cleanSkin = skinPid.trim().removePrefix("#").trim()
+        AvatarCropDialog(
+            title = "✂️ 选头像 / 微调（皮肤 #$cleanSkin）",
+            targetPid = primaryTargetPid.ifEmpty { cleanSkin },
+            skinPidHint = cleanSkin,
+            vm = vm,
+            confirmLabel = "✅ 用于本次换肤",
+            onConfirm = { cropped ->
+                customSwapHeadBmp?.let { if (!it.isRecycled) it.recycle() }
+                customSwapHeadBmp = cropped
+                showSwapAvatarCrop = false
+            },
+            onDismiss = { showSwapAvatarCrop = false },
+        )
+    }
 }
 
 private fun describeItemShort(it: AndroidSkinEngine.PetCatalogItem, forSkin: Boolean = false): String = when {
@@ -1185,46 +1361,45 @@ private fun PetCatalogCard(
                 }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 OutlinedButton(
                     onClick = onPickTarget,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.weight(1f),
                 ) { Text("设为目标", fontSize = 12.sp) }
                 FilledTonalButton(
                     onClick = onPickSkin,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.weight(1f),
                 ) { Text("设为皮肤", fontSize = 12.sp) }
                 if (!pet.isEmptyShell && !pet.isConfigOnly && !pet.isUiFlypet) {
                     OutlinedButton(
                         onClick = onPreviewAnim,
                         enabled = vm.gameValid,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) { Text("🎬", fontSize = 12.sp) }
+                    ) { Text("🎬 预览", fontSize = 12.sp) }
                 }
                 if (!pet.cached && pet.modelKind != "real_id" && !pet.isEmptyShell && !pet.isConfigOnly && !pet.isUiFlypet) {
                     OutlinedButton(
                         onClick = onPullCache,
                         enabled = vm.gameValid && !vm.isBusy,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) { Text("拉取", fontSize = 12.sp) }
+                    ) { Text("📥 缓存", fontSize = 12.sp) }
                 }
                 if (pet.migratedTo.isNotEmpty()) {
                     OutlinedButton(
                         onClick = { onJumpMigrated(pet.migratedTo) },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) { Text("↪ #${pet.migratedTo}", fontSize = 11.5.sp, color = AccentTeal) }
+                    ) { Text("↪ 查看 #${pet.migratedTo}", fontSize = 11.5.sp, color = AccentTeal) }
                 }
                 if (pet.canFlashRevive) {
                     OutlinedButton(
                         onClick = { onFlashRevive(pet.id) },
                         enabled = !vm.isBusy,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) { Text("✨ 复活", fontSize = 11.5.sp, color = AccentAmber) }
+                    ) { Text("✨ F端复活", fontSize = 11.5.sp, color = AccentAmber) }
                 }
                 if (pet.canFlashRemaster) {
                     OutlinedButton(
@@ -1233,9 +1408,9 @@ private fun PetCatalogCard(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            if (pet.remasterRecommended) "💎 8K推荐" else "💎 重制",
+                            "💎 高清重制(防糊)",
                             fontSize = 11.5.sp,
-                            color = if (pet.remasterRecommended) Color(0xFF38BDF8) else TextSec,
+                            color = Color(0xFF38BDF8),
                         )
                     }
                 }
@@ -1246,20 +1421,21 @@ private fun PetCatalogCard(
 
 @Composable
 private fun WorkshopTab(vm: StudioViewModel) {
-    // Keep ✨ 作者自制 as the last subtab (consistent with PC SeerSkin Studio)
+    // Beginner-friendly order synced with PC v1.5.2: Community SWF gallery FIRST, ✨ 作者自制 LAST
     val subTab = vm.selectedWorkshopSubTab
+    val commCnt = vm.communitySnapshot?.items?.size ?: 33
     val tabs = listOf(
+        "🎭 玩家自制 ($commCnt)",
+        "⚡ SWF 转换",
         "🎬 演出倍速",
         "🧬 多形态改调用",
-        "⚡ Flash .swf",
-        "🎭 玩家自制",
-        "头像 / 图集",
+        "🖼️ 头像/图集",
         "✨ 作者自制",
     )
 
     Column(Modifier.fillMaxSize()) {
         ScrollableTabRow(
-            selectedTabIndex = subTab,
+            selectedTabIndex = subTab.coerceIn(0, tabs.lastIndex),
             containerColor = BgElev,
             edgePadding = 12.dp,
         ) {
@@ -1272,12 +1448,12 @@ private fun WorkshopTab(vm: StudioViewModel) {
             }
         }
         when (subTab) {
-            0 -> PetVideosSpeedSubTab(vm)
-            1 -> SpecialCallSubTab(vm)
-            2 -> SwfWorkshopSubTab(vm)
-            3 -> CommunitySwfSubTab(vm)
+            0 -> CommunitySwfSubTab(vm)
+            1 -> SwfWorkshopSubTab(vm)
+            2 -> PetVideosSpeedSubTab(vm)
+            3 -> SpecialCallSubTab(vm)
             4 -> CustomImportSubTab(vm)
-            5 -> BuiltinAuthorSkinsSubTab(vm)
+            else -> BuiltinAuthorSkinsSubTab(vm)
         }
     }
 }
@@ -1594,29 +1770,33 @@ private fun SpecialCallSubTab(vm: StudioViewModel) {
                     color = TextSec,
                     lineHeight = 17.sp,
                 )
-                OutlinedTextField(
+                PetPickerField(
                     value = targetPid,
                     onValueChange = { targetPid = it },
-                    label = { Text("目标精灵 ID（如 4950）") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "目标精灵（如 4950）",
+                    placeholder = "点右侧搜名称或输序号",
+                    vm = vm,
+                    multiSelect = false,
+                    pickerTitle = "选择要改调用的目标精灵",
                 )
-                OutlinedTextField(
+                PetPickerField(
                     value = realId,
                     onValueChange = { realId = it },
-                    label = { Text("借用本体模型 RealId（如 1400871）") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "借用本体模型 RealId（如 1400871）",
+                    placeholder = "点右侧搜名称或输序号",
+                    vm = vm,
+                    multiSelect = false,
+                    pickerTitle = "选择要借用的本体模型",
                 )
-                OutlinedTextField(
+                PetPickerField(
                     value = transformId,
                     onValueChange = { transformId = it },
-                    label = { Text("借用变形模型 Transform（可选，如 2900871）") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "借用变形模型 Transform（可选，如 2900871）",
+                    placeholder = "无变形可留空",
+                    vm = vm,
+                    multiSelect = false,
+                    pickerTitle = "选择要借用的变形后模型（可选）",
+                    defaultFilter = "transform",
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1643,12 +1823,24 @@ private fun SpecialCallSubTab(vm: StudioViewModel) {
 private fun CustomImportSubTab(vm: StudioViewModel) {
     var headPid by remember { mutableStateOf("") }
     var atlasPid by remember { mutableStateOf("") }
+    var cropGalleryUri by remember { mutableStateOf<Uri?>(null) }
+    var showHeadCropDialog by remember { mutableStateOf(false) }
 
     val headPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) vm.injectCustomHeadFromUri(headPid, uri)
+        if (uri != null) {
+            cropGalleryUri = uri
+            showHeadCropDialog = true
+        }
     }
     val atlasPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.applyCustomAtlasFromUri(atlasPid, uri)
+    }
+    val firstHeadTarget = remember(headPid) {
+        headPid.trim()
+            .split(Regex("[\\s,，;；/]+"))
+            .map { it.removePrefix("#").trim() }
+            .firstOrNull { it.isNotEmpty() && it.all(Char::isDigit) }
+            .orEmpty()
     }
 
     Column(
@@ -1664,31 +1856,45 @@ private fun CustomImportSubTab(vm: StudioViewModel) {
             shape = RoundedCornerShape(14.dp),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("1. 自定义 PNG/JPG 头像注入", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("1. 自定义 PNG/JPG 头像裁切与注入", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text(
-                    "直接从手机相册选择任意图片，自动缩放至 200×200 并编码为原生 ASTC_6x6 写回 DefaultPackage。",
+                    "支持相册选图、官方头像与实机模型缩略图自由切换，像 QQ 头像一样双指缩放拖动微调构图，自动编码为 200×200 原生 ASTC_6x6 写回（不改动当前模型）。",
                     fontSize = 12.5.sp,
                     color = TextSec,
                 )
-                OutlinedTextField(
+                PetPickerField(
                     value = headPid,
                     onValueChange = { headPid = it },
-                    label = { Text("目标精灵序号（如 4422）") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "目标精灵（支持多选批量写入头像）",
+                    placeholder = "点右侧「选多只」搜中文名，如 4422",
+                    vm = vm,
+                    multiSelect = true,
+                    pickerTitle = "选择要写入自定义头像的精灵（可多选）",
+                    defaultFilter = "cached",
                 )
-                Button(
-                    onClick = {
-                        if (headPid.trim().isEmpty()) return@Button
-                        headPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    enabled = vm.gameValid && headPid.isNotBlank() && !vm.isBusy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Image, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("从相册选择图片并写入头像")
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (headPid.trim().isEmpty()) return@Button
+                            headPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        enabled = vm.gameValid && headPid.isNotBlank() && !vm.isBusy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Image, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("📷 相册选图裁切", fontSize = 12.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            cropGalleryUri = null
+                            showHeadCropDialog = true
+                        },
+                        enabled = vm.gameValid && headPid.isNotBlank() && !vm.isBusy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("✂️ 官方/模型微调", fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -1705,13 +1911,15 @@ private fun CustomImportSubTab(vm: StudioViewModel) {
                     fontSize = 12.5.sp,
                     color = TextSec,
                 )
-                OutlinedTextField(
+                PetPickerField(
                     value = atlasPid,
                     onValueChange = { atlasPid = it },
-                    label = { Text("目标精灵序号（如 4468 / 1400727）") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "目标精灵（支持多选批量回填图集）",
+                    placeholder = "点右侧「选多只」搜中文名，如 4468",
+                    vm = vm,
+                    multiSelect = true,
+                    pickerTitle = "选择要回填自定义图集的精灵（可多选）",
+                    defaultFilter = "cached",
                 )
                 Button(
                     onClick = {
@@ -1727,6 +1935,26 @@ private fun CustomImportSubTab(vm: StudioViewModel) {
                 }
             }
         }
+    }
+
+    if (showHeadCropDialog && headPid.isNotBlank()) {
+        AvatarCropDialog(
+            title = "✂️ 裁切并写入 200×200 头像",
+            targetPid = firstHeadTarget,
+            vm = vm,
+            initialGalleryUri = cropGalleryUri,
+            confirmLabel = "✅ 写入 200×200 头像",
+            onConfirm = { cropped ->
+                showHeadCropDialog = false
+                cropGalleryUri = null
+                vm.updatePetHeadOnly(headPid, cropped)
+                cropped.recycle()
+            },
+            onDismiss = {
+                showHeadCropDialog = false
+                cropGalleryUri = null
+            },
+        )
     }
 }
 
@@ -1861,6 +2089,7 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
     val inactiveCount = remember(vm.liveStatusMap, grouped) {
         grouped.count { (k, _) -> vm.liveStatusMap[k]?.live == false }
     }
+    var editAvatarPid by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1956,18 +2185,28 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (!isVideo) {
+                                FilledTonalButton(
+                                    onClick = { editAvatarPid = pid },
+                                    enabled = vm.gameValid && !vm.isBusy,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text("🖼️ 改头像", fontSize = 12.sp)
+                                }
+                                Spacer(Modifier.width(6.dp))
+                            }
                             OutlinedButton(
                                 onClick = { vm.reloadOne(pid, isVideo) },
                                 enabled = vm.gameValid && !vm.isBusy,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             ) {
                                 Text("🔄 重载", fontSize = 12.sp)
                             }
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             OutlinedButton(
                                 onClick = { vm.restoreOne(pid, isVideo) },
                                 enabled = vm.gameValid && !vm.isBusy,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             ) {
                                 Text("还原", color = AccentDanger, fontSize = 12.sp)
                             }
@@ -2046,6 +2285,22 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
                 }
             }
         }
+    }
+
+    val activeAvatarPid = editAvatarPid
+    if (activeAvatarPid != null) {
+        AvatarCropDialog(
+            title = "🖼️ 单独改头像 · #$activeAvatarPid ${vm.engine.getPetName(activeAvatarPid)}",
+            targetPid = activeAvatarPid,
+            vm = vm,
+            confirmLabel = "✅ 仅更新头像（保留当前模型）",
+            onConfirm = { cropped ->
+                editAvatarPid = null
+                vm.updatePetHeadOnly(activeAvatarPid, cropped)
+                cropped.recycle()
+            },
+            onDismiss = { editAvatarPid = null },
+        )
     }
 }
 
@@ -2446,7 +2701,10 @@ private fun SwfWorkshopSubTab(vm: StudioViewModel) {
         mutableStateOf(vm.swfPreferredZoom.coerceIn(0.75f, 2.5f))
     }
     var maxAtlas by remember(inspect?.filename, vm.swfPreferredZoom) {
-        mutableIntStateOf(if (vm.swfPreferredZoom >= 1.95f) 8192 else 4096)
+        mutableIntStateOf(
+            if (vm.swfPreferredZoom >= 1.95f) 8192
+            else com.minakami.seerskin.core.SwfBundleCompiler.defaultRecommendedMaxAtlas()
+        )
     }
     var widescreenCurtain by remember { mutableStateOf(true) }
     var exportHead by remember { mutableStateOf(true) }
@@ -2494,19 +2752,23 @@ private fun SwfWorkshopSubTab(vm: StudioViewModel) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        OutlinedTextField(
+                        PetPickerField(
                             value = officialPidInput,
                             onValueChange = { officialPidInput = it },
-                            label = { Text("官服序号（如 5357 / 5012）") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            label = "官服精灵/皮肤序号",
+                            placeholder = "如 5357 / 15003",
+                            vm = vm,
+                            multiSelect = false,
+                            pickerTitle = "搜索要从官服 F 端拉取的精灵",
+                            defaultFilter = "special",
                             modifier = Modifier.weight(1f),
                         )
                         Button(
                             onClick = { vm.fetchOfficialSwfAndLoad(officialPidInput, isSkin = officialIsSkin, preset8k = true) },
                             enabled = !vm.isBusy && officialPidInput.isNotBlank(),
+                            modifier = Modifier.padding(top = 8.dp),
                         ) { Text("官服拉取", fontSize = 12.5.sp) }
                     }
                     Row(
@@ -2575,33 +2837,35 @@ private fun SwfWorkshopSubTab(vm: StudioViewModel) {
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
-                                onClick = { zoomVal = 1.5f; maxAtlas = 4096 },
+                                onClick = {
+                                    zoomVal = 1.5f
+                                    maxAtlas = com.minakami.seerskin.core.SwfBundleCompiler.defaultRecommendedMaxAtlas()
+                                },
                                 modifier = Modifier.weight(1f),
-                            ) { Text("⚡ 标准超清 (1.5x · 4K)", fontSize = 11.5.sp, maxLines = 1) }
+                            ) { Text("⚡ 标准超清 (1.5x · 自动8K)", fontSize = 11.5.sp, maxLines = 1) }
                             FilledTonalButton(
                                 onClick = { zoomVal = 2.0f; maxAtlas = 8192 },
                                 modifier = Modifier.weight(1f),
                             ) { Text("💎 8K 重制 (2.0x · 8K)", fontSize = 11.5.sp, maxLines = 1) }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = outputName,
-                                onValueChange = { outputName = it },
-                                label = { Text("输出成品名") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1.2f),
-                            )
-                            OutlinedTextField(
-                                value = alignPid,
-                                onValueChange = { alignPid = it },
-                                label = { Text("对齐站位 ID（可空）") },
-                                placeholder = { Text("如 5357") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                        OutlinedTextField(
+                            value = outputName,
+                            onValueChange = { outputName = it },
+                            label = { Text("输出成品名") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        PetPickerField(
+                            value = alignPid,
+                            onValueChange = { alignPid = it },
+                            label = "对齐站位基准精灵（可留空）",
+                            placeholder = "搜名称或输序号，如 5357 / 3788",
+                            vm = vm,
+                            multiSelect = false,
+                            pickerTitle = "选择用于站位对齐的官方精灵",
+                            defaultFilter = "cached",
+                        )
 
                         Text("清晰度倍率：${"%.2f".format(zoomVal)}x   |   图集上限：${maxAtlas}px ASTC_5x5", fontSize = 12.sp, color = TextPrimary)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2833,6 +3097,23 @@ private fun InstallCompiledBundleDialog(
 ) {
     var targetPid by remember(item.bundleFilename) { mutableStateOf(item.sourcePid) }
     var syncHead by remember { mutableStateOf(item.headPath.isNotEmpty()) }
+    var showHeadCrop by remember { mutableStateOf(false) }
+    var customHeadBmp by remember(item.bundleFilename) { mutableStateOf<Bitmap?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            customHeadBmp?.let { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    val targetIds = remember(targetPid) {
+        targetPid.trim()
+            .split(Regex("[\\s,，;；/]+"))
+            .map { it.removePrefix("#").trim() }
+            .filter { it.isNotEmpty() && it.all(Char::isDigit) }
+            .distinct()
+    }
+    val targetCount = targetIds.size
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -2843,36 +3124,74 @@ private fun InstallCompiledBundleDialog(
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("🧩 将成品装入游戏精灵", fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp, color = TextPrimary)
                 Text("成品：${item.name}（${item.atlasSize}px · ASTC_5x5）", fontSize = 12.sp, color = TextSec)
-                OutlinedTextField(
+                PetPickerField(
                     value = targetPid,
                     onValueChange = { targetPid = it },
-                    label = { Text("目标精灵或皮肤序号（如 5357 / 3788 / 290003788）") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "目标精灵/皮肤（支持搜索与多选批量）",
+                    placeholder = "点右侧「选多只」搜中文名，如 3788",
+                    vm = vm,
+                    multiSelect = true,
+                    pickerTitle = "选择要装入的目标精灵（可多选）",
+                    defaultFilter = "cached",
                 )
-                if (item.headPath.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.clickable { syncHead = !syncHead },
                     ) {
                         Checkbox(checked = syncHead, onCheckedChange = { syncHead = it })
-                        Text("同步写入 200×200 专属头像", fontSize = 12.5.sp, color = TextPrimary)
+                        Text("同步写入 200×200 头像", fontSize = 12.5.sp, color = TextPrimary)
+                    }
+                    if (syncHead) {
+                        TextButton(
+                            onClick = { showHeadCrop = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                if (customHeadBmp != null) "✂️ 已微调·重调" else "✂️ 微调头像",
+                                fontSize = 11.5.sp,
+                                color = AccentTeal,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("取消") }
                     Button(
                         onClick = {
+                            val headToPass = if (syncHead) customHeadBmp else null
+                            vm.installCompiledSwfToPet(item, targetPid, syncHead, customHeadBitmap = headToPass)
                             onDismiss()
-                            vm.installCompiledSwfToPet(item, targetPid, syncHead)
                         },
-                        enabled = targetPid.isNotBlank() && !vm.isBusy,
-                        modifier = Modifier.weight(1.2f),
-                    ) { Text("确认装入游戏") }
+                        enabled = targetCount > 0 && !vm.isBusy,
+                        modifier = Modifier.weight(1.3f),
+                    ) { Text(if (targetCount > 1) "批量装入 ($targetCount 只)" else "确认装入游戏") }
                 }
             }
         }
+    }
+
+    if (showHeadCrop) {
+        AvatarCropDialog(
+            title = "✂️ 微调成品头像 · ${item.name}",
+            targetPid = targetIds.firstOrNull() ?: item.sourcePid,
+            skinPidHint = item.sourcePid,
+            localBundlePath = item.bundlePath,
+            vm = vm,
+            confirmLabel = "✅ 使用此微调头像",
+            onConfirm = { cropped ->
+                customHeadBmp?.let { if (!it.isRecycled) it.recycle() }
+                customHeadBmp = cropped
+                syncHead = true
+                showHeadCrop = false
+            },
+            onDismiss = { showHeadCrop = false },
+        )
     }
 }
 
@@ -2927,7 +3246,7 @@ private fun CommunitySwfSubTab(vm: StudioViewModel) {
                         ) { Text("🔄 同步云端", fontSize = 11.5.sp) }
                     }
                     Text(
-                        "仅内置轻量预览图，41 MB 原始 SWF 按需从 GitHub/CDN 镜像拉取并校验 SHA-256，支持双形态卡内切换与手机端原生矢量编译。",
+                        "仅内置轻量预览图，原始 SWF 按需从 GitHub/CDN 镜像下载并校验 SHA-256，支持双形态卡内切换、手机端原生矢量编译与多目标批量装入。",
                         fontSize = 12.sp,
                         color = TextSec,
                         lineHeight = 17.sp,
@@ -2935,7 +3254,7 @@ private fun CommunitySwfSubTab(vm: StudioViewModel) {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        label = { Text("搜索皮肤 / 索子黄金葱 / 序号（如 3788）") },
+                        label = { Text("搜索皮肤 / 小米饭 / 索子黄金葱 / 天尊 / 序号") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -3059,13 +3378,20 @@ private fun CommunitySwfSubTab(vm: StudioViewModel) {
                             Text(f.summary, fontSize = 12.sp, color = TextSec, lineHeight = 17.sp)
                         }
 
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (f.compiledBundle.isNotEmpty()) {
                                 val cb = vm.compiledSwfBundles.firstOrNull { it.bundleFilename == f.compiledBundle }
                                 OutlinedButton(
                                     onClick = { if (cb != null) previewBundleItem = cb },
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("🎬 试看", fontSize = 12.sp) }
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.weight(0.9f),
+                                ) { Text("🎬 试看", fontSize = 12.sp, maxLines = 1) }
+                                OutlinedButton(
+                                    onClick = { if (cb != null) installDialogItem = cb },
+                                    enabled = vm.gameValid && !vm.isBusy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.weight(1.05f),
+                                ) { Text("🧩 选目标", fontSize = 12.sp, maxLines = 1) }
                                 Button(
                                     onClick = {
                                         if (cb != null && f.targetPid.isNotEmpty()) {
@@ -3075,8 +3401,9 @@ private fun CommunitySwfSubTab(vm: StudioViewModel) {
                                         }
                                     },
                                     enabled = vm.gameValid && !vm.isBusy,
-                                    modifier = Modifier.weight(1.3f),
-                                ) { Text("⚡ 装入 #${f.targetPid.ifEmpty { "精灵" }}", fontSize = 12.sp) }
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.weight(1.25f),
+                                ) { Text("⚡ 装入 #${f.targetPid.ifEmpty { "精灵" }}", fontSize = 11.5.sp, maxLines = 1) }
                             } else if (f.downloaded) {
                                 Button(
                                     onClick = { vm.loadCommunityItemIntoWorkshop(f) },
@@ -3088,11 +3415,33 @@ private fun CommunitySwfSubTab(vm: StudioViewModel) {
                                     enabled = !vm.isBusy,
                                 ) { Icon(Icons.Default.Delete, null, tint = AccentDanger, modifier = Modifier.size(16.dp)) }
                             } else {
-                                Button(
-                                    onClick = { vm.downloadCommunitySwf(f, sendToWorkshop = true) },
-                                    enabled = !vm.isBusy,
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("⬇️ 下载 ($mbText) 并转换", fontSize = 12.5.sp) }
+                                val dlNow = vm.swfDownloadProgress
+                                val isThisDl = dlNow != null && dlNow.itemId == f.id
+                                if (isThisDl && dlNow != null) {
+                                    val pct = if (dlNow.totalBytes > 0L) {
+                                        ((dlNow.downloadedBytes * 100L) / dlNow.totalBytes).toInt().coerceIn(0, 100)
+                                    } else -1
+                                    if (dlNow.paused) {
+                                        Button(
+                                            onClick = { vm.resumeCommunitySwfDownload() },
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("▶ 继续下载${if (pct >= 0) " ($pct%)" else ""}", fontSize = 12.5.sp) }
+                                    } else {
+                                        FilledTonalButton(
+                                            onClick = { vm.pauseCommunitySwfDownload() },
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("⏸ 暂停${if (pct >= 0) " ($pct%)" else ""}", fontSize = 12.5.sp) }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { vm.cancelCommunitySwfDownload() },
+                                    ) { Text("取消", color = AccentDanger, fontSize = 12.sp) }
+                                } else {
+                                    Button(
+                                        onClick = { vm.downloadCommunitySwf(f, sendToWorkshop = true) },
+                                        enabled = !vm.isBusy,
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("⬇️ 下载 ($mbText) 并转换", fontSize = 12.5.sp) }
+                                }
                             }
                         }
 
@@ -3127,6 +3476,131 @@ private fun CommunitySwfSubTab(vm: StudioViewModel) {
             vm = vm,
             onDismiss = { installDialogItem = null },
         )
+    }
+}
+
+private fun formatBytesCompact(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> "%.2f MB".format(bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${bytes / 1024L} KB"
+    else -> "$bytes B"
+}
+
+@Composable
+private fun SwfDownloadProgressBar(
+    prog: com.minakami.seerskin.core.CommunitySwfRepository.SwfDownloadProgress,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val hasTotal = prog.totalBytes > 0L
+    val frac = if (hasTotal) (prog.downloadedBytes.toFloat() / prog.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+    val pct = (frac * 100f).toInt()
+    val speedStr = if (prog.speedBytesPerSec > 0L) " · ${formatBytesCompact(prog.speedBytesPerSec)}/s" else ""
+    val queueTag = if (prog.queueTotal > 1) " [${prog.queueIndex}/${prog.queueTotal}]" else ""
+
+    Surface(
+        color = Color(0xFF102038),
+        tonalElevation = 4.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(BorderStroke(1.dp, if (prog.paused) AccentAmber else AccentTeal)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "${if (prog.paused) "⏸" else "⬇️"} ${prog.title}$queueTag",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (prog.sourceId.isNotEmpty()) {
+                        SmallBadge(prog.sourceId, AccentTeal, Color(0x2214B8A6))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (prog.paused) {
+                        FilledTonalButton(
+                            onClick = onResume,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) { Text("▶ 继续", fontSize = 11.5.sp, color = Color(0xFF5EEAD4)) }
+                    } else {
+                        OutlinedButton(
+                            onClick = onPause,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) { Text("⏸ 暂停", fontSize = 11.5.sp, color = AccentAmber) }
+                    }
+                    OutlinedButton(
+                        onClick = onCancel,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp),
+                    ) { Text("✕ 取消", fontSize = 11.5.sp, color = AccentDanger) }
+                }
+            }
+
+            if (hasTotal && (prog.downloadedBytes > 0L || prog.paused)) {
+                LinearProgressIndicator(
+                    progress = { frac },
+                    color = if (prog.paused) AccentAmber else AccentTeal,
+                    trackColor = Color(0xFF1E293B),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(99.dp)),
+                )
+            } else if (!prog.paused) {
+                LinearProgressIndicator(
+                    color = AccentTeal,
+                    trackColor = Color(0xFF1E293B),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(99.dp)),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = prog.statusText.ifEmpty { "正在下载..." },
+                    fontSize = 11.sp,
+                    color = if (prog.paused) AccentAmber else TextSec,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (hasTotal) {
+                        "${formatBytesCompact(prog.downloadedBytes)} / ${formatBytesCompact(prog.totalBytes)} ($pct%)$speedStr"
+                    } else {
+                        "${formatBytesCompact(prog.downloadedBytes)}$speedStr"
+                    },
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = Color(0xFFCBD5E1),
+                )
+            }
+        }
     }
 }
 

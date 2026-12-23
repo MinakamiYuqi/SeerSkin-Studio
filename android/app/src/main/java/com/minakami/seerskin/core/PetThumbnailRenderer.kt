@@ -344,17 +344,33 @@ object PetThumbnailRenderer {
             srcRect.set(x0, y0, x1, y1)
             dstRect.set(0f, 0f, (x1 - x0).toFloat(), (y1 - y0).toFloat())
 
-            val p = when (q.blend) {
-                "add" -> paintAdd
-                "screen" -> paintScreen
-                else -> paintNormal
-            }
-            p.alpha = (q.alpha * 255.0f).roundToInt().coerceIn(0, 255)
+            val blendLow = q.blend.lowercase()
+            if (blendLow in setOf("overlay", "hard-light", "multiply", "darken", "lighten", "subtract")) {
+                val tmpLayer = Bitmap.createBitmap(hiSize, hiSize, Bitmap.Config.ARGB_8888)
+                try {
+                    val tc = Canvas(tmpLayer)
+                    paintNormal.alpha = (q.alpha * 255.0f).roundToInt().coerceIn(0, 255)
+                    tc.save()
+                    tc.concat(matrix)
+                    tc.drawBitmap(atlas, srcRect, dstRect, paintNormal)
+                    tc.restore()
+                    SwfVectorRenderer.compositeBlendBitmap(hi, tmpLayer, blendLow)
+                } finally {
+                    tmpLayer.recycle()
+                }
+            } else {
+                val p = when (blendLow) {
+                    "add" -> paintAdd
+                    "screen" -> paintScreen
+                    else -> paintNormal
+                }
+                p.alpha = (q.alpha * 255.0f).roundToInt().coerceIn(0, 255)
 
-            canvas.save()
-            canvas.concat(matrix)
-            canvas.drawBitmap(atlas, srcRect, dstRect, p)
-            canvas.restore()
+                canvas.save()
+                canvas.concat(matrix)
+                canvas.drawBitmap(atlas, srcRect, dstRect, p)
+                canvas.restore()
+            }
             drawnAny = true
         }
 
@@ -366,5 +382,60 @@ object PetThumbnailRenderer {
         val scaled = Bitmap.createScaledBitmap(hi, size, size, true)
         if (scaled !== hi) hi.recycle()
         return scaled
+    }
+
+    /**
+     * Crop a crisp 200x200 head icon from a rendered standby frame-0 bitmap (for special/custom models
+     * that have no official head texture in DefaultPackage).
+     */
+    fun smartCropHead200(fullBmp: Bitmap): Bitmap {
+        val w = fullBmp.width
+        val h = fullBmp.height
+        val px = IntArray(w * h)
+        fullBmp.getPixels(px, 0, w, 0, 0, w, h)
+        var minX = w
+        var minY = h
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                if (((px[row + x] ushr 24) and 0xFF) >= 24) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        val out = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawColor(0xFF141E30.toInt())
+        if (maxX < minX || maxY < minY) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            c.drawBitmap(fullBmp, null, Rect(0, 0, 200, 200), p)
+            return out
+        }
+        val bw = (maxX - minX + 1).toFloat()
+        val bh = (maxY - minY + 1).toFloat()
+        // Focus gently on the upper-center 78% of the sprite so face/head fills the 200x200 avatar cleanly
+        val side = max(bw, bh) * 0.82f
+        val cx = (minX + maxX) * 0.5f
+        val cy = minY + bh * 0.42f
+        val half = side * 0.5f
+        val srcLeft = (cx - half).roundToInt().coerceIn(0, max(0, w - 1))
+        val srcTop = (cy - half).roundToInt().coerceIn(0, max(0, h - 1))
+        val srcRight = (cx + half).roundToInt().coerceIn(srcLeft + 1, w)
+        val srcBottom = (cy + half).roundToInt().coerceIn(srcTop + 1, h)
+        val sw = srcRight - srcLeft
+        val sh = srcBottom - srcTop
+        val scale = min(188f / max(1, sw), 188f / max(1, sh))
+        val dw = (sw * scale).roundToInt()
+        val dh = (sh * scale).roundToInt()
+        val dl = (200 - dw) / 2
+        val dt = (200 - dh) / 2
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        c.drawBitmap(fullBmp, Rect(srcLeft, srcTop, srcRight, srcBottom), Rect(dl, dt, dl + dw, dt + dh), p)
+        return out
     }
 }

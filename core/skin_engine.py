@@ -1190,6 +1190,7 @@ class SkinEngine:
         *,
         sync_head: bool = True,
         record_plan: bool = True,
+        custom_head_png_bytes: Optional[bytes] = None,
         log: LogFn = print,
     ) -> Dict[str, Any]:
         """Transaction-level swap for 1 or many (target_pid, skin_pid, head_target_pid) pairs."""
@@ -1286,62 +1287,107 @@ class SkinEngine:
                 )
                 log(f"[模型] 已生成新包: {new_fhash[:12]} ({new_fsize:,} B)")
 
-                # Head sync (optional, auto-cache from CDN if missing, graceful if absent from manifest)
+                # Head sync (optional: user custom cropped head -> official head w/ auto-CDN -> rendered model head!)
                 head_synced = False
                 if sync_head:
                     th_hit = head_m.find_asset(hs.HEAD_ASSET_FMT % head_target)
-                    sh_pid_eff = skin_pid
-                    sh_hit = head_m.find_asset(hs.HEAD_ASSET_FMT % sh_pid_eff)
-                    if not sh_hit and eff_skin_pid != skin_pid:
-                        sh_pid_eff = eff_skin_pid
-                        sh_hit = head_m.find_asset(hs.HEAD_ASSET_FMT % sh_pid_eff)
-                    if th_hit and sh_hit:
+                    if th_hit:
                         _, th_bundle = th_hit
-                        _, sh_bundle = sh_hit
                         try:
                             th_dpath = self._ensure_bundle_cached(norm, HEAD_PKG, th_bundle, log=log)
-                            sh_dpath = self._ensure_bundle_cached(norm, HEAD_PKG, sh_bundle, log=log)
                             orig_head_bak = ge.preserve_original_bundle(
                                 self.data_root, HEAD_PKG, th_bundle.fhash, th_dpath
                             )
                             if th_bundle.name not in head_live_bytes:
                                 with open(th_dpath, "rb") as f:
                                     head_live_bytes[th_bundle.name] = f.read()
-                            with open(sh_dpath, "rb") as f:
-                                sh_bytes = f.read()
-                            prev_src_head_rec = next(
-                                (r for r in records if r.get("package") == HEAD_PKG and str(r.get("target_pid")) == str(sh_pid_eff)),
-                                None,
-                            )
-                            if prev_src_head_rec and prev_src_head_rec.get("kind") == "swap":
-                                hbak_rel = prev_src_head_rec.get("orig_bundle") or ""
-                                hbak_abs = os.path.join(self.data_root, "backup", hbak_rel) if hbak_rel else ""
-                                if hbak_abs and os.path.isfile(hbak_abs):
-                                    with open(hbak_abs, "rb") as f:
-                                        sh_bytes = f.read()
-                            # If target and skin share the same head bundle, read from current live bytes
-                            if sh_bundle.name == th_bundle.name:
-                                sh_bytes = head_live_bytes[th_bundle.name]
-                            updated_head = hs.swap_heads_in_bundle(
-                                head_live_bytes[th_bundle.name],
-                                {head_target: (sh_bytes, sh_pid_eff)},
-                            )
-                            head_live_bytes[th_bundle.name] = updated_head
-                            hh, hc, hsz, _ = self._write_cache_bundle(head_cdir, updated_head)
-                            head_updates[th_bundle.name] = (th_bundle, hh, hc, hsz)
-                            self._upsert_swap_record(
-                                records,
-                                version=head_ver,
-                                package=HEAD_PKG,
-                                target_pid=head_target,
-                                skin_pid=skin_pid,
-                                bundle=th_bundle,
-                                orig_backup_path=orig_head_bak,
-                                kind="swap",
-                                new_fhash=hh,
-                            )
-                            head_synced = True
-                            log(f"[头像] #{head_target} 已同步 <- #{sh_pid_eff} ({hsz:,} B)")
+
+                            updated_head: Optional[bytes] = None
+                            head_src_desc = ""
+
+                            if custom_head_png_bytes:
+                                updated_head = hs.inject_png_into_head_bundle(
+                                    head_live_bytes[th_bundle.name], head_target, custom_head_png_bytes
+                                )
+                                head_src_desc = "用户微调自定义 200×200 头像"
+                            else:
+                                s_int = int(skin_pid) if skin_pid.isdigit() else 0
+                                known_mismatched = skin_pid in ("5819", "15767")
+                                cand_ids: List[str] = []
+                                if not known_mismatched:
+                                    for c in (
+                                        skin_pid,
+                                        eff_skin_pid,
+                                        str(s_int + 10000) if 5001 <= s_int <= 9999 else "",
+                                        skin_pid[1:] if len(skin_pid) == 8 and skin_pid.startswith("1140") else "",
+                                        str(s_int - 290_000_000) if 290_000_000 <= s_int < 300_000_000 else "",
+                                    ):
+                                        if c and c not in cand_ids:
+                                            cand_ids.append(c)
+
+                                for sh_pid_eff in cand_ids:
+                                    sh_hit = head_m.find_asset(hs.HEAD_ASSET_FMT % sh_pid_eff)
+                                    if not sh_hit:
+                                        continue
+                                    _, sh_bundle = sh_hit
+                                    try:
+                                        sh_dpath = self._ensure_bundle_cached(norm, HEAD_PKG, sh_bundle, log=log)
+                                        with open(sh_dpath, "rb") as f:
+                                            sh_bytes = f.read()
+                                        prev_src_head_rec = next(
+                                            (
+                                                r
+                                                for r in records
+                                                if r.get("package") == HEAD_PKG and str(r.get("target_pid")) == str(sh_pid_eff)
+                                            ),
+                                            None,
+                                        )
+                                        if prev_src_head_rec and prev_src_head_rec.get("kind") == "swap":
+                                            hbak_rel = prev_src_head_rec.get("orig_bundle") or ""
+                                            hbak_abs = os.path.join(self.data_root, "backup", hbak_rel) if hbak_rel else ""
+                                            if hbak_abs and os.path.isfile(hbak_abs):
+                                                with open(hbak_abs, "rb") as f:
+                                                    sh_bytes = f.read()
+                                        if sh_bundle.name == th_bundle.name:
+                                            sh_bytes = head_live_bytes[th_bundle.name]
+                                        updated_head = hs.swap_heads_in_bundle(
+                                            head_live_bytes[th_bundle.name],
+                                            {head_target: (sh_bytes, sh_pid_eff)},
+                                        )
+                                        head_src_desc = f"#{sh_pid_eff}"
+                                        break
+                                    except Exception:
+                                        continue
+
+                                if updated_head is None:
+                                    # Fallback: render crisp 200x200 head directly from the skin's own model!
+                                    from . import anim_preview as _ap
+
+                                    full_png = _ap.render_pet_thumbnail_png(norm, eff_skin_pid, size=320)
+                                    if full_png:
+                                        crop_png = self._smart_crop_head_png(full_png)
+                                        updated_head = hs.inject_png_into_head_bundle(
+                                            head_live_bytes[th_bundle.name], head_target, crop_png
+                                        )
+                                        head_src_desc = f"#{eff_skin_pid} 实机模型自动生成"
+
+                            if updated_head is not None:
+                                head_live_bytes[th_bundle.name] = updated_head
+                                hh, hc, hsz, _ = self._write_cache_bundle(head_cdir, updated_head)
+                                head_updates[th_bundle.name] = (th_bundle, hh, hc, hsz)
+                                self._upsert_swap_record(
+                                    records,
+                                    version=head_ver,
+                                    package=HEAD_PKG,
+                                    target_pid=head_target,
+                                    skin_pid=skin_pid,
+                                    bundle=th_bundle,
+                                    orig_backup_path=orig_head_bak,
+                                    kind="swap",
+                                    new_fhash=hh,
+                                )
+                                head_synced = True
+                                log(f"[头像] #{head_target} 已同步 <- {head_src_desc} ({hsz:,} B)")
                         except Exception as hexc:
                             log(f"[头像] 跳过 #{head_target}：{hexc}")
 
@@ -2258,6 +2304,239 @@ class SkinEngine:
                 "head_synced": head_done,
             }
 
+    @staticmethod
+    def _smart_crop_head_png(full_png_bytes: bytes, size: int = 200) -> bytes:
+        from io import BytesIO
+        from PIL import Image
+
+        im = Image.open(BytesIO(full_png_bytes)).convert("RGBA")
+        alpha = im.getchannel("A")
+        bbox = alpha.point(lambda a: 255 if a > 12 else 0).getbbox()
+        if bbox:
+            x0, y0, x1, y1 = bbox
+            bw = max(1, x1 - x0)
+            bh = max(1, y1 - y0)
+            side = int(max(bw, bh) * 0.78)
+            side = max(32, min(side, min(im.width, im.height)))
+            cx = (x0 + x1) // 2
+            cy = int(y0 + bh * 0.36)
+            left = max(0, min(im.width - side, cx - side // 2))
+            top = max(0, min(im.height - side, cy - side // 2))
+            im = im.crop((left, top, left + side, top + side))
+        out = im.resize((size, size), Image.Resampling.LANCZOS)
+        buf = BytesIO()
+        out.save(buf, format="PNG")
+        return buf.getvalue()
+
+    def update_pet_head_only(
+        self,
+        game_root: str,
+        target_pid: str,
+        png_bytes: bytes,
+        *,
+        log: LogFn = print,
+    ) -> Dict[str, Any]:
+        """Update ONLY DefaultPackage 200x200 head without touching PetAnimPackage or restoring anything."""
+        with self._lock:
+            norm = self._ensure_game_writable(game_root)
+            pid_s = _clean_pid(target_pid)
+            head_ver, head_mp, head_hp, head_raw, head_m = ym.load_package_manifest(norm, HEAD_PKG)
+            _, head_cdir = ym.package_dirs(norm, HEAD_PKG)
+            hit = head_m.find_asset(hs.HEAD_ASSET_FMT % pid_s)
+            if not hit:
+                raise SkinEngineError(f"DefaultPackage 清单中未找到精灵 #{pid_s} 的头像槽位")
+            _, h_bundle = hit
+            h_dpath = self._ensure_bundle_cached(norm, HEAD_PKG, h_bundle, log=log)
+
+            orig_bak = ge.preserve_original_bundle(self.data_root, HEAD_PKG, h_bundle.fhash, h_dpath)
+            with open(h_dpath, "rb") as f:
+                cur_bytes = f.read()
+
+            new_head_bytes = hs.inject_png_into_head_bundle(cur_bytes, pid_s, png_bytes)
+            fhash, fcrc, fsize, _ = self._write_cache_bundle(head_cdir, new_head_bytes)
+
+            self._snapshot_manifest(f"update_head_{pid_s}", head_mp, head_hp)
+            new_head_raw = ym.patch_manifest_bytes(head_raw, [(h_bundle, fhash, fcrc, fsize)])
+            ge.atomic_write_bytes(head_mp, new_head_raw)
+            ge.atomic_write_bytes(head_hp, ym.compute_md5(new_head_raw).encode("ascii"))
+
+            records = self.load_active_swaps()
+            existing = next(
+                (r for r in records if str(r.get("target_pid")) == pid_s and r.get("kind") != "pet_video" and r.get("package") != HEAD_PKG),
+                None,
+            ) or next(
+                (r for r in records if str(r.get("target_pid")) == pid_s and r.get("kind") != "pet_video"),
+                None,
+            )
+            keep_kind = str(existing.get("kind") or "custom_head") if existing else "custom_head"
+            keep_skin = str(existing.get("skin_pid") or "custom_png_head") if existing else "custom_png_head"
+            self._upsert_swap_record(
+                records,
+                version=head_ver,
+                package=HEAD_PKG,
+                target_pid=pid_s,
+                skin_pid=keep_skin,
+                bundle=h_bundle,
+                orig_backup_path=orig_bak,
+                kind=keep_kind,
+                new_fhash=fhash,
+            )
+            self.save_active_swaps(records)
+            log(f"[改头像] 已原地更新 #{pid_s} 头像（保留当前模型不变，{fsize:,} B）")
+            return {"target_pid": pid_s, "new_head_hash": fhash, "new_head_size": fsize}
+
+    def load_avatar_editor_sources(
+        self,
+        game_root: str,
+        target_pid: str,
+        *,
+        skin_pid_hint: str = "",
+        local_bundle_path: str = "",
+        log: LogFn = print,
+    ) -> Dict[str, Any]:
+        """Return base64 PNG data URLs for both official head and 512px HD model render for QQ-style cropping."""
+        import base64
+        from io import BytesIO
+        from . import anim_preview as _ap
+
+        norm = ge.normalize_game_root(game_root)
+        if not norm:
+            raise SkinEngineError("游戏目录无效")
+        t_pid = str(target_pid or "").strip().lstrip("#").strip()
+        records = self.load_active_swaps()
+        active_rec = next(
+            (r for r in records if str(r.get("target_pid")) == t_pid and r.get("kind") != "pet_video" and r.get("package") == PET_PKG),
+            None,
+        ) or next(
+            (r for r in records if str(r.get("target_pid")) == t_pid and r.get("kind") != "pet_video"),
+            None,
+        )
+        res_bundle = str(local_bundle_path or "").strip()
+        if not res_bundle and active_rec and active_rec.get("kind") == "custom_bundle":
+            cand_bp = str((active_rec.get("extra") or {}).get("bundle_path") or "")
+            if cand_bp and os.path.isfile(cand_bp):
+                res_bundle = cand_bp
+        res_skin = str(skin_pid_hint or "").strip().lstrip("#").strip()
+        if not res_skin and active_rec and str(active_rec.get("skin_pid") or "").isdigit():
+            res_skin = str(active_rec.get("skin_pid"))
+        src_pid = res_skin or t_pid
+
+        official_data_url = ""
+        official_label = ""
+        model_data_url = ""
+        model_label = ""
+
+        real_id_map = self._resolve_monster_real_id_map(norm)
+        _, _, _, _, head_m = ym.load_package_manifest(norm, HEAD_PKG)
+        _, head_cdir = ym.package_dirs(norm, HEAD_PKG)
+
+        # 1) Official head PNG (auto-pulls from CDN if missing)
+        if src_pid and src_pid.isdigit():
+            s_int = int(src_pid)
+            eff_pid = str(real_id_map.get(src_pid) or src_pid)
+            cands: List[str] = []
+            for c in (
+                src_pid,
+                eff_pid,
+                str(s_int + 10000) if 5001 <= s_int <= 9999 else "",
+                src_pid[1:] if len(src_pid) == 8 and src_pid.startswith("1140") else "",
+                str(s_int - 290_000_000) if 290_000_000 <= s_int < 300_000_000 else "",
+            ):
+                if c and c not in cands:
+                    cands.append(c)
+            for cand in cands:
+                hh = head_m.find_asset(hs.HEAD_ASSET_FMT % cand)
+                if not hh:
+                    continue
+                _, hb = hh
+                try:
+                    dp = self._ensure_bundle_cached(norm, HEAD_PKG, hb, log=log)
+                    raw_b: Optional[bytes] = None
+                    src_rec = next(
+                        (r for r in records if r.get("package") == HEAD_PKG and str(r.get("target_pid")) == cand),
+                        None,
+                    )
+                    if src_rec and src_rec.get("kind") == "swap":
+                        hbak_rel = src_rec.get("orig_bundle") or ""
+                        hbak_abs = os.path.join(self.data_root, "backup", hbak_rel) if hbak_rel else ""
+                        if hbak_abs and os.path.isfile(hbak_abs):
+                            with open(hbak_abs, "rb") as f:
+                                raw_b = f.read()
+                    if raw_b is None:
+                        with open(dp, "rb") as f:
+                            raw_b = f.read()
+                    env = UnityPy.load(raw_b)
+                    for obj in env.objects:
+                        if obj.type.name == "Texture2D":
+                            d = obj.read()
+                            if str(d.m_Name).lower() == cand.lower():
+                                buf = BytesIO()
+                                d.image.convert("RGBA").save(buf, format="PNG")
+                                official_data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+                                official_label = f"#{cand} 官方头像"
+                                break
+                    if official_data_url:
+                        break
+                except Exception:
+                    continue
+
+        # 2) High-res 512px model render (from local SWF .bundle or PetAnimPackage)
+        if res_bundle and os.path.isfile(res_bundle):
+            try:
+                from PIL import Image
+
+                # Check if sibling _head.png or render frame 0 from bundle directly
+                anim_d = _ap.extract_bundle_animation_data(res_bundle, game_root=norm)
+                atlas_bytes = _ap.render_bundle_atlas_png_bytes(res_bundle)
+                seqs = anim_d.get("sequences") or []
+                if seqs and atlas_bytes:
+                    atlas_im = Image.open(BytesIO(atlas_bytes)).convert("RGBA")
+                    from . import swf_vector_compiler as _svc
+
+                    if hasattr(_svc, "render_frame_with_canvas_math"):
+                        rendered = _svc.render_frame_with_canvas_math(
+                            atlas_im, seqs[0]["frames"][0], anim_d.get("bounds"), size=512
+                        )
+                        buf = BytesIO()
+                        rendered.save(buf, format="PNG")
+                        model_data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+                        model_label = os.path.splitext(os.path.basename(res_bundle))[0]
+            except Exception:
+                pass
+            if not model_data_url:
+                # Fallback to compiled _head.png next to bundle
+                stem = os.path.splitext(res_bundle)[0]
+                hfp = stem + "_head.png"
+                if os.path.isfile(hfp):
+                    with open(hfp, "rb") as f:
+                        model_data_url = "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
+                        model_label = os.path.basename(stem)
+
+        if not model_data_url and src_pid and src_pid.isdigit():
+            eff_model = src_pid
+            _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
+            if not pet_m.find_asset(PET_PREFAB_FMT % eff_model):
+                rid = real_id_map.get(src_pid)
+                if rid and pet_m.find_asset(PET_PREFAB_FMT % str(rid)):
+                    eff_model = str(rid)
+            try:
+                hit = pet_m.find_asset(PET_PREFAB_FMT % eff_model)
+                if hit:
+                    self._ensure_bundle_cached(norm, PET_PKG, hit[1], log=log)
+                png = _ap.render_pet_thumbnail_png(norm, eff_model, size=512)
+                if png:
+                    model_data_url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+                    model_label = f"#{eff_model} 实机模型"
+            except Exception:
+                pass
+
+        return {
+            "official_head": official_data_url,
+            "official_label": official_label,
+            "model_full": model_data_url,
+            "model_label": model_label,
+        }
+
     # ------------------------------------------------------------------
     # 4. Custom Mod Workshop: Inject arbitrary PNG head
     # ------------------------------------------------------------------
@@ -2871,6 +3150,7 @@ class SkinEngine:
 
                 updates: Dict[str, Tuple[ym.BundleRecord, str, str, int]] = {}
                 rm_asset_paths_lower: set[str] = set()
+                partial_head_reverts: Dict[str, List[Dict[str, Any]]] = {}
                 for r in pkg_recs:
                     bname = r["bundle_name"]
                     tpid = str(r["target_pid"])
@@ -2879,9 +3159,12 @@ class SkinEngine:
                         if ap_str:
                             rm_asset_paths_lower.add(str(ap_str).lower())
                     if only_s and (pkg, bname) in shared_active_bundles:
-                        log(
-                            f"[{pkg}] 提示：包 {bname} 与其他已换肤精灵共享，已保留该包共享态（执行「全部还原」可彻底恢复官方包）"
-                        )
+                        if pkg == HEAD_PKG and "pet_head" in bname.lower():
+                            partial_head_reverts.setdefault(bname, []).append(r)
+                        else:
+                            log(
+                                f"[{pkg}] 提示：包 {bname} 与其他已换肤精灵共享，已保留该包共享态（执行「全部还原」可彻底恢复官方包）"
+                            )
                         continue
 
                     cur_bundle = manifest.bundle_by_name.get(bname)
@@ -2919,6 +3202,39 @@ class SkinEngine:
                     updates[bname] = (cur_bundle, orig_fhash, orig_fcrc, orig_fsize)
                     restored_pids.add(tpid)
                     log(f"[{pkg}] 已还原精灵 #{tpid} ({bname} -> {orig_fhash[:12]})")
+
+                # Surgically revert individual pet heads inside shared DefaultPackage 300-head bundles
+                for bname, rev_recs in partial_head_reverts.items():
+                    cur_bundle = manifest.bundle_by_name.get(bname)
+                    if cur_bundle is None:
+                        continue
+                    sample = rev_recs[0]
+                    off_b = official_manifest.bundle_by_name.get(bname) if official_manifest else None
+                    orig_fhash = off_b.fhash if off_b else sample["orig_fhash"]
+                    bak_abs = os.path.join(self.data_root, "backup", sample.get("orig_bundle") or "")
+                    if not os.path.isfile(bak_abs):
+                        bak_abs = ge.original_bundle_backup_path(self.data_root, pkg, orig_fhash)
+                    _, cur_dpath, _ = ym.bundle_cache_paths(cdir, cur_bundle.fhash)
+                    if not os.path.isfile(bak_abs) or not os.path.isfile(cur_dpath):
+                        log(f"[{pkg}] 共享头像包 {bname} 缺少备份或当前包，无法局部还原头像（请点「一键全部还原」）")
+                        continue
+                    try:
+                        with open(bak_abs, "rb") as f:
+                            orig_bytes = f.read()
+                        with open(cur_dpath, "rb") as f:
+                            cur_bytes = f.read()
+                        head_map = {str(rr["target_pid"]): (orig_bytes, str(rr["target_pid"])) for rr in rev_recs}
+                        patched = hs.swap_heads_in_bundle(cur_bytes, head_map)
+                        nh, nc, nsz, _ = self._write_cache_bundle(cdir, patched)
+                        updates[bname] = (cur_bundle, nh, nc, nsz)
+                        for kr in still_kept:
+                            if kr.get("package") == HEAD_PKG and kr.get("bundle_name") == bname:
+                                kr["new_fhash"] = nh
+                        for rr in rev_recs:
+                            restored_pids.add(str(rr["target_pid"]))
+                            log(f"[{pkg}] 已将共享头像包 {bname} 中 #{rr['target_pid']} 精准还原为官方原版头像")
+                    except Exception as hexc:
+                        log(f"[{pkg}] 局部还原共享头像包 {bname} 失败：{hexc}")
 
                 if rm_asset_paths_lower:
                     new_raw = ym.rebuild_manifest_bytes(

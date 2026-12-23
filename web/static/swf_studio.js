@@ -586,9 +586,33 @@
   }
 
   function closeApplyModal() {
+    state.applyCustomHeadB64 = "";
+    const cropBtn = el("btn-swf-apply-crop");
+    if (cropBtn) cropBtn.textContent = "✂️ 微调头像";
     if (window.PetPicker) window.PetPicker.closeAll();
     const modal = el("swf-apply-modal");
     if (modal) modal.classList.remove("open");
+  }
+
+  function openApplyAvatarCrop() {
+    if (!window.AvatarCropper) return;
+    const pids = window.PetPicker
+      ? window.PetPicker.getIds("swf-apply-pid")
+      : String((el("swf-apply-pid") && el("swf-apply-pid").value) || "").split(/[\s,，、]+/).filter(x => /^\d+$/.test(x));
+    window.AvatarCropper.open({
+      title: `✂️ 微调成品头像 · ${state.applyTargetBundle || ""}`,
+      targetPid: pids[0] || "",
+      bundleName: state.applyTargetBundle || "",
+      confirmLabel: "✅ 使用此微调头像",
+      onConfirm: (dataUrl) => {
+        state.applyCustomHeadB64 = dataUrl || "";
+        const chk = el("swf-apply-use-head");
+        if (chk) chk.checked = true;
+        const cropBtn = el("btn-swf-apply-crop");
+        if (cropBtn) cropBtn.textContent = "✂️ 已微调·重调";
+        toast("已选定微调头像，点击「确认写入游戏」一并生效！");
+      },
+    });
   }
 
   async function confirmApplyBundle() {
@@ -613,6 +637,7 @@
             bundle_name: state.applyTargetBundle,
             use_head: useHead,
             source_label: sourceLabel,
+            custom_head_b64: useHead ? (state.applyCustomHeadB64 || "") : "",
           });
           lastState = res.state;
           okPids.push(pid);
@@ -858,28 +883,139 @@
     }).join("");
   }
 
+  let cswfDlTimer = null;
+
+  function _fmtBytes(n) {
+    if (n >= 1048576) return (n / 1048576).toFixed(2) + " MB";
+    if (n >= 1024) return Math.round(n / 1024) + " KB";
+    return (n || 0) + " B";
+  }
+
+  function renderCommunityDlBar(job) {
+    const bar = el("cswf-dl-bar");
+    if (!bar) return;
+    if (!job || job.status === "idle" || job.status === "cancelled" || job.status === "done") {
+      bar.style.display = "none";
+      return;
+    }
+    bar.style.display = "block";
+    const paused = !!job.paused || job.status === "paused";
+    const qTag = (job.queue_total || 1) > 1 ? ` [${job.queue_index || 1}/${job.queue_total}]` : "";
+    if (el("cswf-dl-title")) el("cswf-dl-title").textContent = `${paused ? "⏸" : "⬇️"} ${job.title || job.item_id || ""}${qTag}`;
+    if (el("cswf-dl-node")) el("cswf-dl-node").textContent = job.source_id || "gh_proxy";
+    if (el("btn-cswf-dl-pause")) el("btn-cswf-dl-pause").style.display = paused ? "none" : "inline-flex";
+    if (el("btn-cswf-dl-resume")) el("btn-cswf-dl-resume").style.display = paused ? "inline-flex" : "none";
+    const tot = job.total_bytes || 0;
+    const dl = job.downloaded_bytes || 0;
+    const pct = tot > 0 ? Math.min(100, Math.round((dl * 100) / tot)) : 0;
+    if (el("cswf-dl-fill")) {
+      el("cswf-dl-fill").style.width = `${pct}%`;
+      el("cswf-dl-fill").style.background = paused ? "#f59e0b" : "var(--teal)";
+    }
+    if (el("cswf-dl-status")) el("cswf-dl-status").textContent = job.status_text || (paused ? "已暂停" : "下载中...");
+    const spd = job.speed_bps > 0 ? ` · ${_fmtBytes(job.speed_bps)}/s` : "";
+    if (el("cswf-dl-stats")) {
+      el("cswf-dl-stats").textContent = tot > 0 ? `${_fmtBytes(dl)} / ${_fmtBytes(tot)} (${pct}%)${spd}` : `${_fmtBytes(dl)}${spd}`;
+    }
+  }
+
+  async function _finishCommunityOpen(res, fallbackId) {
+    const it = (res && res.item) || {};
+    const info = (res && res.inspect) || {};
+    state.officialMeta = {
+      official_pid: it.target_pid ? String(it.target_pid) : "",
+      can_align_official: false,
+      pet_name: it.target_name || "",
+      community_id: it.id || fallbackId || "",
+    };
+    state.inspect = info;
+    setAlignOfficialOption(false);
+    switchToSwfTab();
+    await onTabOpen();
+
+    if (el("swf-file-path")) el("swf-file-path").value = (res && res.swf_path) || "";
+    if (el("swf-out-name")) el("swf-out-name").value = it.title || info.default_name || "";
+    const modeSel = el("swf-compile-mode");
+    const zoomSel = el("swf-zoom");
+    if (modeSel) modeSel.value = "vector_parts";
+    onCompileModeChange();
+    if (zoomSel && it.recommended_zoom) zoomSel.value = String(it.recommended_zoom);
+    const sndChk = el("swf-chk-sounds");
+    if (sndChk) sndChk.checked = (info.sound_count || 0) > 0;
+
+    renderInspectResult();
+    await loadCommunityList(false);
+    const srcTip = res && res.from_cache ? "命中本地缓存" : `已从云端下载（${(res && res.source) || "mirror"}）`;
+    toast(`${it.title || fallbackId} ${srcTip}，点击「⚡ 开始转换为 .bundle」即可生成！`);
+  }
+
+  function startCommunityDlPoller(fallbackId) {
+    if (cswfDlTimer) clearInterval(cswfDlTimer);
+    cswfDlTimer = setInterval(async () => {
+      try {
+        const resp = await api("community_swf_download_status", {});
+        const job = resp && resp.job;
+        renderCommunityDlBar(job);
+        if (!job || job.status === "idle" || job.status === "cancelled") {
+          clearInterval(cswfDlTimer);
+          cswfDlTimer = null;
+          state.community.busyId = "";
+          renderCommunityGrid();
+        } else if (job.status === "done") {
+          clearInterval(cswfDlTimer);
+          cswfDlTimer = null;
+          state.community.busyId = "";
+          if (job.send_to_workshop && job.result && job.result.inspect) {
+            await _finishCommunityOpen(job.result, fallbackId);
+          } else {
+            await loadCommunityList(false);
+            toast("SWF 下载完成并已校验通过！");
+          }
+          renderCommunityGrid();
+          pollLogs();
+        }
+      } catch (_) {}
+    }, 250);
+  }
+
+  async function controlCommunityDownload(action) {
+    try {
+      const resp = await api("community_swf_download_control", { action });
+      const job = resp && resp.job;
+      renderCommunityDlBar(job);
+      if (action === "cancel") {
+        if (cswfDlTimer) { clearInterval(cswfDlTimer); cswfDlTimer = null; }
+        state.community.busyId = "";
+        renderCommunityGrid();
+        toast("已取消下载并清理断点");
+      } else if (action === "pause") {
+        toast("已暂停下载，点「继续」可断点续传");
+      } else if (action === "resume") {
+        startCommunityDlPoller(job && job.item_id);
+      }
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
   async function downloadCommunityGroup(groupId) {
     const cat = state.community.catalog;
     const cards = buildCommunityCards((cat && cat.items) || []);
     const card = cards.find(c => c.groupId === groupId);
     if (!card) return;
     const active = card.active;
+    const ids = card.forms.filter(f => !f.downloaded).map(f => f.id);
+    if (!ids.includes(active.id)) ids.push(active.id);
     state.community.busyId = groupId;
     renderCommunityGrid();
     try {
-      for (const f of card.forms) {
-        if (!f.downloaded) {
-          await api("community_swf_download", { id: f.id });
-        }
-      }
-      await downloadAndOpenCommunity(active.id);
-      toast(`双形态 SWF 均已下载就绪，已载入「${active.title}」，转换完可切回再转另一形态！`);
+      const resp = await api("community_swf_download_start", { ids, send_to_workshop: true });
+      renderCommunityDlBar(resp && resp.job);
+      startCommunityDlPoller(active.id);
     } catch (e) {
-      toast(e.message, true);
-    } finally {
       state.community.busyId = "";
       renderCommunityGrid();
-      pollLogs();
+      toast(e.message, true);
     }
   }
 
@@ -887,40 +1023,13 @@
     state.community.busyId = itemId;
     renderCommunityGrid();
     try {
-      const res = await api("community_swf_download", { id: itemId });
-      const it = res.item || {};
-      const info = res.inspect || {};
-      state.officialMeta = {
-        official_pid: it.target_pid ? String(it.target_pid) : "",
-        can_align_official: false,
-        pet_name: it.target_name || "",
-        community_id: it.id || itemId,
-      };
-      state.inspect = info;
-      setAlignOfficialOption(false);
-      switchToSwfTab();
-      await onTabOpen();
-
-      if (el("swf-file-path")) el("swf-file-path").value = res.swf_path || "";
-      if (el("swf-out-name")) el("swf-out-name").value = it.title || info.default_name || "";
-      const modeSel = el("swf-compile-mode");
-      const zoomSel = el("swf-zoom");
-      if (modeSel) modeSel.value = "vector_parts";
-      onCompileModeChange();
-      if (zoomSel && it.recommended_zoom) zoomSel.value = String(it.recommended_zoom);
-      const sndChk = el("swf-chk-sounds");
-      if (sndChk) sndChk.checked = (info.sound_count || 0) > 0;
-
-      renderInspectResult();
-      await loadCommunityList(false);
-      const srcTip = res.from_cache ? "命中本地缓存" : `已从云端下载（${res.source}）`;
-      toast(`${it.title} ${srcTip}，点击「⚡ 开始转换为 .bundle」即可生成！`);
+      const resp = await api("community_swf_download_start", { id: itemId, send_to_workshop: true });
+      renderCommunityDlBar(resp && resp.job);
+      startCommunityDlPoller(itemId);
     } catch (e) {
-      toast(e.message, true);
-    } finally {
       state.community.busyId = "";
       renderCommunityGrid();
-      pollLogs();
+      toast(e.message, true);
     }
   }
 
@@ -966,6 +1075,7 @@
     previewBundle,
     openApplyModal,
     closeApplyModal,
+    openApplyAvatarCrop,
     confirmApplyBundle,
     deleteBundle,
     openOutDir,
@@ -976,6 +1086,7 @@
     renderCommunityGrid,
     downloadAndOpenCommunity,
     downloadCommunityGroup,
+    controlCommunityDownload,
     deleteCommunityCache,
   };
 })();

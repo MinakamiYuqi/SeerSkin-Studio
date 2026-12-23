@@ -68,7 +68,7 @@ class AndroidSwfCompilerTest {
     }
 
     @Test
-    fun test1_parseAll23CommunitySwfsAndDoAbcHits() {
+    fun test1_parseAll33CommunitySwfsAndDoAbcHits() {
         val root = resolveStudioRoot()
         val filesDir = File(root, "community_swf/files")
         assertTrue("Missing community_swf/files dir: ${filesDir.absolutePath}", filesDir.isDirectory)
@@ -76,7 +76,7 @@ class AndroidSwfCompilerTest {
         val swfs = filesDir.listFiles { f -> f.isFile && f.extension.equals("swf", ignoreCase = true) }
             ?.sortedBy { it.name }
             .orEmpty()
-        assertEquals("Expected 23 valid player-made SWFs", 23, swfs.size)
+        assertEquals("Expected 33 valid player-made SWFs", 33, swfs.size)
 
         var morphChecked = 0
         for (sf in swfs) {
@@ -101,6 +101,37 @@ class AndroidSwfCompilerTest {
             }
         }
         assertTrue("Expected morph shapes across community SWFs", morphChecked > 0)
+
+        // Specific regression check: 荒魂·混元天尊（荒神融合） overlay blend + clip mask preservation
+        val hhFile = File(filesDir, "huanghun_hunyuan.swf")
+        assertTrue("Missing huanghun_hunyuan.swf", hhFile.isFile)
+        val hhInspect = SwfParser.inspectSwf(hhFile.readBytes(), hhFile.name, sourceMode = "community")
+        val hhExp = SwfParser.expandTimelines(hhInspect, hhInspect.sequences)
+        var hasMaskCmd = false
+        var hasOverlayBlend = false
+        fun scanCmds(cmds: List<SwfParser.DrawCmd>) {
+            for (c in cmds) {
+                when (c) {
+                    is SwfParser.DrawCmd.Filtered -> {
+                        if (c.blend == "overlay") hasOverlayBlend = true
+                        scanCmds(c.leaves)
+                    }
+                    is SwfParser.DrawCmd.MaskPush -> {
+                        hasMaskCmd = true
+                    }
+                    is SwfParser.DrawCmd.Leaf -> {
+                        if (c.blend == "overlay") hasOverlayBlend = true
+                        if (c.blend == "mask_incr" || c.maskDepth > 0) hasMaskCmd = true
+                    }
+                    else -> {}
+                }
+            }
+        }
+        for (frames in hhExp.seqFrames.values) {
+            for (fr in frames) scanCmds(fr)
+        }
+        assertTrue("huanghun_hunyuan.swf must preserve clip masks", hasMaskCmd)
+        assertTrue("huanghun_hunyuan.swf must preserve overlay blend mode", hasOverlayBlend)
 
         // Specific regression check: 天启弟君.swf `出场 -> appear (30 frames)`
         val tqBytes = File(filesDir, "tianqi_dijun.swf").readBytes()
@@ -134,12 +165,13 @@ class AndroidSwfCompilerTest {
             cDir = null,
             compiledBundles = emptyList(),
         )
-        assertEquals(23, snap.items.size)
+        assertEquals(33, snap.items.size)
         assertEquals(15, snap.items.count { it.author == "B站UP主 索子黄金葱" })
+        assertEquals(8, snap.items.count { it.author == "小米饭" })
         assertTrue("Every item must have positive frameCount & actionCount", snap.items.all { it.frameCount > 0 && it.actionCount > 0 })
 
         val cards = CommunitySwfRepository.buildDisplayCards(snap.items, category = "all", query = "")
-        assertEquals(22, cards.size)
+        assertEquals(31, cards.size)
 
         val hyCard = cards.firstOrNull { it.key == "group:hunyuan_huangshen" }
         assertNotNull("Dual-form card group:hunyuan_huangshen missing", hyCard)
@@ -149,10 +181,23 @@ class AndroidSwfCompilerTest {
         assertEquals("3788", hyCard.forms[0].targetPid)
         assertEquals("290003788", hyCard.forms[1].targetPid)
 
-        // Creator search hits all 15 credited items (grouped into 14 cards since hunyuan is paired)
+        // New dual-form card: 荒魂·混元天尊（双形态） without author credit
+        val hhCard = cards.firstOrNull { it.key == "group:huanghun_hunyuan_dual" }
+        assertNotNull("Dual-form card group:huanghun_hunyuan_dual missing", hhCard)
+        assertTrue(hhCard!!.isGroup)
+        assertEquals("荒魂·混元天尊（双形态）", hhCard.title)
+        assertTrue(hhCard.forms.all { it.author.isEmpty() })
+        assertEquals(2, hhCard.forms.size)
+        assertEquals("3788", hhCard.forms[0].targetPid)
+        assertEquals("290003788", hhCard.forms[1].targetPid)
+
+        // Creator searches
         val suozhiCards = CommunitySwfRepository.buildDisplayCards(snap.items, category = "all", query = "索子黄金葱")
         assertEquals(14, suozhiCards.size)
         assertEquals(15, suozhiCards.sumOf { it.forms.size })
+
+        val xmfCards = CommunitySwfRepository.buildDisplayCards(snap.items, category = "all", query = "小米饭")
+        assertEquals(8, xmfCards.size)
     }
 
     @Test
@@ -177,9 +222,11 @@ class AndroidSwfCompilerTest {
         val bundles = listOf(
             bundleRec(0, "ppets_5012", "hash5012", 1200L), // 1200B empty shell, no 15012 -> canFlashRevive
             bundleRec(1, "ppets_5026", "hash5026", 1200L), // 1200B empty shell, 15026 exists -> migratedTo=15026
-            bundleRec(2, "ppets_15026", "hash15026", 3_000_000L),
-            bundleRec(3, "ppets_5357", "hash5357", 1_400_000L), // < 2.5MB -> canFlashRemaster + remasterRecommended
-            bundleRec(4, "ppets_4422", "hash4422", 6_000_000L), // >= 2.5MB -> canFlashRemaster, not recommended
+            bundleRec(2, "ppets_15026", "hash15026", 3_000_000L), // in 15001..15599 -> canFlashRemaster
+            bundleRec(3, "ppets_5357", "hash5357", 1_400_000L), // in 5001..5599 -> canFlashRemaster + remasterRecommended
+            bundleRec(4, "ppets_4422", "hash4422", 6_000_000L), // outside 5001..5599 -> NOT remasterable (bitmap-repacked)
+            bundleRec(5, "ppets_5146", "hash5146", 1_200_000L), // F-end 404 exception -> NOT remasterable
+            bundleRec(6, "ppets_15607", "hash15607", 2_000_000L), // outside 15001..15599 (闪光英卡洛斯) -> NOT remasterable
         )
         val assets = listOf(
             "assets/pets/5012.prefab" to 0,
@@ -187,6 +234,8 @@ class AndroidSwfCompilerTest {
             "assets/pets/15026.prefab" to 2,
             "assets/pets/5357.prefab" to 3,
             "assets/pets/4422.prefab" to 4,
+            "assets/pets/5146.prefab" to 5,
+            "assets/pets/15607.prefab" to 6,
         )
         val petM = YooManifest.ParsedManifest(
             fileVersion = "1.5.2",
@@ -205,11 +254,13 @@ class AndroidSwfCompilerTest {
             15026 to ConfigTables.MonsterEntry(15026, "迁移空壳", 0, 0, 0, 0, 0, 0),
             5357 to ConfigTables.MonsterEntry(5357, "旧圣雷", 0, 0, 0, 0, 0, 0),
             4422 to ConfigTables.MonsterEntry(4422, "天奔流·东辉", 0, 0, 0, 0, 0, 0),
+            5146 to ConfigTables.MonsterEntry(5146, "F端缺失测试", 0, 0, 0, 0, 0, 0),
+            15607 to ConfigTables.MonsterEntry(15607, "闪光英卡洛斯", 0, 0, 0, 0, 0, 0),
         )
         val items = AndroidSkinEngine.buildCatalogItems(
             monsters = monsters,
             petManifest = petM,
-            cachedPetHashes = setOf("hash5357", "hash4422", "hash15026"),
+            cachedPetHashes = setOf("hash5357", "hash4422", "hash15026", "hash5146", "hash15607"),
         ).associateBy { it.id }
 
         assertTrue(items["5012"]!!.canFlashRevive)
@@ -221,8 +272,14 @@ class AndroidSwfCompilerTest {
         assertTrue(items["5357"]!!.canFlashRemaster)
         assertTrue(items["5357"]!!.remasterRecommended)
 
-        assertTrue(items["4422"]!!.canFlashRemaster)
+        assertTrue(items["15026"]!!.canFlashRemaster)
+        assertTrue(items["15026"]!!.remasterRecommended)
+
+        assertFalse(items["4422"]!!.canFlashRemaster)
         assertFalse(items["4422"]!!.remasterRecommended)
+
+        assertFalse(items["5146"]!!.canFlashRemaster)
+        assertFalse(items["15607"]!!.canFlashRemaster)
     }
 
     @Test
@@ -344,6 +401,36 @@ class AndroidSwfCompilerTest {
             }
         }
         return dst
+    }
+
+    @Test
+    fun test5_avatarCropMathScaleInvariance() {
+        // Preview box (248px) and final 200x200 output must stay proportionally identical for any pan/zoom
+        val rPreview = com.minakami.seerskin.ui.AvatarCropMath.computeDestRect(
+            srcW = 512,
+            srcH = 256,
+            boxSize = 248f,
+            scale = 2.0f,
+            normPanX = 0.15f,
+            normPanY = -0.25f,
+        )
+        val rOut = com.minakami.seerskin.ui.AvatarCropMath.computeDestRect(
+            srcW = 512,
+            srcH = 256,
+            boxSize = 200f,
+            scale = 2.0f,
+            normPanX = 0.15f,
+            normPanY = -0.25f,
+        )
+        for (i in 0 until 4) {
+            assertEquals("Normalized edge $i must match between preview and 200px output", rPreview[i] / 248f, rOut[i] / 200f, 1e-5f)
+        }
+        // Identity fitCenter for 200x200 image at scale=1, pan=0 fills [0,0,200,200]
+        val rFit = com.minakami.seerskin.ui.AvatarCropMath.computeDestRect(200, 200, 200f, 1f, 0f, 0f)
+        assertEquals(0f, rFit[0], 1e-4f)
+        assertEquals(0f, rFit[1], 1e-4f)
+        assertEquals(200f, rFit[2], 1e-4f)
+        assertEquals(200f, rFit[3], 1e-4f)
     }
 
     private fun lz4StoreBlock(src: ByteArray): ByteArray {

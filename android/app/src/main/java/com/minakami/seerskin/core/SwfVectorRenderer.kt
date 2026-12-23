@@ -484,7 +484,7 @@ object SwfVectorRenderer {
                 2 -> Paint.Join.MITER
                 else -> Paint.Join.ROUND
             }
-            paint.strokeMiter = ls.miterLimit
+            paint.strokeMiter = ls.miterLimit.coerceIn(1f, 4f)
             if (ls.fillStyle != null) {
                 applyFillPaint(paint, ls.fillStyle, bitmaps)
                 paint.style = Paint.Style.STROKE
@@ -508,6 +508,98 @@ object SwfVectorRenderer {
     }
 
     // ------------------------------------------------------------------
+    // Exact Flash / Porter-Duff Blend Mode Compositor (API 26+ consistent)
+    // ------------------------------------------------------------------
+    private val blendLutCache = HashMap<String, ByteArray>()
+
+    private fun getBlendLut(mode: String): ByteArray? = synchronized(blendLutCache) {
+        blendLutCache[mode]?.let { return it }
+        if (mode !in setOf("overlay", "hard-light", "multiply", "darken", "lighten", "subtract", "screen")) {
+            return null
+        }
+        val lut = ByteArray(65536)
+        for (d in 0..255) {
+            val df = d / 255f
+            val base = d shl 8
+            for (s in 0..255) {
+                val sf = s / 255f
+                val out = when (mode) {
+                    "overlay" -> if (df < 0.5f) 2f * df * sf else 1f - 2f * (1f - df) * (1f - sf)
+                    "hard-light" -> if (sf < 0.5f) 2f * sf * df else 1f - 2f * (1f - sf) * (1f - df)
+                    "multiply" -> df * sf
+                    "darken" -> if (df < sf) df else sf
+                    "lighten" -> if (df > sf) df else sf
+                    "subtract" -> max(0f, df - sf)
+                    else -> 1f - (1f - df) * (1f - sf)
+                }
+                lut[base or s] = (out * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()
+            }
+        }
+        blendLutCache[mode] = lut
+        lut
+    }
+
+    /**
+     * Blend a premultiplied ARGB_8888 src Bitmap onto premultiplied ARGB_8888 dst Bitmap
+     * using exact Flash Porter-Duff source-over formulas for overlay/hard-light/multiply/darken/lighten/subtract.
+     */
+    fun compositeBlendBitmap(dst: Bitmap, src: Bitmap, mode: String) {
+        val m = mode.lowercase()
+        val lut = getBlendLut(m) ?: return
+        val w = min(dst.width, src.width)
+        val h = min(dst.height, src.height)
+        if (w <= 0 || h <= 0) return
+        val n = w * h
+        val dPx = IntArray(n)
+        val sPx = IntArray(n)
+        dst.getPixels(dPx, 0, w, 0, 0, w, h)
+        src.getPixels(sPx, 0, w, 0, 0, w, h)
+
+        for (i in 0 until n) {
+            val sp = sPx[i]
+            val sa = (sp ushr 24) and 0xFF
+            if (sa == 0) continue
+            val dp = dPx[i]
+            val da = (dp ushr 24) and 0xFF
+            if (da == 0) {
+                dPx[i] = sp
+                continue
+            }
+            // Android ARGB_8888 getPixels() returns unpremultiplied straight ARGB!
+            val sr = (sp ushr 16) and 0xFF
+            val sg = (sp ushr 8) and 0xFF
+            val sb = sp and 0xFF
+            val dr = (dp ushr 16) and 0xFF
+            val dg = (dp ushr 8) and 0xFF
+            val db = dp and 0xFF
+
+            val br = lut[(dr shl 8) or sr].toInt() and 0xFF
+            val bg = lut[(dg shl 8) or sg].toInt() and 0xFF
+            val bb = lut[(db shl 8) or sb].toInt() and 0xFF
+
+            if (sa == 255 && da == 255) {
+                dPx[i] = (0xFF shl 24) or (br shl 16) or (bg shl 8) or bb
+            } else {
+                val ws = sa * (255 - da)
+                val wd = da * (255 - sa)
+                val wb = sa * da
+                val aoNum = sa * 255 + wd
+                if (aoNum <= 0) {
+                    dPx[i] = 0
+                } else {
+                    val half = aoNum ushr 1
+                    val nr = ((ws * sr + wd * dr + wb * br + half) / aoNum).coerceIn(0, 255)
+                    val ng = ((ws * sg + wd * dg + wb * bg + half) / aoNum).coerceIn(0, 255)
+                    val nb = ((ws * sb + wd * db + wb * bb + half) / aoNum).coerceIn(0, 255)
+                    val na = ((aoNum + 127) / 255).coerceIn(0, 255)
+                    dPx[i] = (na shl 24) or (nr shl 16) or (ng shl 8) or nb
+                }
+            }
+        }
+        dst.setPixels(dPx, 0, w, 0, 0, w, h)
+    }
+
+    // ------------------------------------------------------------------
     // Filtered Subtree Compositing + Flash Filters
     // ------------------------------------------------------------------
     fun renderFilteredSubtree(
@@ -520,9 +612,14 @@ object SwfVectorRenderer {
         var miny = Float.POSITIVE_INFINITY
         var maxx = Float.NEGATIVE_INFINITY
         var maxy = Float.NEGATIVE_INFINITY
-        val leafTiles = ArrayList<Pair<SwfParser.DrawCmd.Leaf, RenderedTile>>(cmd.leaves.size)
+        val leafOps = ArrayList<Pair<SwfParser.DrawCmd, RenderedTile?>>(cmd.leaves.size)
 
-        for (lf in cmd.leaves) {
+        for (op in cmd.leaves) {
+            if (op is SwfParser.DrawCmd.MaskPush || op is SwfParser.DrawCmd.MaskPop) {
+                leafOps.add(op to null)
+                continue
+            }
+            val lf = op as? SwfParser.DrawCmd.Leaf ?: continue
             val t = baseTiles[lf.cid to lf.ratio] ?: continue
             val m = lf.matrix
             val pts = arrayOf(
@@ -537,9 +634,9 @@ object SwfVectorRenderer {
                 if (wy < miny) miny = wy
                 if (wy > maxy) maxy = wy
             }
-            leafTiles.add(lf to t)
+            leafOps.add(lf to t)
         }
-        if (leafTiles.isEmpty() || maxx <= minx || maxy <= miny) return null
+        if (leafOps.none { it.second != null } || maxx <= minx || maxy <= miny) return null
 
         val pSc = max(1f, filterMaxScale)
         val subSpan = max(1f, max(maxx - minx, maxy - miny))
@@ -554,8 +651,9 @@ object SwfVectorRenderer {
         val canvas = Canvas(subCanvasBmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val m = Matrix()
+        val maskStack = ArrayList<Bitmap>()
 
-        for ((lf, tile) in leafTiles) {
+        fun drawLeafOnto(targetCanvas: Canvas, lf: SwfParser.DrawCmd.Leaf, tile: RenderedTile, p: Paint) {
             val rz = subZoom / tile.zoomUsed
             val lm = lf.matrix
             val mA = lm.a * rz
@@ -571,25 +669,93 @@ object SwfVectorRenderer {
                     0f, 0f, 1f,
                 )
             )
-            paint.colorFilter = if (lf.cxform.isIdentity) null else cxformToColorFilter(lf.cxform)
-            paint.xfermode = when (lf.blend) {
-                "add" -> PorterDuffXfermode(PorterDuff.Mode.ADD)
-                "screen" -> PorterDuffXfermode(PorterDuff.Mode.SCREEN)
-                else -> null
-            }
             if (tile.solidSwatchArgb != null) {
-                canvas.save()
-                canvas.concat(m)
-                // Draw stretched solid 16x16 bitmap scaled to actual leaf tile size
+                targetCanvas.save()
+                targetCanvas.concat(m)
                 val dstW = (tile.lx1 - tile.lx0) * tile.zoomUsed
                 val dstH = (tile.ly1 - tile.ly0) * tile.zoomUsed
                 val scM = Matrix()
                 scM.setScale(dstW / tile.bitmap.width.toFloat(), dstH / tile.bitmap.height.toFloat())
-                canvas.drawBitmap(tile.bitmap, scM, paint)
-                canvas.restore()
+                targetCanvas.drawBitmap(tile.bitmap, scM, p)
+                targetCanvas.restore()
             } else {
-                canvas.drawBitmap(tile.bitmap, m, paint)
+                targetCanvas.drawBitmap(tile.bitmap, m, p)
             }
+        }
+
+        try {
+            for ((op, tile) in leafOps) {
+                when (op) {
+                    is SwfParser.DrawCmd.MaskPush -> {
+                        val maskBmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                        val mc = Canvas(maskBmp)
+                        val mp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                        for (ml in op.leaves) {
+                            val mt = baseTiles[ml.cid to ml.ratio] ?: continue
+                            drawLeafOnto(mc, ml, mt, mp)
+                        }
+                        if (maskStack.isNotEmpty()) {
+                            val interPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                            }
+                            mc.drawBitmap(maskStack.last(), 0f, 0f, interPaint)
+                        }
+                        maskStack.add(maskBmp)
+                    }
+                    is SwfParser.DrawCmd.MaskPop -> {
+                        if (maskStack.isNotEmpty()) {
+                            maskStack.removeAt(maskStack.size - 1).recycle()
+                        }
+                    }
+                    is SwfParser.DrawCmd.Leaf -> {
+                        if (tile == null) continue
+                        val blend = op.blend.lowercase()
+                        val needsCustomBlend = blend in setOf("overlay", "hard-light", "multiply", "darken", "lighten", "subtract")
+                        val hasMask = maskStack.isNotEmpty()
+
+                        if (needsCustomBlend || hasMask) {
+                            val tmpBmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                            try {
+                                val tc = Canvas(tmpBmp)
+                                paint.colorFilter = if (op.cxform.isIdentity) null else cxformToColorFilter(op.cxform)
+                                paint.xfermode = null
+                                drawLeafOnto(tc, op, tile, paint)
+                                if (hasMask) {
+                                    val clipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                                    }
+                                    tc.drawBitmap(maskStack.last(), 0f, 0f, clipPaint)
+                                }
+                                if (needsCustomBlend) {
+                                    compositeBlendBitmap(subCanvasBmp, tmpBmp, blend)
+                                } else {
+                                    paint.colorFilter = null
+                                    paint.xfermode = when (blend) {
+                                        "add" -> PorterDuffXfermode(PorterDuff.Mode.ADD)
+                                        "screen" -> PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                                        else -> null
+                                    }
+                                    canvas.drawBitmap(tmpBmp, 0f, 0f, paint)
+                                }
+                            } finally {
+                                tmpBmp.recycle()
+                            }
+                        } else {
+                            paint.colorFilter = if (op.cxform.isIdentity) null else cxformToColorFilter(op.cxform)
+                            paint.xfermode = when (blend) {
+                                "add" -> PorterDuffXfermode(PorterDuff.Mode.ADD)
+                                "screen" -> PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                                else -> null
+                            }
+                            drawLeafOnto(canvas, op, tile, paint)
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        } finally {
+            for (mb in maskStack) if (!mb.isRecycled) mb.recycle()
+            maskStack.clear()
         }
 
         val preBb = findTightAlphaBounds(subCanvasBmp)

@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -17,16 +19,32 @@ DEFAULT_REPO = "MinakamiYuqi/SeerSkin-Studio"
 DEFAULT_BRANCH = "main"
 
 # (source_id, url_template, prefer_system_proxy)
+# Prioritize China-direct fast CDN mirrors first so users without VPN download SWFs in ~2-3s.
 COMMUNITY_SWF_RAW_BASES: Tuple[Tuple[str, str, bool], ...] = (
-    ("github_raw", "https://raw.githubusercontent.com/{repo}/{branch}/community_swf/{rel}", True),
-    ("jsdelivr_cdn", "https://cdn.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}", False),
-    ("fastly_jsdelivr", "https://fastly.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}", False),
     ("gh_proxy", "https://gh-proxy.com/https://raw.githubusercontent.com/{repo}/{branch}/community_swf/{rel}", False),
+    ("gcore_jsdelivr", "https://gcore.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}", False),
+    ("testingcf_jsdelivr", "https://testingcf.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}", False),
+    ("jsdelivr_cdn", "https://cdn.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}", False),
+    ("github_raw", "https://raw.githubusercontent.com/{repo}/{branch}/community_swf/{rel}", True),
 )
+
+_LAST_FAST_SOURCE_ID: Optional[str] = None
 
 
 class CommunitySwfError(RuntimeError):
     """Domain error raised for community SWF catalog or download issues."""
+
+
+class DownloadPausedError(CommunitySwfError):
+    """Raised when a streaming SWF download is intentionally paused (keeping .part checkpoint)."""
+
+    def __init__(self, downloaded_bytes: int = 0) -> None:
+        super().__init__("下载已暂停")
+        self.downloaded_bytes = downloaded_bytes
+
+
+class DownloadCancelledError(CommunitySwfError):
+    """Raised when a streaming SWF download is intentionally cancelled."""
 
 
 def community_swf_cache_dir(data_root: str) -> str:
@@ -65,11 +83,15 @@ def _sha256_file(path: str) -> str:
 
 
 def _fetch_remote_bytes(
-    rel_path: str, repo: str, branch: str, timeout: int = 25
+    rel_path: str, repo: str, branch: str, timeout: int = 12
 ) -> Tuple[bytes, str, str]:
-    """Download bytes across GitHub/CDN mirrors with proxy fallback."""
+    """Download bytes across China-direct CDN mirrors & GitHub with sticky fastest-node memory."""
+    global _LAST_FAST_SOURCE_ID
     last_err: Optional[Exception] = None
-    for src_id, tmpl, prefer_proxy in COMMUNITY_SWF_RAW_BASES:
+    bases = list(COMMUNITY_SWF_RAW_BASES)
+    if _LAST_FAST_SOURCE_ID:
+        bases.sort(key=lambda x: 0 if x[0] == _LAST_FAST_SOURCE_ID else 1)
+    for src_id, tmpl, prefer_proxy in bases:
         url = tmpl.format(repo=repo, branch=branch, rel=rel_path.lstrip("/"))
         openers = (
             (urllib.request.build_opener(), urllib.request.build_opener(urllib.request.ProxyHandler({})))
@@ -80,7 +102,9 @@ def _fetch_remote_bytes(
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 SeerSkinStudio"})
             try:
                 with opener.open(req, timeout=timeout) as resp:
-                    return resp.read(), src_id, url
+                    data = resp.read()
+                    _LAST_FAST_SOURCE_ID = src_id
+                    return data, src_id, url
             except urllib.error.HTTPError as e:
                 last_err = e
                 if e.code == 404:
@@ -293,9 +317,260 @@ def download_community_swf(
     }
 
 
+def clear_community_swf_part(item_id: str, data_root: str) -> bool:
+    try:
+        item, _, _ = _find_catalog_item(item_id, data_root)
+        fn = os.path.basename(str(item.get("filename") or f"{item['id']}.swf"))
+        pf = os.path.join(community_swf_cache_dir(data_root), fn + ".part")
+        if os.path.isfile(pf):
+            os.remove(pf)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def download_community_swf_streaming(
+    item_id: str,
+    data_root: str,
+    *,
+    force: bool = False,
+    pause_event: Optional[threading.Event] = None,
+    cancel_event: Optional[threading.Event] = None,
+    progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+    log: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """Resumable streaming community SWF download with HTTP Range, live speed/progress, pause & cancel."""
+    global _LAST_FAST_SOURCE_ID
+    item, repo, branch = _find_catalog_item(item_id, data_root)
+    fn = os.path.basename(str(item.get("filename") or f"{item['id']}.swf"))
+    title = str(item.get("title") or fn)
+    expected_sha = str(item.get("sha256") or "").strip().lower()
+    expected_size = int(item.get("size_bytes") or 0)
+    cache_dir = community_swf_cache_dir(data_root)
+    os.makedirs(cache_dir, exist_ok=True)
+    local_swf = os.path.join(cache_dir, fn)
+    part_file = local_swf + ".part"
+
+    def emit(
+        src_id: str,
+        downloaded: int,
+        total: int,
+        speed: int,
+        status_text: str,
+        paused: bool = False,
+    ) -> None:
+        if progress_cb:
+            progress_cb(
+                {
+                    "item_id": item["id"],
+                    "title": title,
+                    "source_id": src_id,
+                    "downloaded_bytes": downloaded,
+                    "total_bytes": total,
+                    "speed_bps": speed,
+                    "status_text": status_text,
+                    "paused": paused,
+                }
+            )
+
+    if not force and os.path.isfile(local_swf):
+        try:
+            with open(local_swf, "rb") as f:
+                hdr = f.read(3)
+            if hdr in (b"FWS", b"CWS", b"ZWS") and (not expected_sha or _sha256_file(local_swf) == expected_sha):
+                sz = os.path.getsize(local_swf)
+                if os.path.isfile(part_file):
+                    try:
+                        os.remove(part_file)
+                    except OSError:
+                        pass
+                emit("cache", sz, sz, 0, "本地已缓存")
+                return {
+                    "item": item,
+                    "swf_path": local_swf,
+                    "from_cache": True,
+                    "source": "cache",
+                    "url": local_swf,
+                }
+        except OSError:
+            pass
+
+    if force and os.path.isfile(part_file):
+        try:
+            os.remove(part_file)
+        except OSError:
+            pass
+
+    bases = list(COMMUNITY_SWF_RAW_BASES)
+    if _LAST_FAST_SOURCE_ID:
+        bases.sort(key=lambda x: 0 if x[0] == _LAST_FAST_SOURCE_ID else 1)
+
+    last_err: Optional[Exception] = None
+    for idx, (src_id, tmpl, prefer_proxy) in enumerate(bases):
+        if cancel_event and cancel_event.is_set():
+            clear_community_swf_part(item_id, data_root)
+            raise DownloadCancelledError("下载已取消")
+        if pause_event and pause_event.is_set():
+            raise DownloadPausedError(os.path.getsize(part_file) if os.path.isfile(part_file) else 0)
+
+        url = tmpl.format(repo=repo, branch=branch, rel=f"files/{fn}")
+        openers = (
+            (urllib.request.build_opener(), urllib.request.build_opener(urllib.request.ProxyHandler({})))
+            if prefer_proxy
+            else (urllib.request.build_opener(urllib.request.ProxyHandler({})), urllib.request.build_opener())
+        )
+
+        for opener in openers:
+            if cancel_event and cancel_event.is_set():
+                clear_community_swf_part(item_id, data_root)
+                raise DownloadCancelledError("下载已取消")
+            if pause_event and pause_event.is_set():
+                raise DownloadPausedError(os.path.getsize(part_file) if os.path.isfile(part_file) else 0)
+
+            existing = os.path.getsize(part_file) if os.path.isfile(part_file) else 0
+            if expected_size > 0 and existing >= expected_size:
+                existing = 0
+                try:
+                    os.remove(part_file)
+                except OSError:
+                    pass
+
+            emit(
+                src_id,
+                existing,
+                expected_size,
+                0,
+                f"正在从 {src_id} 断点续传 ({idx + 1}/{len(bases)})..."
+                if existing > 0
+                else f"正在连接 {src_id} 节点 ({idx + 1}/{len(bases)})...",
+            )
+
+            headers = {"User-Agent": "Mozilla/5.0 SeerSkinStudio"}
+            if existing > 0:
+                headers["Range"] = f"bytes={existing}-"
+            req = urllib.request.Request(url, headers=headers)
+            try:
+                with opener.open(req, timeout=12) as resp:
+                    status = getattr(resp, "status", 200)
+                    is_resume = status == 206 and existing > 0
+                    base_off = existing if is_resume else 0
+                    clen = resp.headers.get("Content-Length")
+                    total = (base_off + int(clen)) if (clen and clen.isdigit()) else expected_size
+                    mode = "ab" if is_resume else "wb"
+                    downloaded = base_off
+                    win_bytes = 0
+                    win_t0 = time.monotonic()
+                    last_emit = 0.0
+                    speed = 0
+
+                    with open(part_file, mode) as out_f:
+                        while True:
+                            if cancel_event and cancel_event.is_set():
+                                out_f.flush()
+                                raise DownloadCancelledError("下载已取消")
+                            if pause_event and pause_event.is_set():
+                                out_f.flush()
+                                raise DownloadPausedError(downloaded)
+                            chunk = resp.read(16384)
+                            if not chunk:
+                                break
+                            out_f.write(chunk)
+                            downloaded += len(chunk)
+                            win_bytes += len(chunk)
+                            now = time.monotonic()
+                            if now - win_t0 >= 0.35:
+                                speed = int(win_bytes / max(0.05, now - win_t0))
+                                win_bytes = 0
+                                win_t0 = now
+                            if now - last_emit >= 0.12:
+                                last_emit = now
+                                emit(
+                                    src_id,
+                                    downloaded,
+                                    total,
+                                    speed,
+                                    f"断点续传中 · {src_id}" if is_resume else f"下载中 · {src_id}",
+                                )
+                        out_f.flush()
+
+                if cancel_event and cancel_event.is_set():
+                    clear_community_swf_part(item_id, data_root)
+                    raise DownloadCancelledError("下载已取消")
+                if pause_event and pause_event.is_set():
+                    raise DownloadPausedError(downloaded)
+
+                with open(part_file, "rb") as rf:
+                    data = rf.read()
+                if len(data) < 12 or data[:3] not in (b"FWS", b"CWS", b"ZWS"):
+                    try:
+                        os.remove(part_file)
+                    except OSError:
+                        pass
+                    last_err = CommunitySwfError(f"{src_id} 返回无效 SWF 文件头")
+                    continue
+                if expected_sha and _sha256_bytes(data) != expected_sha:
+                    try:
+                        os.remove(part_file)
+                    except OSError:
+                        pass
+                    last_err = CommunitySwfError(f"{src_id} SHA-256 校验失败")
+                    continue
+
+                os.replace(part_file, local_swf)
+                _LAST_FAST_SOURCE_ID = src_id
+                emit(src_id, len(data), len(data), speed, "下载完成并校验通过")
+                if log:
+                    log(f"[玩家自制SWF] 已从 {src_id} 下载 {title}（{len(data)//1024} KB，SHA-256 校验通过）")
+                return {
+                    "item": item,
+                    "swf_path": local_swf,
+                    "from_cache": False,
+                    "source": src_id,
+                    "url": url,
+                }
+            except (DownloadCancelledError, DownloadPausedError):
+                raise
+            except urllib.error.HTTPError as e:
+                if e.code == 416 and existing > 0:
+                    try:
+                        os.remove(part_file)
+                    except OSError:
+                        pass
+                last_err = e
+                if e.code == 404:
+                    break
+            except Exception as e:
+                if cancel_event and cancel_event.is_set():
+                    clear_community_swf_part(item_id, data_root)
+                    raise DownloadCancelledError("下载已取消")
+                if pause_event and pause_event.is_set():
+                    raise DownloadPausedError(os.path.getsize(part_file) if os.path.isfile(part_file) else 0)
+                last_err = e
+
+    # Dev-mode local repo fallback
+    if not getattr(sys, "frozen", False):
+        local_repo_fp = os.path.join(_repo_community_dir(), "files", fn)
+        if os.path.isfile(local_repo_fp):
+            with open(local_repo_fp, "rb") as f:
+                data = f.read()
+            ge.atomic_write_bytes(local_swf, data)
+            emit("local_repo", len(data), len(data), 0, "已从本地仓库载入")
+            return {
+                "item": item,
+                "swf_path": local_swf,
+                "from_cache": False,
+                "source": "local_repo",
+                "url": local_repo_fp,
+            }
+
+    raise CommunitySwfError(str(last_err or f"下载 {fn} 失败"))
+
+
 def delete_community_swf_cache(item_id: str, data_root: str) -> Dict[str, Any]:
     item, _, _ = _find_catalog_item(item_id, data_root)
     fn = os.path.basename(str(item.get("filename") or f"{item['id']}.swf"))
+    clear_community_swf_part(item_id, data_root)
     local_swf = os.path.join(community_swf_cache_dir(data_root), fn)
     removed = False
     if os.path.isfile(local_swf):

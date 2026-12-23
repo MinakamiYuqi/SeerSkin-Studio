@@ -23,13 +23,16 @@ import com.minakami.seerskin.core.SwfParser
 import com.minakami.seerskin.storage.StorageBridge
 import com.minakami.seerskin.storage.WirelessPairingService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -123,6 +126,14 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var swfCompileProgress by mutableStateOf<Pair<Int, String>?>(null)
         private set
+    var swfDownloadProgress by mutableStateOf<CommunitySwfRepository.SwfDownloadProgress?>(null)
+        private set
+    private var swfDownloadJob: Job? = null
+    private val swfDlPauseFlag = AtomicBoolean(false)
+    private val swfDlCancelFlag = AtomicBoolean(false)
+    private val swfDlConnRef = AtomicReference<HttpURLConnection?>(null)
+    private var swfDlQueueItems: List<CommunitySwfRepository.CommunitySwfItem> = emptyList()
+    private var swfDlQueueSendToWorkshop: Boolean = false
 
     val logs = mutableStateListOf<String>()
 
@@ -433,26 +444,111 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun performSwap(targetPid: String, skinPid: String, syncHead: Boolean, pairTransform: Boolean) {
-        val t = targetPid.trim()
-        val s = skinPid.trim()
-        if (t.isEmpty() || s.isEmpty()) {
-            snackMessage = "请先填写目标精灵和皮肤精灵序号"
+    fun performSwap(
+        targetPidsRaw: String,
+        skinPid: String,
+        syncHead: Boolean,
+        pairTransform: Boolean,
+        customHeadBitmap: Bitmap? = null,
+    ) {
+        val targets = try {
+            AndroidSkinEngine.parsePetIdList(targetPidsRaw)
+        } catch (e: Throwable) {
+            snackMessage = e.message ?: "目标精灵序号格式不正确"
             return
         }
-        val pairs = mutableListOf(t to s)
-        if (pairTransform) {
-            val tItem = catalog.firstOrNull { it.id == t }
-            val sItem = catalog.firstOrNull { it.id == s }
-            if (tItem != null && tItem.transform > 0) {
-                val sTrans = if (sItem != null && sItem.transform > 0) sItem.transform.toString() else s
-                pairs.add(tItem.transform.toString() to sTrans)
+        val s = skinPid.trim().removePrefix("#").trim()
+        if (targets.isEmpty() || s.isEmpty()) {
+            snackMessage = "请先选择要替换的目标精灵和皮肤外观"
+            return
+        }
+        val sItem = catalog.firstOrNull { it.id == s }
+        val pairs = mutableListOf<Pair<String, String>>()
+        for (t in targets) {
+            pairs.add(t to s)
+            if (pairTransform) {
+                val tItem = catalog.firstOrNull { it.id == t }
+                if (tItem != null && tItem.transform > 0) {
+                    val sTrans = if (sItem != null && sItem.transform > 0) sItem.transform.toString() else s
+                    pairs.add(tItem.transform.toString() to sTrans)
+                }
             }
         }
-        runTask("正在写入换肤模型与清单...") {
-            val msg = engine.swapPets(pairs, syncHead = syncHead) { appendLog(it) }
-            refreshLiveStateLocked()
-            msg
+        val title = if (targets.size > 1) "正在批量为 ${targets.size} 只精灵写入换肤与清单..." else "正在写入换肤模型与清单..."
+        val headCopy = customHeadBitmap?.let {
+            if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, false) else null
+        }
+        runTask(title) {
+            try {
+                val msg = engine.swapPets(pairs, syncHead = syncHead, customHeadBitmap = headCopy) { appendLog(it) }
+                refreshLiveStateLocked()
+                msg
+            } finally {
+                headCopy?.recycle()
+            }
+        }
+    }
+
+    suspend fun loadAvatarEditorSources(
+        targetPid: String,
+        skinPidHint: String = "",
+        localBundlePath: String = "",
+    ): AndroidSkinEngine.AvatarSourceCandidates = withContext(Dispatchers.IO) {
+        engine.loadAvatarEditorSources(
+            targetPid = targetPid,
+            skinPidHint = skinPidHint,
+            localBundlePath = localBundlePath,
+            log = { appendLog(it) },
+        )
+    }
+
+    suspend fun decodeGalleryBitmap(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
+        try {
+            decodeBitmapFromUri(uri)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun updatePetHeadOnly(targetPidsRaw: String, croppedHead200: Bitmap) {
+        val targets = try {
+            AndroidSkinEngine.parsePetIdList(targetPidsRaw)
+        } catch (e: Throwable) {
+            snackMessage = e.message ?: "目标精灵序号格式不正确"
+            return
+        }
+        if (targets.isEmpty()) {
+            snackMessage = "请先选择至少一只目标精灵"
+            return
+        }
+        val copy = if (!croppedHead200.isRecycled) croppedHead200.copy(Bitmap.Config.ARGB_8888, false) else return
+        runTask("正在原地更新 200×200 头像（保留当前模型，共 ${targets.size} 只）...") {
+            try {
+                var ok = 0
+                val fails = ArrayList<String>()
+                var lastMsg = ""
+                for ((idx, pid) in targets.withIndex()) {
+                    if (targets.size > 1) {
+                        withContext(Dispatchers.Main) { busyMessage = "正在更新头像 (${idx + 1}/${targets.size}) #$pid..." }
+                    }
+                    try {
+                        lastMsg = engine.updatePetHeadOnly(pid, copy) { appendLog(it) }
+                        ok++
+                    } catch (e: Throwable) {
+                        fails.add("#$pid(${e.message})")
+                        appendLog("[改头像] #$pid 失败：${e.message}")
+                    }
+                }
+                refreshLiveStateLocked()
+                when {
+                    targets.size == 1 && ok == 1 -> lastMsg
+                    fails.isEmpty() -> "已原地更新全部 $ok 只精灵的 200×200 头像（保留模型不变），重开游戏生效！"
+                    ok > 0 -> "已更新 $ok / ${targets.size} 只头像，部分失败：${fails.take(2).joinToString("；")}"
+                    else -> throw IllegalStateException(fails.firstOrNull() ?: "更新头像失败")
+                }
+            } finally {
+                copy.recycle()
+            }
         }
     }
 
@@ -465,26 +561,84 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun injectCustomHeadFromUri(targetPid: String, uri: Uri) {
-        runTask("正在转换并写入 200×200 自定义头像...") {
+    fun injectCustomHeadFromUri(targetPidsRaw: String, uri: Uri) {
+        val targets = try {
+            AndroidSkinEngine.parsePetIdList(targetPidsRaw)
+        } catch (e: Throwable) {
+            snackMessage = e.message ?: "目标精灵序号格式不正确"
+            return
+        }
+        if (targets.isEmpty()) {
+            snackMessage = "请先选择至少一只目标精灵"
+            return
+        }
+        runTask("正在转换并写入 200×200 自定义头像（共 ${targets.size} 只）...") {
             val bmp = decodeBitmapFromUri(uri) ?: throw IllegalArgumentException("无法读取所选图片")
             try {
-                val msg = engine.injectCustomHead(targetPid, bmp) { appendLog(it) }
+                var ok = 0
+                val fails = ArrayList<String>()
+                var lastMsg = ""
+                for ((idx, pid) in targets.withIndex()) {
+                    if (targets.size > 1) {
+                        withContext(Dispatchers.Main) { busyMessage = "正在写入自定义头像 (${idx + 1}/${targets.size}) #$pid..." }
+                    }
+                    try {
+                        lastMsg = engine.injectCustomHead(pid, bmp) { appendLog(it) }
+                        ok++
+                    } catch (e: Throwable) {
+                        fails.add("#$pid(${e.message})")
+                        appendLog("[自定义头像] #$pid 失败：${e.message}")
+                    }
+                }
                 refreshLiveStateLocked()
-                msg
+                when {
+                    targets.size == 1 && ok == 1 -> lastMsg
+                    fails.isEmpty() -> "已成功为全部 $ok 只精灵写入 200×200 自定义头像，重启游戏生效！"
+                    ok > 0 -> "已写入 $ok / ${targets.size} 只头像，部分失败：${fails.take(2).joinToString("；")}"
+                    else -> throw IllegalStateException(fails.firstOrNull() ?: "写入失败")
+                }
             } finally {
                 bmp.recycle()
             }
         }
     }
 
-    fun applyCustomAtlasFromUri(targetPid: String, uri: Uri) {
-        runTask("正在回编自定义高清图集并写入游戏...") {
+    fun applyCustomAtlasFromUri(targetPidsRaw: String, uri: Uri) {
+        val targets = try {
+            AndroidSkinEngine.parsePetIdList(targetPidsRaw)
+        } catch (e: Throwable) {
+            snackMessage = e.message ?: "目标精灵序号格式不正确"
+            return
+        }
+        if (targets.isEmpty()) {
+            snackMessage = "请先选择至少一只目标精灵"
+            return
+        }
+        runTask("正在回编自定义高清图集并写入游戏（共 ${targets.size} 只）...") {
             val bmp = decodeBitmapFromUri(uri) ?: throw IllegalArgumentException("无法读取所选图集图片")
             try {
-                val msg = engine.applyCustomAtlas(targetPid, bmp) { appendLog(it) }
+                var ok = 0
+                val fails = ArrayList<String>()
+                var lastMsg = ""
+                for ((idx, pid) in targets.withIndex()) {
+                    if (targets.size > 1) {
+                        withContext(Dispatchers.Main) { busyMessage = "正在回编图集 (${idx + 1}/${targets.size}) #$pid..." }
+                    }
+                    try {
+                        lastMsg = engine.applyCustomAtlas(pid, bmp) { appendLog(it) }
+                        ok++
+                    } catch (e: Throwable) {
+                        fails.add("#$pid(${e.message})")
+                        appendLog("[自定义图集] #$pid 失败：${e.message}")
+                    }
+                }
                 refreshLiveStateLocked()
-                msg
+                when {
+                    targets.size == 1 && ok == 1 -> lastMsg
+                    fails.isEmpty() -> "已成功为全部 $ok 只精灵回填自定义图集，重启游戏生效！"
+                    ok > 0 -> "已回填 $ok / ${targets.size} 只图集，部分失败：${fails.take(2).joinToString("；")}"
+                    else -> throw IllegalStateException(fails.firstOrNull() ?: "回填失败")
+                }
             } finally {
                 bmp.recycle()
             }
@@ -631,41 +785,207 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadCommunitySwf(item: CommunitySwfRepository.CommunitySwfItem, sendToWorkshop: Boolean = false) {
-        runTask("正在下载「${item.title}」(${"%.1f".format(item.sizeBytes / (1024.0 * 1024.0))} MB)...") {
-            val ctx = getApplication<Application>()
-            val (dlItem, srcId) = CommunitySwfRepository.downloadItemSwf(ctx, item.id) { appendLog(it) }
-            communitySnapshot = CommunitySwfRepository.loadCatalog(ctx, refreshRemote = false)
-            if (sendToWorkshop && dlItem.localSwfPath.isNotEmpty()) {
-                val f = File(dlItem.localSwfPath)
-                inspectSwfFileInternal(
-                    file = f,
-                    sourceMode = "community",
-                    sourcePid = dlItem.targetPid,
-                    sourceCommunityId = dlItem.id,
-                    preferredZoom = dlItem.recommendedZoom.toFloat(),
-                )
-                withContext(Dispatchers.Main) {
-                    selectedMainTab = 3
-                    selectedWorkshopSubTab = 2
+        startCommunitySwfDownloadQueue(listOf(item), sendToWorkshop = sendToWorkshop)
+    }
+
+    fun downloadCommunityGroup(items: List<CommunitySwfRepository.CommunitySwfItem>) {
+        val pending = items.filter { !it.downloaded }.ifEmpty { items }
+        startCommunitySwfDownloadQueue(pending, sendToWorkshop = false)
+    }
+
+    private fun startCommunitySwfDownloadQueue(
+        items: List<CommunitySwfRepository.CommunitySwfItem>,
+        sendToWorkshop: Boolean,
+    ) {
+        if (items.isEmpty()) return
+        // Cancel any previous running download cleanly first
+        if (swfDownloadJob?.isActive == true) {
+            swfDlCancelFlag.set(true)
+            viewModelScope.launch(Dispatchers.IO) {
+                try { swfDlConnRef.get()?.disconnect() } catch (_: Throwable) {}
+            }
+            swfDownloadJob?.cancel()
+        }
+
+        swfDlQueueItems = items
+        swfDlQueueSendToWorkshop = sendToWorkshop
+        swfDlPauseFlag.set(false)
+        swfDlCancelFlag.set(false)
+
+        val first = items.first()
+        val ctx = getApplication<Application>()
+        swfDownloadProgress = CommunitySwfRepository.SwfDownloadProgress(
+            itemId = first.id,
+            title = first.title,
+            sourceId = "gh_proxy",
+            downloadedBytes = CommunitySwfRepository.getPartialBytes(ctx, first.filename),
+            totalBytes = first.sizeBytes,
+            speedBytesPerSec = 0L,
+            paused = false,
+            statusText = "准备连接国内加速节点...",
+            queueIndex = 1,
+            queueTotal = items.size,
+        )
+
+        swfDownloadJob = viewModelScope.launch {
+            try {
+                var lastDlItem: CommunitySwfRepository.CommunitySwfItem? = null
+                var lastSrcId = ""
+                var okCnt = 0
+                for ((idx, it) in items.withIndex()) {
+                    val (dlItem, srcId) = withContext(Dispatchers.IO) {
+                        CommunitySwfRepository.downloadItemSwf(
+                            context = ctx,
+                            itemId = it.id,
+                            pauseFlag = swfDlPauseFlag,
+                            cancelFlag = swfDlCancelFlag,
+                            activeConnRef = swfDlConnRef,
+                            queueIndex = idx + 1,
+                            queueTotal = items.size,
+                            onProgress = { prog ->
+                                viewModelScope.launch(Dispatchers.Main) {
+                                    if (!swfDlCancelFlag.get()) {
+                                        swfDownloadProgress = prog
+                                    }
+                                }
+                            },
+                            log = { appendLog(it) },
+                        )
+                    }
+                    lastDlItem = dlItem
+                    lastSrcId = srcId
+                    okCnt++
+                    // Refresh snapshot after each item completes
+                    val updatedSnap = withContext(Dispatchers.IO) {
+                        CommunitySwfRepository.loadCatalog(ctx, refreshRemote = false)
+                    }
+                    communitySnapshot = updatedSnap
                 }
-                "已下载并载入「${dlItem.title}」，请点下方开始转换！"
-            } else {
-                "已从 $srcId 缓存「${dlItem.title}」！"
+
+                swfDownloadProgress = null
+                swfDlQueueItems = emptyList()
+
+                if (sendToWorkshop && items.size == 1 && lastDlItem != null && lastDlItem.localSwfPath.isNotEmpty()) {
+                    runTask("正在解析「${lastDlItem.title}」SWF 动作与部件...") {
+                        val f = File(lastDlItem.localSwfPath)
+                        inspectSwfFileInternal(
+                            file = f,
+                            sourceMode = "community",
+                            sourcePid = lastDlItem.targetPid,
+                            sourceCommunityId = lastDlItem.id,
+                            preferredZoom = lastDlItem.recommendedZoom.toFloat(),
+                        )
+                        withContext(Dispatchers.Main) {
+                            selectedMainTab = 3
+                            selectedWorkshopSubTab = 1
+                        }
+                        "已从 $lastSrcId 下载并载入「${lastDlItem.title}」，请点下方开始转换！"
+                    }
+                } else {
+                    snackMessage = if (items.size > 1) {
+                        "已完成全部 $okCnt 份 SWF 缓存！"
+                    } else {
+                        "已从 $lastSrcId 缓存「${lastDlItem?.title ?: first.title}」！"
+                    }
+                }
+            } catch (e: CommunitySwfRepository.DownloadPausedException) {
+                val cur = swfDownloadProgress
+                if (cur != null) {
+                    swfDownloadProgress = cur.copy(
+                        downloadedBytes = e.downloadedBytes,
+                        speedBytesPerSec = 0L,
+                        paused = true,
+                        statusText = "已暂停（已保留断点，随时点继续）",
+                    )
+                }
+                appendLog("[玩家自制SWF] 已暂停下载（断点 ${e.downloadedBytes / 1024} KB）")
+                snackMessage = "已暂停下载，可随时点「继续」断点续传"
+            } catch (_: CommunitySwfRepository.DownloadCancelledException) {
+                swfDownloadProgress = null
+                swfDlQueueItems = emptyList()
+                appendLog("[玩家自制SWF] 用户已取消下载")
+                snackMessage = "已取消 SWF 下载"
+            } catch (e: Throwable) {
+                if (swfDlCancelFlag.get()) {
+                    swfDownloadProgress = null
+                    swfDlQueueItems = emptyList()
+                } else if (swfDlPauseFlag.get()) {
+                    val cur = swfDownloadProgress
+                    if (cur != null) {
+                        swfDownloadProgress = cur.copy(
+                            speedBytesPerSec = 0L,
+                            paused = true,
+                            statusText = "已暂停（可点击继续重试）",
+                        )
+                    }
+                } else {
+                    val msg = e.message ?: e.javaClass.simpleName
+                    val cur = swfDownloadProgress
+                    if (cur != null) {
+                        swfDownloadProgress = cur.copy(
+                            speedBytesPerSec = 0L,
+                            paused = true,
+                            statusText = "下载中断：$msg（点继续重试）",
+                        )
+                    }
+                    appendLog("[玩家自制SWF] 下载失败：$msg")
+                    snackMessage = "下载失败：$msg"
+                }
             }
         }
     }
 
-    fun downloadCommunityGroup(items: List<CommunitySwfRepository.CommunitySwfItem>) {
-        runTask("正在连下双形态（共 ${items.size} 份）...") {
-            val ctx = getApplication<Application>()
-            var cnt = 0
-            for (it in items) {
-                CommunitySwfRepository.downloadItemSwf(ctx, it.id) { appendLog(it) }
-                cnt++
+    fun pauseCommunitySwfDownload() {
+        val cur = swfDownloadProgress ?: return
+        if (cur.paused) return
+        swfDlPauseFlag.set(true)
+        swfDownloadProgress = cur.copy(
+            speedBytesPerSec = 0L,
+            paused = true,
+            statusText = "正在暂停并保存断点...",
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                swfDlConnRef.get()?.disconnect()
+            } catch (_: Throwable) {
             }
-            communitySnapshot = CommunitySwfRepository.loadCatalog(ctx, refreshRemote = false)
-            "已完成双形态 $cnt 份 SWF 缓存！"
         }
+    }
+
+    fun resumeCommunitySwfDownload() {
+        val items = swfDlQueueItems
+        if (items.isEmpty()) {
+            swfDownloadProgress = null
+            return
+        }
+        val ctx = getApplication<Application>()
+        val snap = communitySnapshot
+        val remaining = items.filter { it ->
+            val fresh = snap?.items?.firstOrNull { s -> s.id == it.id } ?: it
+            !fresh.downloaded
+        }.ifEmpty { items }
+        startCommunitySwfDownloadQueue(remaining, sendToWorkshop = swfDlQueueSendToWorkshop)
+    }
+
+    fun cancelCommunitySwfDownload() {
+        swfDlCancelFlag.set(true)
+        swfDlPauseFlag.set(false)
+        val toClean = swfDlQueueItems
+        val ctx = getApplication<Application>()
+        swfDownloadProgress = null
+        swfDlQueueItems = emptyList()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                swfDlConnRef.get()?.disconnect()
+            } catch (_: Throwable) {
+            }
+            for (it in toClean) {
+                CommunitySwfRepository.clearItemPartFile(ctx, it.filename)
+            }
+        }
+        swfDownloadJob?.cancel()
+        swfDownloadJob = null
+        snackMessage = "已取消下载并清理断点"
     }
 
     fun loadCommunityItemIntoWorkshop(item: CommunitySwfRepository.CommunitySwfItem) {
@@ -684,7 +1004,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             )
             withContext(Dispatchers.Main) {
                 selectedMainTab = 3
-                selectedWorkshopSubTab = 2
+                selectedWorkshopSubTab = 1
             }
             "已载入「${item.title}」至 SWF 转换工坊！"
         }
@@ -718,7 +1038,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             )
             withContext(Dispatchers.Main) {
                 selectedMainTab = 3
-                selectedWorkshopSubTab = 2
+                selectedWorkshopSubTab = 1
             }
             "已从官服 F 端拉取并解析 #$normPid.swf！"
         }
@@ -823,24 +1143,63 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun installCompiledSwfToPet(item: SwfBundleCompiler.CompiledBundleItem, targetPid: String, syncHead: Boolean) {
-        val t = targetPid.trim().removePrefix("#").trim()
-        if (t.isEmpty()) {
-            snackMessage = "请输入要装入的目标精灵或皮肤 ID"
+    fun installCompiledSwfToPet(
+        item: SwfBundleCompiler.CompiledBundleItem,
+        targetPidsRaw: String,
+        syncHead: Boolean,
+        customHeadBitmap: Bitmap? = null,
+    ) {
+        val targets = try {
+            AndroidSkinEngine.parsePetIdList(targetPidsRaw.replace("#", ""))
+        } catch (e: Throwable) {
+            snackMessage = e.message ?: "目标精灵序号格式不正确"
             return
         }
-        runTask("正在将「${item.name}」装入 #$t 进游戏...") {
-            val headFile = if (item.headPath.isNotEmpty()) File(item.headPath) else null
-            val msg = engine.installCustomModelBundle(
-                targetPid = t,
-                bundleFile = File(item.bundlePath),
-                skinLabel = item.name,
-                syncHead = syncHead,
-                headPngFile = headFile,
-                log = { appendLog(it) },
-            )
-            refreshLiveStateLocked()
-            msg
+        if (targets.isEmpty()) {
+            snackMessage = "请选择要装入的目标精灵或皮肤"
+            return
+        }
+        val headCopy = customHeadBitmap?.let {
+            if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, false) else null
+        }
+        runTask("正在将「${item.name}」装入 ${if (targets.size > 1) "${targets.size} 只精灵" else "#${targets.first()}"}...") {
+            try {
+                val headFile = if (item.headPath.isNotEmpty()) File(item.headPath) else null
+                var ok = 0
+                val fails = ArrayList<String>()
+                var lastMsg = ""
+                for ((idx, t) in targets.withIndex()) {
+                    if (targets.size > 1) {
+                        withContext(Dispatchers.Main) {
+                            busyMessage = "正在装入「${item.name}」(${idx + 1}/${targets.size}) -> #$t..."
+                        }
+                    }
+                    try {
+                        lastMsg = engine.installCustomModelBundle(
+                            targetPid = t,
+                            bundleFile = File(item.bundlePath),
+                            skinLabel = item.name,
+                            syncHead = syncHead,
+                            headPngFile = headFile,
+                            customHeadBitmap = headCopy,
+                            log = { appendLog(it) },
+                        )
+                        ok++
+                    } catch (e: Throwable) {
+                        fails.add("#$t(${e.message})")
+                        appendLog("[SWF装入] #$t 失败：${e.message}")
+                    }
+                }
+                refreshLiveStateLocked()
+                when {
+                    targets.size == 1 && ok == 1 -> lastMsg
+                    fails.isEmpty() -> "已成功将「${item.name}」批量装入全部 $ok 只精灵，重启游戏生效！"
+                    ok > 0 -> "已装入 $ok / ${targets.size} 只精灵，部分跳过：${fails.take(2).joinToString("；")}"
+                    else -> throw IllegalStateException(fails.firstOrNull() ?: "装入失败")
+                }
+            } finally {
+                headCopy?.recycle()
+            }
         }
     }
 

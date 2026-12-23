@@ -891,10 +891,16 @@ html, body {
           </div>
 
           <div class="row" style="margin-top:14px;justify-content:space-between">
-            <div class="row">
+            <div class="row" style="gap:10px">
               <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
                 <input type="checkbox" id="chk-sync-head" checked /> 同步替换精灵头像
               </label>
+              <button class="btn btn-sm btn-teal" id="btn-swap-crop-head" type="button" onclick="openSwapAvatarCrop()">✂️ 选头像 / 微调</button>
+              <span id="swap-custom-head-chip" style="display:none;align-items:center;gap:6px;padding:3px 8px;border-radius:8px;background:var(--teal-soft);border:1px solid rgba(20,184,166,0.45);font-size:12px;color:var(--teal)">
+                <img id="swap-custom-head-img" style="width:22px;height:22px;border-radius:5px;object-fit:cover" />
+                <span>已自选微调头像</span>
+                <button type="button" class="btn btn-sm" style="padding:1px 6px;font-size:11px" onclick="clearSwapCustomHead()">恢复自动</button>
+              </span>
             </div>
             <div class="row">
               <button class="btn" onclick="saveCurrentAsPreset()">⭐ 存为常用预设</button>
@@ -1121,7 +1127,10 @@ html, body {
                 </div>
               </div>
             </div>
-            <button class="btn btn-primary" onclick="installCustomHead()">🖼️ 注入 200×200 头像进游戏</button>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button class="btn btn-primary" onclick="installCustomHead()">🖼️ 注入 200×200 头像进游戏</button>
+              <button class="btn btn-teal" type="button" onclick="openWorkshopAvatarCrop()">✂️ 官方 / 模型 / 本地图 缩放裁切</button>
+            </div>
           </div>
 
           <!-- Subpanel 4: Pet Skill / Entrance Videos -->
@@ -1335,6 +1344,27 @@ html, body {
                 <button class="tab-chip" data-cswf-cat="classic_team" onclick="swfStudio.setCommunityFilter('classic_team')">⚡ 战联与经典 (<span id="cnt-cswf-classic_team">10</span>)</button>
                 <button class="tab-chip" data-cswf-cat="puni_hamo" onclick="swfStudio.setCommunityFilter('puni_hamo')">✨ 圣谱与哈莫 (<span id="cnt-cswf-puni_hamo">5</span>)</button>
                 <button class="tab-chip" data-cswf-cat="downloaded" onclick="swfStudio.setCommunityFilter('downloaded')">💾 已下载 (<span id="cnt-cswf-downloaded">0</span>)</button>
+              </div>
+            </div>
+
+            <div id="cswf-dl-bar" style="display:none;margin-bottom:12px;padding:11px 14px;border-radius:12px;background:rgba(16,32,56,0.92);border:1px solid var(--teal)">
+              <div class="row" style="justify-content:space-between;gap:10px;margin-bottom:6px;flex-wrap:wrap">
+                <div class="row" style="gap:8px;min-width:0">
+                  <b id="cswf-dl-title" style="font-size:13px;color:#fff">⬇️ 正在下载...</b>
+                  <span id="cswf-dl-node" class="tag tag-teal">gh_proxy</span>
+                </div>
+                <div class="row" style="gap:6px">
+                  <button class="btn btn-sm btn-teal" id="btn-cswf-dl-pause" type="button" onclick="swfStudio.controlCommunityDownload('pause')">⏸ 暂停</button>
+                  <button class="btn btn-sm btn-primary" id="btn-cswf-dl-resume" type="button" style="display:none" onclick="swfStudio.controlCommunityDownload('resume')">▶ 继续</button>
+                  <button class="btn btn-sm btn-danger" id="btn-cswf-dl-cancel" type="button" onclick="swfStudio.controlCommunityDownload('cancel')">✕ 取消</button>
+                </div>
+              </div>
+              <div style="width:100%;height:7px;border-radius:99px;background:rgba(148,163,184,0.22);overflow:hidden;margin-bottom:6px">
+                <div id="cswf-dl-fill" style="height:100%;width:0%;background:var(--teal);transition:width .15s"></div>
+              </div>
+              <div class="row" style="justify-content:space-between;font-size:11.5px;color:var(--text-sec)">
+                <span id="cswf-dl-status">准备连接国内加速节点...</span>
+                <span id="cswf-dl-stats" style="font-family:monospace">0 KB</span>
               </div>
             </div>
 
@@ -2777,6 +2807,7 @@ function renderActiveList(list) {
           </div>
         </div>
         <div class="row" style="gap:6px;flex-shrink:0">
+          ${r.kind === "pet_video" ? "" : `<button class="btn btn-sm" style="background:rgba(59,130,246,0.14);color:#60a5fa;border-color:rgba(59,130,246,0.35)" onclick="openActiveAvatarCrop('${esc(r.target_pid)}','${esc(r.target_name || "")}')">🖼️ 改头像</button>`}
           ${r.kind === "pet_video" ? "" : `<button class="btn btn-sm btn-teal" onclick="reloadOnePet('${esc(r.target_pid)}')">🔄 重载</button>`}
           <button class="btn btn-sm btn-danger" onclick="${restoreCall}">还原此项</button>
         </div>
@@ -3179,6 +3210,82 @@ async function shutdownServer() {
   document.body.innerHTML = `<div style="display:grid;place-items:center;height:100vh;color:#e2e8f0;background:#0c111b;font-size:15px">SeerSkin Studio 本地服务已安全退出，可以直接关闭此浏览器标签页。</div>`;
 }
 
+let SWAP_CUSTOM_HEAD_B64 = "";
+
+function setSwapCustomHead(dataUrl) {
+  SWAP_CUSTOM_HEAD_B64 = dataUrl || "";
+  const chip = document.getElementById("swap-custom-head-chip");
+  const img = document.getElementById("swap-custom-head-img");
+  if (chip) chip.style.display = SWAP_CUSTOM_HEAD_B64 ? "inline-flex" : "none";
+  if (img && SWAP_CUSTOM_HEAD_B64) img.src = SWAP_CUSTOM_HEAD_B64;
+}
+
+function clearSwapCustomHead() {
+  setSwapCustomHead("");
+}
+
+function openSwapAvatarCrop() {
+  const skinPids = window.PetPicker
+    ? window.PetPicker.getIds("in-skin-pid")
+    : [document.getElementById("in-skin-pid").value.trim()].filter(Boolean);
+  const skinPid = skinPids[0] || "";
+  if (!skinPid) return toast("请先选择右侧「换上的皮肤外观」再微调头像", true);
+  const targetPids = window.PetPicker
+    ? window.PetPicker.getIds("in-target-pid")
+    : String(document.getElementById("in-target-pid").value || "").split(/[\s,，、]+/).filter(x => /^\d+$/.test(x));
+  window.AvatarCropper.open({
+    title: `✂️ 选头像 / 微调（皮肤 #${skinPid}）`,
+    targetPid: targetPids[0] || skinPid,
+    skinPid,
+    confirmLabel: "✅ 用于本次换肤",
+    onConfirm: (dataUrl) => {
+      document.getElementById("chk-sync-head").checked = true;
+      setSwapCustomHead(dataUrl);
+      toast("已选定微调后的 200×200 头像，点「立即执行换肤」即刻生效！");
+    },
+  });
+}
+
+function openActiveAvatarCrop(pid, petName) {
+  window.AvatarCropper.open({
+    title: `🖼️ 单独改头像 · #${pid} ${petName || ""}`,
+    targetPid: pid,
+    confirmLabel: "✅ 仅更新头像（保留当前模型）",
+    onConfirm: async (dataUrl) => {
+      try {
+        const res = await api("update_pet_head_only", { target_pid: pid, head_b64: dataUrl });
+        if (res.state) renderState(res.state);
+        toast(`已原地更新 #${pid} 头像（保留当前模型不变），重启游戏生效！`);
+      } catch (e) {
+        toast(e.message, true);
+      }
+      pollLogs();
+    },
+  });
+}
+
+function openWorkshopAvatarCrop() {
+  const targetPids = window.PetPicker
+    ? window.PetPicker.getIds("ch-pid")
+    : String(document.getElementById("ch-pid").value || "").split(/[\s,，、]+/).filter(x => /^\d+$/.test(x));
+  if (!targetPids.length) return toast("请先选择至少一只目标精灵", true);
+  window.AvatarCropper.open({
+    title: `✂️ 裁切并写入 200×200 头像（共 ${targetPids.length} 只）`,
+    targetPid: targetPids[0],
+    confirmLabel: targetPids.length > 1 ? `✅ 批量写入 ${targetPids.length} 只头像` : "✅ 写入 200×200 头像",
+    onConfirm: async (dataUrl) => {
+      try {
+        const res = await api("update_pet_head_only", { target_pids: targetPids, head_b64: dataUrl });
+        if (res.state) renderState(res.state);
+        toast(`已写入 ${res.count || targetPids.length} 只精灵的 200×200 头像，重启游戏生效！`);
+      } catch (e) {
+        toast(e.message, true);
+      }
+      pollLogs();
+    },
+  });
+}
+
 async function doSwap() {
   const targetPids = window.PetPicker
     ? window.PetPicker.getIds("in-target-pid")
@@ -3210,6 +3317,7 @@ async function doSwap() {
         const res = await api("swap", {
           target_pid, skin_pid, head_target, sync_head,
           pair_transform, target_transform_pid, skin_transform_pid,
+          custom_head_b64: sync_head ? SWAP_CUSTOM_HEAD_B64 : "",
         });
         lastState = res.state;
         okPids.push(target_pid);
@@ -5620,9 +5728,12 @@ function initAllPetPickers() {
         <label class="field-label">生效备注名（用于已生效列表展示）</label>
         <input class="input" id="swf-apply-label" placeholder="例如 SWF自制皮肤" />
       </div>
-      <label id="swf-apply-head-row" style="display:flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer">
-        <input type="checkbox" id="swf-apply-use-head" checked /> 同步注入配套 200×200 自定义头像
-      </label>
+      <div id="swf-apply-head-row" class="row" style="justify-content:space-between;gap:8px">
+        <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" id="swf-apply-use-head" checked /> 同步注入配套 200×200 自定义头像
+        </label>
+        <button class="btn btn-sm btn-teal" id="btn-swf-apply-crop" type="button" onclick="swfStudio.openApplyAvatarCrop()">✂️ 微调头像</button>
+      </div>
       <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
         <button class="btn" onclick="swfStudio.closeApplyModal()">取消</button>
         <button class="btn btn-primary" id="btn-swf-apply-confirm" onclick="swfStudio.confirmApplyBundle()">⚡ 确认写入游戏</button>
@@ -5631,6 +5742,7 @@ function initAllPetPickers() {
   </div>
 </div>
 
+<script src="/static/avatar_cropper.js"></script>
 <script src="/static/sumo_studio.js"></script>
 <script src="/static/littlehero_studio.js"></script>
 <script src="/static/swf_studio.js"></script>

@@ -2241,13 +2241,29 @@ object SwfParser {
 
         data class Filtered(
             val key: String,
-            val leaves: List<Leaf>,
+            val leaves: List<DrawCmd>,
             val filters: List<SwfFilter>,
             override val matrix: SwfMatrix,
             override val cxform: SwfCxform,
             override val blend: String,
             override val maskDepth: Int,
         ) : DrawCmd()
+
+        data class MaskPush(
+            val leaves: List<Leaf>,
+        ) : DrawCmd() {
+            override val matrix: SwfMatrix = SwfMatrix.IDENTITY
+            override val cxform: SwfCxform = SwfCxform.IDENTITY
+            override val blend: String = "mask_push"
+            override val maskDepth: Int = 0
+        }
+
+        object MaskPop : DrawCmd() {
+            override val matrix: SwfMatrix = SwfMatrix.IDENTITY
+            override val cxform: SwfCxform = SwfCxform.IDENTITY
+            override val blend: String = "mask_pop"
+            override val maskDepth: Int = 0
+        }
     }
 
     data class ExpandedTimelines(
@@ -2351,13 +2367,24 @@ object SwfParser {
                             val prevF = filterMaxScale[cmd.key] ?: 0f
                             if (pSc > prevF) filterMaxScale[cmd.key] = pSc
                             for (lf in cmd.leaves) {
-                                if (!lf.isMorph) {
-                                    val tot = pSc * lf.matrix.axisMaxScale()
-                                    val prev = shapeMaxScale[lf.cid] ?: 0f
-                                    if (tot > prev) shapeMaxScale[lf.cid] = tot
+                                when (lf) {
+                                    is DrawCmd.Leaf -> if (!lf.isMorph) {
+                                        val tot = pSc * lf.matrix.axisMaxScale()
+                                        val prev = shapeMaxScale[lf.cid] ?: 0f
+                                        if (tot > prev) shapeMaxScale[lf.cid] = tot
+                                    }
+                                    is DrawCmd.MaskPush -> for (ml in lf.leaves) {
+                                        if (!ml.isMorph) {
+                                            val tot = pSc * ml.matrix.axisMaxScale()
+                                            val prev = shapeMaxScale[ml.cid] ?: 0f
+                                            if (tot > prev) shapeMaxScale[ml.cid] = tot
+                                        }
+                                    }
+                                    else -> {}
                                 }
                             }
                         }
+                        else -> {}
                     }
                 }
             }
@@ -2403,14 +2430,14 @@ object SwfParser {
             val effCx = parentCx.mul(inst.cxform)
             val effBlend = if (!inst.blendMode.isNullOrEmpty() && inst.blendMode != "normal") inst.blendMode!! else parentBlend
             val curMask = maskDepth + activeClips.size
-            val isClipSetter = (!insideFilter) && inst.clipDepth > 0
+            val isClipSetter = inst.clipDepth > 0
 
             if (!isClipSetter) {
                 if (effCx.ma <= 0.004f && effCx.aa <= 0) continue
                 if (effMat.det() < 1e-8f) continue
             }
 
-            if (isClipSetter && (inst.cid in swf.shapes || inst.cid in swf.sprites)) {
+            if (isClipSetter && (inst.cid in swf.shapes || inst.cid in swf.sprites || inst.cid in swf.morphs)) {
                 val incrCmds = ArrayList<DrawCmd>()
                 collectNodeLeaves(
                     inst, swf, stopCids, snapsCache,
@@ -2418,14 +2445,23 @@ object SwfParser {
                     incrCmds, usedShapes, usedMorphs, insideFilter = true, depthGuard + 1,
                 )
                 if (incrCmds.isNotEmpty()) {
-                    outCmds.addAll(incrCmds)
-                    val decrCmds = incrCmds.reversed().map { cmd ->
-                        when (cmd) {
-                            is DrawCmd.Leaf -> cmd.copy(blend = "mask_decr")
-                            is DrawCmd.Filtered -> cmd.copy(blend = "mask_decr")
+                    if (insideFilter) {
+                        val maskLeaves = incrCmds.filterIsInstance<DrawCmd.Leaf>()
+                        if (maskLeaves.isNotEmpty()) {
+                            outCmds.add(DrawCmd.MaskPush(maskLeaves))
+                            activeClips.add(inst.clipDepth to listOf(DrawCmd.MaskPop))
                         }
+                    } else {
+                        outCmds.addAll(incrCmds)
+                        val decrCmds = incrCmds.reversed().mapNotNull { cmd ->
+                            when (cmd) {
+                                is DrawCmd.Leaf -> cmd.copy(blend = "mask_decr")
+                                is DrawCmd.Filtered -> cmd.copy(blend = "mask_decr")
+                                else -> null
+                            }
+                        }
+                        activeClips.add(inst.clipDepth to decrCmds)
                     }
-                    activeClips.add(inst.clipDepth to decrCmds)
                 }
                 continue
             }
@@ -2437,8 +2473,8 @@ object SwfParser {
                     SwfMatrix.IDENTITY, SwfCxform.IDENTITY, "normal", 0,
                     subOut, usedShapes, usedMorphs, insideFilter = true, depthGuard + 1,
                 )
-                val leaves = subOut.filterIsInstance<DrawCmd.Leaf>()
-                if (leaves.isEmpty()) continue
+                val leaves = subOut.filter { it is DrawCmd.Leaf || it is DrawCmd.MaskPush || it is DrawCmd.MaskPop }
+                if (leaves.none { it is DrawCmd.Leaf }) continue
                 val key = buildFilterKey(leaves, inst.filters)
                 outCmds.add(
                     DrawCmd.Filtered(
@@ -2499,9 +2535,9 @@ object SwfParser {
         }
     }
 
-    private fun buildFilterKey(leaves: List<DrawCmd.Leaf>, filters: List<SwfFilter>): String {
+    private fun buildFilterKey(leaves: List<DrawCmd>, filters: List<SwfFilter>): String {
         val sb = StringBuilder(128)
-        for (lf in leaves) {
+        fun appendLeaf(lf: DrawCmd.Leaf) {
             sb.append(if (lf.isMorph) 'M' else 'S').append(lf.cid).append(':').append(lf.ratio).append('[')
             sb.append((lf.matrix.a * 1000).roundToInt()).append(',').append((lf.matrix.b * 1000).roundToInt()).append(',')
             sb.append((lf.matrix.c * 1000).roundToInt()).append(',').append((lf.matrix.d * 1000).roundToInt()).append(',')
@@ -2511,6 +2547,18 @@ object SwfParser {
                 sb.append((lf.cxform.mr * 100).roundToInt()).append(',').append((lf.cxform.mg * 100).roundToInt()).append(',')
                 sb.append((lf.cxform.mb * 100).roundToInt()).append(',').append((lf.cxform.ma * 100).roundToInt()).append(',')
                 sb.append(lf.cxform.ar).append(',').append(lf.cxform.ag).append(',').append(lf.cxform.ab).append(',').append(lf.cxform.aa).append(';')
+            }
+        }
+        for (cmd in leaves) {
+            when (cmd) {
+                is DrawCmd.Leaf -> appendLeaf(cmd)
+                is DrawCmd.MaskPush -> {
+                    sb.append("MP(")
+                    for (ml in cmd.leaves) appendLeaf(ml)
+                    sb.append(")")
+                }
+                is DrawCmd.MaskPop -> sb.append("ME|")
+                else -> {}
             }
         }
         sb.append('#')

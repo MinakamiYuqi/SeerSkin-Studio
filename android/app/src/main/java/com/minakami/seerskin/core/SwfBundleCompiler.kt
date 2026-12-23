@@ -53,10 +53,17 @@ object SwfBundleCompiler {
         "mask_decr" to -6851080937741916819L,
     )
 
+    /**
+     * Auto-select 8192px (8K) on modern devices & emulators (maxHeap >= 480 MB) so complex skins
+     * like 荒魂·混元天尊 match PC sharpness 1:1; simple SWFs still auto-pack into 2K/4K at scale=1.0!
+     */
+    fun defaultRecommendedMaxAtlas(): Int =
+        if (Runtime.getRuntime().maxMemory() >= 480L * 1024L * 1024L) 8192 else 4096
+
     data class CompileOptions(
         val outputName: String = "",
         val zoom: Float = 1.5f,
-        val maxAtlas: Int = 4096, // 4096 default on Android for fast ASTC & safe RAM; 8192 optional
+        val maxAtlas: Int = defaultRecommendedMaxAtlas(),
         val fpsOverride: Float = 0f,
         val scaleAdjust: Float = 1.0f,
         val offsetX: Float = 0.0f,
@@ -499,6 +506,7 @@ object SwfBundleCompiler {
             val t = when (cmd) {
                 is SwfParser.DrawCmd.Filtered -> filteredTiles[cmd.key]
                 is SwfParser.DrawCmd.Leaf -> baseTiles[cmd.cid to cmd.ratio]
+                else -> null
             } ?: continue
             val m = cmd.matrix
             for ((cx, cy) in arrayOf(t.lx0 to t.ly0, t.lx1 to t.ly0, t.lx1 to t.ly1, t.lx0 to t.ly1)) {
@@ -569,10 +577,11 @@ object SwfBundleCompiler {
                     if (cmd is SwfParser.DrawCmd.Filtered) {
                         tKey = cmd.key
                         tile = filteredTiles[cmd.key] ?: continue
+                    } else if (cmd is SwfParser.DrawCmd.Leaf) {
+                        tKey = (cmd.cid.toLong() shl 20) or cmd.ratio.toLong()
+                        tile = baseTiles[cmd.cid to cmd.ratio] ?: continue
                     } else {
-                        val lf = cmd as SwfParser.DrawCmd.Leaf
-                        tKey = (lf.cid.toLong() shl 20) or lf.ratio.toLong()
-                        tile = baseTiles[lf.cid to lf.ratio] ?: continue
+                        continue
                     }
                     val (tIdx, bounds) = cmdTileMap.getOrPut(tKey) { registerTile(tKey, tile) }
                     val lx0 = bounds[0]; val ly0 = bounds[1]; val lx1 = bounds[2]; val ly1 = bounds[3]

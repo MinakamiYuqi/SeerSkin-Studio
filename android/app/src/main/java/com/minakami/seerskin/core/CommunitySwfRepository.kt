@@ -5,9 +5,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Cloud on-demand player-made Flash .swf showcase & downloader (backed by Git repository).
@@ -20,11 +23,15 @@ object CommunitySwfRepository {
     const val DEFAULT_BRANCH = "main"
 
     private val RAW_BASES: List<Pair<String, String>> = listOf(
-        "github_raw" to "https://raw.githubusercontent.com/{repo}/{branch}/community_swf/{rel}",
-        "jsdelivr_cdn" to "https://cdn.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}",
-        "fastly_jsdelivr" to "https://fastly.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}",
         "gh_proxy" to "https://gh-proxy.com/https://raw.githubusercontent.com/{repo}/{branch}/community_swf/{rel}",
+        "gcore_jsdelivr" to "https://gcore.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}",
+        "testingcf_jsdelivr" to "https://testingcf.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}",
+        "jsdelivr_cdn" to "https://cdn.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}",
+        "github_raw" to "https://raw.githubusercontent.com/{repo}/{branch}/community_swf/{rel}",
     )
+
+    @Volatile
+    private var lastFastSourceId: String? = null
 
     data class CategoryTab(
         val id: String,
@@ -85,6 +92,22 @@ object CommunitySwfRepository {
         val remoteError: String,
     )
 
+    data class SwfDownloadProgress(
+        val itemId: String,
+        val title: String,
+        val sourceId: String,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val speedBytesPerSec: Long,
+        val paused: Boolean = false,
+        val statusText: String = "",
+        val queueIndex: Int = 1,
+        val queueTotal: Int = 1,
+    )
+
+    class DownloadPausedException(val downloadedBytes: Long) : RuntimeException("下载已暂停")
+    class DownloadCancelledException : RuntimeException("下载已取消")
+
     fun cacheDir(context: Context): File =
         File(context.filesDir, "swf_community_cache").apply { mkdirs() }
 
@@ -129,18 +152,24 @@ object CommunitySwfRepository {
         relPath: String,
         repo: String,
         branch: String,
-        timeoutMs: Int = 25_000,
+        timeoutMs: Int = 15_000,
     ): Pair<ByteArray, String> {
         var lastErr: Throwable? = null
         val cleanRel = relPath.trimStart('/')
-        for ((srcId, tmpl) in RAW_BASES) {
+        val preferred = lastFastSourceId
+        val orderedBases = if (preferred != null) {
+            RAW_BASES.sortedBy { if (it.first == preferred) 0 else 1 }
+        } else {
+            RAW_BASES
+        }
+        for ((srcId, tmpl) in orderedBases) {
             val url = tmpl
                 .replace("{repo}", repo)
                 .replace("{branch}", branch)
                 .replace("{rel}", cleanRel)
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 15_000
+                connectTimeout = 6_000
                 readTimeout = timeoutMs
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "Mozilla/5.0 SeerSkinStudio-Android")
@@ -151,13 +180,18 @@ object CommunitySwfRepository {
                 if (code == HttpURLConnection.HTTP_OK) {
                     val out = ByteArrayOutputStream()
                     val buf = ByteArray(32 * 1024)
+                    val deadlineNs = System.nanoTime() + 45_000_000_000L
                     conn.inputStream.use { ins ->
                         while (true) {
+                            if (System.nanoTime() > deadlineNs) {
+                                throw IllegalStateException("$srcId 下载超时，自动切换下一加速节点")
+                            }
                             val n = ins.read(buf)
                             if (n <= 0) break
                             out.write(buf, 0, n)
                         }
                     }
+                    lastFastSourceId = srcId
                     return out.toByteArray() to srcId
                 } else {
                     lastErr = IllegalStateException("$srcId HTTP $code")
@@ -409,10 +443,26 @@ object CommunitySwfRepository {
         return out
     }
 
+    fun clearItemPartFile(context: Context, filename: String) {
+        val part = File(cacheDir(context), "$filename.part")
+        if (part.isFile) part.delete()
+    }
+
+    fun getPartialBytes(context: Context, filename: String): Long {
+        val part = File(cacheDir(context), "$filename.part")
+        return if (part.isFile) part.length() else 0L
+    }
+
     fun downloadItemSwf(
         context: Context,
         itemId: String,
         force: Boolean = false,
+        pauseFlag: AtomicBoolean? = null,
+        cancelFlag: AtomicBoolean? = null,
+        activeConnRef: AtomicReference<HttpURLConnection?>? = null,
+        queueIndex: Int = 1,
+        queueTotal: Int = 1,
+        onProgress: (SwfDownloadProgress) -> Unit = {},
         log: (String) -> Unit = {},
     ): Pair<CommunitySwfItem, String> {
         val snap = loadCatalog(context, refreshRemote = false)
@@ -420,36 +470,252 @@ object CommunitySwfRepository {
             ?: throw IllegalArgumentException("云端目录中未找到玩家自制皮肤：$itemId")
         val cDir = cacheDir(context)
         val dstFile = File(cDir, item.filename)
+        val partFile = File(cDir, "${item.filename}.part")
 
         if (!force && dstFile.isFile && (item.sizeBytes <= 0L || dstFile.length() == item.sizeBytes)) {
             val b = dstFile.readBytes()
             if (item.sha256.isEmpty() || sha256Hex(b).equals(item.sha256, ignoreCase = true)) {
+                if (partFile.isFile) partFile.delete()
+                onProgress(
+                    SwfDownloadProgress(
+                        itemId = item.id,
+                        title = item.title,
+                        sourceId = "local_cache",
+                        downloadedBytes = b.size.toLong(),
+                        totalBytes = b.size.toLong(),
+                        speedBytesPerSec = 0L,
+                        paused = false,
+                        statusText = "本地已缓存",
+                        queueIndex = queueIndex,
+                        queueTotal = queueTotal,
+                    )
+                )
                 return item.copy(downloaded = true, localSwfPath = dstFile.absolutePath) to "local_cache"
             }
         }
+        if (force && partFile.isFile) partFile.delete()
 
-        val (raw, srcId) = fetchRemoteBytes("files/${item.filename}", snap.repo, snap.branch, timeoutMs = 45_000)
-        if (raw.size < 12) throw IllegalStateException("下载文件损坏：${item.filename}")
-        val sig = String(raw, 0, 3, Charsets.US_ASCII)
-        if (sig !in setOf("FWS", "CWS", "ZWS")) {
-            throw IllegalStateException("下载内容非有效 SWF 文件头：$sig")
+        val cleanRel = "files/${item.filename}"
+        val preferred = lastFastSourceId
+        val orderedBases = if (preferred != null) {
+            RAW_BASES.sortedBy { if (it.first == preferred) 0 else 1 }
+        } else {
+            RAW_BASES
         }
-        if (item.sha256.isNotEmpty() && !sha256Hex(raw).equals(item.sha256, ignoreCase = true)) {
-            throw IllegalStateException("SHA-256 校验失败：${item.filename}")
+
+        var lastErr: Throwable? = null
+        var usedSrcId = ""
+
+        for ((idx, pair) in orderedBases.withIndex()) {
+            if (cancelFlag?.get() == true) {
+                partFile.delete()
+                throw DownloadCancelledException()
+            }
+            if (pauseFlag?.get() == true) {
+                throw DownloadPausedException(if (partFile.isFile) partFile.length() else 0L)
+            }
+
+            val (srcId, tmpl) = pair
+            val url = tmpl
+                .replace("{repo}", snap.repo)
+                .replace("{branch}", snap.branch)
+                .replace("{rel}", cleanRel)
+
+            var existingLen = if (partFile.isFile) partFile.length() else 0L
+            if (item.sizeBytes > 0L && existingLen >= item.sizeBytes) {
+                // Already full-length in .part; try verifying before re-downloading
+                existingLen = 0L
+                partFile.delete()
+            }
+
+            onProgress(
+                SwfDownloadProgress(
+                    itemId = item.id,
+                    title = item.title,
+                    sourceId = srcId,
+                    downloadedBytes = existingLen,
+                    totalBytes = item.sizeBytes,
+                    speedBytesPerSec = 0L,
+                    paused = false,
+                    statusText = if (existingLen > 0L) {
+                        "正在从 $srcId 断点续传 (${idx + 1}/${orderedBases.size})..."
+                    } else {
+                        "正在连接 $srcId 节点 (${idx + 1}/${orderedBases.size})..."
+                    },
+                    queueIndex = queueIndex,
+                    queueTotal = queueTotal,
+                )
+            )
+
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6_000
+                readTimeout = 15_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 SeerSkinStudio-Android")
+                setRequestProperty("Connection", "close")
+                if (existingLen > 0L) {
+                    setRequestProperty("Range", "bytes=$existingLen-")
+                }
+            }
+            activeConnRef?.set(conn)
+
+            try {
+                val code = conn.responseCode
+                if (code == 416 && existingLen > 0L) {
+                    partFile.delete()
+                    lastErr = IllegalStateException("$srcId HTTP 416，已重置断点")
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
+                    lastErr = IllegalStateException("$srcId HTTP $code")
+                    log("[玩家自制SWF] 节点 $srcId 返回 HTTP $code，切换下一加速节点...")
+                    continue
+                }
+
+                val isResume = (code == HttpURLConnection.HTTP_PARTIAL && existingLen > 0L)
+                val baseOffset = if (isResume) existingLen else 0L
+                val contentLen = conn.contentLengthLong
+                val totalBytes = when {
+                    contentLen > 0L -> baseOffset + contentLen
+                    item.sizeBytes > 0L -> item.sizeBytes
+                    else -> 0L
+                }
+
+                var downloaded = baseOffset
+                val buf = ByteArray(16 * 1024)
+                var windowBytes = 0L
+                var windowStartNs = System.nanoTime()
+                var lastEmitNs = 0L
+                var speedBps = 0L
+
+                FileOutputStream(partFile, isResume).use { fos ->
+                    conn.inputStream.use { ins ->
+                        while (true) {
+                            if (cancelFlag?.get() == true) {
+                                fos.flush()
+                                throw DownloadCancelledException()
+                            }
+                            if (pauseFlag?.get() == true) {
+                                fos.flush()
+                                throw DownloadPausedException(downloaded)
+                            }
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            fos.write(buf, 0, n)
+                            downloaded += n
+                            windowBytes += n
+
+                            val nowNs = System.nanoTime()
+                            val dtNs = nowNs - windowStartNs
+                            if (dtNs >= 400_000_000L) {
+                                speedBps = (windowBytes * 1_000_000_000L) / dtNs
+                                windowBytes = 0L
+                                windowStartNs = nowNs
+                            }
+                            if (nowNs - lastEmitNs >= 120_000_000L) {
+                                lastEmitNs = nowNs
+                                onProgress(
+                                    SwfDownloadProgress(
+                                        itemId = item.id,
+                                        title = item.title,
+                                        sourceId = srcId,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes,
+                                        speedBytesPerSec = speedBps,
+                                        paused = false,
+                                        statusText = if (isResume) "断点续传中 · $srcId" else "下载中 · $srcId",
+                                        queueIndex = queueIndex,
+                                        queueTotal = queueTotal,
+                                    )
+                                )
+                            }
+                        }
+                        fos.flush()
+                    }
+                }
+
+                if (cancelFlag?.get() == true) {
+                    partFile.delete()
+                    throw DownloadCancelledException()
+                }
+                if (pauseFlag?.get() == true) {
+                    throw DownloadPausedException(downloaded)
+                }
+
+                // Verify completed file header + SHA-256
+                val raw = partFile.readBytes()
+                if (raw.size < 12) {
+                    partFile.delete()
+                    lastErr = IllegalStateException("$srcId 下载文件不完整 (${raw.size} B)")
+                    continue
+                }
+                val sig = String(raw, 0, 3, Charsets.US_ASCII)
+                if (sig !in setOf("FWS", "CWS", "ZWS")) {
+                    partFile.delete()
+                    lastErr = IllegalStateException("$srcId 返回非有效 SWF 文件头：$sig")
+                    continue
+                }
+                if (item.sha256.isNotEmpty() && !sha256Hex(raw).equals(item.sha256, ignoreCase = true)) {
+                    partFile.delete()
+                    lastErr = IllegalStateException("$srcId SHA-256 校验未通过")
+                    log("[玩家自制SWF] 节点 $srcId SHA-256 校验失败，切换下一节点重试...")
+                    continue
+                }
+
+                if (!partFile.renameTo(dstFile)) {
+                    dstFile.writeBytes(raw)
+                    partFile.delete()
+                }
+                lastFastSourceId = srcId
+                usedSrcId = srcId
+                onProgress(
+                    SwfDownloadProgress(
+                        itemId = item.id,
+                        title = item.title,
+                        sourceId = srcId,
+                        downloadedBytes = raw.size.toLong(),
+                        totalBytes = raw.size.toLong(),
+                        speedBytesPerSec = speedBps,
+                        paused = false,
+                        statusText = "下载完成并校验通过",
+                        queueIndex = queueIndex,
+                        queueTotal = queueTotal,
+                    )
+                )
+                log("[玩家自制SWF] 已从 $srcId 缓存「${item.title}」(${raw.size / 1024} KB)")
+                return item.copy(downloaded = true, localSwfPath = dstFile.absolutePath) to usedSrcId
+            } catch (e: DownloadCancelledException) {
+                partFile.delete()
+                throw e
+            } catch (e: DownloadPausedException) {
+                throw e
+            } catch (t: Throwable) {
+                // Socket disconnected intentionally by Pause/Cancel button
+                if (cancelFlag?.get() == true) {
+                    partFile.delete()
+                    throw DownloadCancelledException()
+                }
+                if (pauseFlag?.get() == true) {
+                    throw DownloadPausedException(if (partFile.isFile) partFile.length() else 0L)
+                }
+                lastErr = t
+                log("[玩家自制SWF] 节点 $srcId 失败（${t.message ?: t.javaClass.simpleName}），尝试下一加速节点...")
+            } finally {
+                activeConnRef?.compareAndSet(conn, null)
+                try {
+                    conn.disconnect()
+                } catch (_: Throwable) {
+                }
+            }
         }
-        val tmp = File(cDir, "${item.filename}.tmp")
-        tmp.writeBytes(raw)
-        if (!tmp.renameTo(dstFile)) {
-            dstFile.writeBytes(raw)
-            tmp.delete()
-        }
-        log("[玩家自制SWF] 已从 $srcId 缓存「${item.title}」(${raw.size / 1024} KB)")
-        return item.copy(downloaded = true, localSwfPath = dstFile.absolutePath) to srcId
+        throw IllegalStateException("云端拉取 ${item.filename} 失败：${lastErr?.message ?: "全部加速节点均不可达"}")
     }
 
     fun deleteItemCache(context: Context, itemId: String): Boolean {
         val snap = loadCatalog(context, refreshRemote = false)
         val item = snap.items.firstOrNull { it.id == itemId } ?: return false
+        clearItemPartFile(context, item.filename)
         val f = File(cacheDir(context), item.filename)
         return f.isFile && f.delete()
     }
