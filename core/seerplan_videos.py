@@ -11,6 +11,7 @@ Provides:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -573,38 +574,86 @@ def render_speed_adjusted_mp4(
     data_root: str,
     speed: float,
     *,
+    extra_audio_path: str = "",
+    audio_delay_sec: float = 0.0,
+    keep_orig_audio: bool = True,
     log: LogFn = print,
 ) -> str:
-    """Create a smooth speed-adjusted MP4 (with pitch-preserving `atempo` audio when present)."""
+    """Create a smooth speed-adjusted MP4 (with pitch-preserving `atempo` audio and optional custom voice/BGM mix)."""
     spd = max(0.5, min(2.5, float(speed or 1.0)))
-    if abs(spd - 1.0) < 0.02:
+    extra_ap = str(extra_audio_path or "").strip()
+    has_extra = bool(extra_ap and os.path.isfile(extra_ap))
+    delay_ms = max(0, int(round(float(audio_delay_sec or 0.0) * 1000.0)))
+    if abs(spd - 1.0) < 0.02 and not has_extra:
         return mp4_path
     ffmpeg = find_ffmpeg_exe()
     if not ffmpeg:
+        if has_extra:
+            raise SeerPlanVideoError("未找到 ffmpeg，无法为大招叠加自定义语音/BGM")
         return mp4_path
+
     out_dir = os.path.join(seerplan_cache_dir(data_root), "_speed_cache")
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(mp4_path))[0]
     tag = f"{spd:.2f}".replace(".", "p")
-    out_mp4 = os.path.join(out_dir, f"{stem}_x{tag}.mp4")
     src_mtime = os.path.getmtime(mp4_path)
-    if os.path.isfile(out_mp4) and os.path.getmtime(out_mp4) >= src_mtime and os.path.getsize(out_mp4) > 4096:
+    if has_extra:
+        ah = hashlib.md5(
+            f"{os.path.abspath(extra_ap)}|{os.path.getmtime(extra_ap)}|{delay_ms}|{int(bool(keep_orig_audio))}".encode("utf-8")
+        ).hexdigest()[:8]
+        out_mp4 = os.path.join(out_dir, f"{stem}_x{tag}_aud_{ah}.mp4")
+        latest_mtime = max(src_mtime, os.path.getmtime(extra_ap))
+    else:
+        out_mp4 = os.path.join(out_dir, f"{stem}_x{tag}.mp4")
+        latest_mtime = src_mtime
+
+    if os.path.isfile(out_mp4) and os.path.getmtime(out_mp4) >= latest_mtime and os.path.getsize(out_mp4) > 4096:
         return out_mp4
 
     meta = parse_mp4_basic_info(mp4_path)
-    cmd = [ffmpeg, "-y", "-i", mp4_path, "-vf", f"setpts=PTS/{spd:.4f},scale=trunc(iw/2)*2:trunc(ih/2)*2", "-r", "30"]
-    if meta.get("has_audio"):
-        # Build chained atempo filters if spd > 2.0
-        if spd <= 2.0:
-            af = f"atempo={spd:.4f}"
+    orig_has_audio = bool(meta.get("has_audio"))
+    vf_expr = f"setpts=PTS/{spd:.4f},scale=trunc(iw/2)*2:trunc(ih/2)*2"
+
+    cmd = [ffmpeg, "-y", "-i", mp4_path]
+    if has_extra:
+        cmd.extend(["-i", extra_ap])
+        atempo_orig = f"atempo={spd:.4f}" if spd <= 2.0 else f"atempo=2.0,atempo={(spd / 2.0):.4f}"
+        extra_chain = f"[1:a]aresample=48000,aformat=channel_layouts=stereo"
+        if delay_ms > 0:
+            extra_chain += f",adelay={delay_ms}|{delay_ms}"
+        extra_chain += "[ea]"
+        if orig_has_audio and keep_orig_audio:
+            filt = (
+                f"[0:v]{vf_expr}[v];"
+                f"[0:a]{atempo_orig},aresample=48000,aformat=channel_layouts=stereo[oa];"
+                f"{extra_chain};"
+                f"[oa][ea]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
+            )
         else:
-            af = f"atempo=2.0,atempo={(spd / 2.0):.4f}"
-        cmd.extend(["-af", af, "-c:a", "aac", "-b:a", "128k"])
+            filt = f"[0:v]{vf_expr}[v];{extra_chain}"
+            # Map ea directly and truncate to video duration via -shortest
+        if orig_has_audio and keep_orig_audio:
+            cmd.extend(["-filter_complex", filt, "-map", "[v]", "-map", "[aout]", "-r", "30", "-c:a", "aac", "-b:a", "128k"])
+        else:
+            cmd.extend(["-filter_complex", filt, "-map", "[v]", "-map", "[ea]", "-r", "30", "-c:a", "aac", "-b:a", "128k", "-shortest"])
     else:
-        cmd.extend(["-an"])
+        cmd.extend(["-vf", vf_expr, "-r", "30"])
+        if orig_has_audio:
+            af = f"atempo={spd:.4f}" if spd <= 2.0 else f"atempo=2.0,atempo={(spd / 2.0):.4f}"
+            cmd.extend(["-af", af, "-c:a", "aac", "-b:a", "128k"])
+        else:
+            cmd.extend(["-an"])
+
     cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18", "-movflags", "+faststart", out_mp4])
     p = subprocess.run(cmd, capture_output=True, creationflags=_WIN_NO_WINDOW)
     if p.returncode != 0 or not os.path.isfile(out_mp4):
+        if has_extra:
+            err = p.stderr.decode("utf-8", errors="replace")[-260:]
+            raise SeerPlanVideoError(f"叠音转码失败：{err}")
         return mp4_path
-    log(f"[赛尔计划影院] 已生成 {spd:g}x 流畅加速版大招：{os.path.basename(out_mp4)}")
+    log(
+        f"[赛尔计划影院] 已生成 {spd:g}x 大招"
+        + (f"（叠加音频 {os.path.basename(extra_ap)}）" if has_extra else "")
+        + f"：{os.path.basename(out_mp4)}"
+    )
     return out_mp4

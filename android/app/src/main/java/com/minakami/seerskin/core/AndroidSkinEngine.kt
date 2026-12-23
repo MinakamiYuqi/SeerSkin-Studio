@@ -512,6 +512,32 @@ class AndroidSkinEngine(
         val currentHead: Bitmap?,
     )
 
+    data class PetSkillItem(
+        val id: Int,
+        val name: String,
+        val category: Int,
+        val categoryLabel: String,
+        val power: Int,
+        val isFifth: Boolean,
+    )
+
+    data class PetSkillProfile(
+        val petId: String,
+        val petName: String,
+        val ownerMonId: Int,
+        val fifthSkillIds: List<Int>,
+        val skills: List<PetSkillItem>,
+    )
+
+    private data class CachedSkillsDb(
+        val cfgHash: String,
+        val moves: Map<Int, ConfigTables.MoveInfo>,
+        val hideMoves: Map<Int, List<Int>>,
+        val monsters: Map<Int, ConfigTables.MonsterEntry>,
+        val skinToMon: Map<Int, Int>,
+        val skinNames: Map<Int, String>,
+    )
+
     private val dataRoot: File by lazy { File(context.filesDir, "userdata").apply { mkdirs() } }
     private val backupDir: File by lazy { File(dataRoot, "backup/original_bundles").apply { mkdirs() } }
     private val headCacheDir: File by lazy { File(dataRoot, "head_cache").apply { mkdirs() } }
@@ -522,6 +548,7 @@ class AndroidSkinEngine(
     private var cachedCatalogById: Map<String, PetCatalogItem> = emptyMap()
     private var cachedNameMap: Map<String, String> = emptyMap()
     private var cachedRealIdMap: Map<String, Int> = emptyMap()
+    private var cachedSkillsDb: CachedSkillsDb? = null
     private val videoMetaCache = HashMap<String, SkillTimelinePatcher.VideoClipMeta>()
     private val thumbRenderSemaphore = Semaphore(1)
     private val avatarMemCache = LruCache<String, Bitmap>(64)
@@ -2954,6 +2981,290 @@ class AndroidSkinEngine(
         restore(onlyPid = cleanPid(pid), onlyVideo = true, log = log)
 
     // ------------------------------------------------------------------
+    // 5b. Skills Database, Battle Video Direct Audio & Arbitrary-Pet MP4 Skill Binding
+    // ------------------------------------------------------------------
+    private fun loadSkillsDb(): CachedSkillsDb {
+        val cfgLm = loadManifest(CONFIG_PKG)
+        val cfgBundle = cfgLm.parsed.bundles.firstOrNull()
+            ?: throw IllegalStateException("ConfigPackage 清单为空")
+        cachedSkillsDb?.let { if (it.cfgHash == cfgBundle.fhash) return it }
+        val cfgBytes = readBundleBytesOrApk(CONFIG_PKG, cfgBundle.fhash)
+            ?: throw IllegalStateException("本地缺少 ConfigPackage 缓存文件")
+        val uCfg = UnityFsBundle.unpack(cfgBytes)
+        val cfgSf = UnityFsBundle.parseSerializedFile(uCfg.mainSerializedNode().data)
+
+        var moves: Map<Int, ConfigTables.MoveInfo> = emptyMap()
+        var hideMoves: Map<Int, List<Int>> = emptyMap()
+        var monsters: Map<Int, ConfigTables.MonsterEntry> = emptyMap()
+        var skinToMon = HashMap<Int, Int>()
+        var skinNames = HashMap<Int, String>()
+
+        UnityFsBundle.findTextAsset(cfgSf, "moves")?.let { (_, raw) ->
+            moves = ConfigTables.parseMovesScript(ConfigTables.extractTextAssetScript(raw).second)
+        }
+        UnityFsBundle.findTextAsset(cfgSf, "hide_moves")?.let { (_, raw) ->
+            hideMoves = ConfigTables.parseHideMovesScript(ConfigTables.extractTextAssetScript(raw).second)
+        }
+        UnityFsBundle.findTextAsset(cfgSf, "monsters")?.let { (_, raw) ->
+            monsters = ConfigTables.parseMonstersTextAssetRaw(raw)
+        }
+        UnityFsBundle.findTextAsset(cfgSf, "pet_skin")?.let { (_, raw) ->
+            val (s2m, snm) = ConfigTables.parsePetSkinScript(ConfigTables.extractTextAssetScript(raw).second)
+            skinToMon.putAll(s2m)
+            skinNames.putAll(snm)
+        }
+        UnityFsBundle.findTextAsset(cfgSf, "pet_skin_poly")?.let { (_, raw) ->
+            try {
+                val poly = ConfigTables.parsePolyTextAssetRaw(raw)
+                for (rec in poly.entries) {
+                    if (rec.monId > 0) {
+                        for (m in Regex("\\d+").findAll(rec.replaceId)) {
+                            val rpid = m.value.toIntOrNull() ?: continue
+                            if (rpid > 0 && rpid !in skinToMon) skinToMon[rpid] = rec.monId
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        val db = CachedSkillsDb(cfgBundle.fhash, moves, hideMoves, monsters, skinToMon, skinNames)
+        cachedSkillsDb = db
+        return db
+    }
+
+    fun listPetSkills(pid: String): PetSkillProfile = synchronized(lock) {
+        val pidS = cleanPid(pid)
+        val pidI = pidS.toInt()
+        val db = loadSkillsDb()
+        val monSelf = db.monsters[pidI]
+        val hasOwn = !db.hideMoves[pidI].isNullOrEmpty() ||
+            (monSelf != null && (monSelf.learnMoves.isNotEmpty() || monSelf.extraMoves.isNotEmpty()))
+        val ownerId = if (hasOwn) pidI else (db.skinToMon[pidI] ?: pidI)
+        val mon = db.monsters[ownerId]
+        // Descending order so newly released fifth skills (higher ID, e.g. #37808 over #32669) always come first!
+        val fifthIds = db.hideMoves[ownerId].orEmpty().distinct().sortedDescending()
+        val seen = HashSet<Int>()
+        val items = ArrayList<PetSkillItem>()
+
+        fun addId(sid: Int, isFifth: Boolean) {
+            if (sid <= 0 || !seen.add(sid)) return
+            val mv = db.moves[sid]
+            items.add(
+                PetSkillItem(
+                    id = sid,
+                    name = mv?.name?.ifBlank { "技能 #$sid" } ?: "技能 #$sid",
+                    category = mv?.category ?: 2,
+                    categoryLabel = mv?.categoryLabel ?: "特攻",
+                    power = mv?.power ?: 0,
+                    isFifth = isFifth,
+                )
+            )
+        }
+        for (sid in fifthIds) addId(sid, true)
+        if (mon != null) {
+            for (sid in mon.extraMoves.reversed()) addId(sid, false)
+            for (sid in mon.learnMoves.reversed()) addId(sid, false)
+        }
+        val petName = db.skinNames[pidI] ?: monSelf?.name?.ifBlank { null } ?: mon?.name ?: cachedNameMap[pidS] ?: "#$pidS"
+        PetSkillProfile(
+            petId = pidS,
+            petName = petName,
+            ownerMonId = ownerId,
+            fifthSkillIds = fifthIds,
+            skills = items,
+        )
+    }
+
+    fun getBattleVideoAudioEnabled(): Boolean = synchronized(lock) {
+        try {
+            val defLm = loadManifest(HEAD_PKG)
+            val b = defLm.parsed.bundleByName["game_ui_battle"] ?: return@synchronized false
+            val bytes = readBundleBytesOrApk(HEAD_PKG, b.fhash) ?: return@synchronized false
+            SkillTimelinePatcher.readBattleVideoDirectAudioEnabled(bytes)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun setBattleVideoAudioEnabled(enabled: Boolean, log: (String) -> Unit = {}): String = synchronized(lock) {
+        if (bridge.isGameRunning()) {
+            log("[进程] 正在安全停止赛尔号...")
+            bridge.forceStopGame()
+            Thread.sleep(400)
+        }
+        val defLm = loadManifest(HEAD_PKG)
+        val b = defLm.parsed.bundleByName["game_ui_battle"]
+            ?: throw IllegalStateException("DefaultPackage 中未找到 game_ui_battle")
+        val records = loadActiveSwaps()
+        if (!enabled) {
+            val rec = records.firstOrNull { it.pkg == HEAD_PKG && it.bundleName == "game_ui_battle" && it.kind == "battle_audio" }
+            if (rec != null) {
+                return@synchronized restore(onlyPid = rec.targetPid, onlyVideo = false, log = log)
+            }
+            val curBytes = readBundleBytesOrApk(HEAD_PKG, b.fhash)
+                ?: throw IllegalStateException("本地未找到 game_ui_battle 缓存")
+            val (patched, _) = SkillTimelinePatcher.patchBattleVideoDirectAudio(curBytes, false)
+            val (nh, nc, ns) = writePatchedCacheBundle(HEAD_PKG, patched)
+            commitManifestUpdates(defLm, listOf(YooManifest.PatchUpdate(b, nh, nc, ns)))
+            log("[战斗视频声音] 已还原 game_ui_battle 为静音模式")
+            return@synchronized "已还原战斗视频为官方静音模式"
+        }
+
+        val curBytes = readBundleBytesOrApk(HEAD_PKG, b.fhash)
+            ?: downloadRawCdnBundleBytes(HEAD_PKG, b)
+        val remotePath = remoteBundleDataPath(HEAD_PKG, b.fhash)
+        val origBak = if (bridge.exists(remotePath)) {
+            preserveOriginalBundle(HEAD_PKG, b.fhash, remotePath)
+        } else {
+            val bf = File(backupDir, "${HEAD_PKG}_${b.fhash}.bundle")
+            if (!bf.isFile) bf.writeBytes(curBytes)
+            bf
+        }
+        val (patched, cnt) = SkillTimelinePatcher.patchBattleVideoDirectAudio(curBytes, true)
+        val (nh, nc, ns) = writePatchedCacheBundle(HEAD_PKG, patched)
+        commitManifestUpdates(defLm, listOf(YooManifest.PatchUpdate(b, nh, nc, ns)))
+        upsertRecord(records, HEAD_PKG, "0", "战斗视频直出声音", "battle_audio", b, nh, origBak)
+        saveActiveSwaps(records)
+        log("[战斗视频声音] 已开启 game_ui_battle 直出声音（修改 $cnt 个 VideoPlayer -> Direct）")
+        "已开启战斗视频直出声音（重启游戏生效）！"
+    }
+
+    fun installPetSkillVideo(
+        targetPid: String,
+        skillId: Int,
+        mp4Bytes: ByteArray,
+        sourceSeqMode: String = "__hit_tail__:auto",
+        enableAudio: Boolean = true,
+        sourceLabel: String = "自定义MP4大招",
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        if (bridge.isGameRunning()) {
+            log("[进程] 检测到赛尔号正在运行，正在自动安全停止游戏...")
+            bridge.forceStopGame()
+            Thread.sleep(400)
+        }
+        val pidS = cleanPid(targetPid)
+        val profile = listPetSkills(pidS)
+        val effSkillId = when {
+            skillId > 0 -> skillId
+            profile.fifthSkillIds.isNotEmpty() -> profile.fifthSkillIds.first()
+            profile.skills.isNotEmpty() -> profile.skills.first().id
+            else -> throw IllegalStateException("未能自动识别精灵 #$pidS 的技能 ID，请手动填写")
+        }
+        val skillInfo = profile.skills.firstOrNull { it.id == effSkillId }
+        val skillCat = skillInfo?.category ?: 2
+
+        val petLm = loadManifest(PET_PKG)
+        val petBundleName = "ppets_$pidS"
+        val petBundle = petLm.parsed.bundleByName[petBundleName]
+            ?: throw IllegalStateException("PetAnimPackage 中未找到精灵模型包 $petBundleName")
+
+        val petBytes = readBundleBytesOrApk(PET_PKG, petBundle.fhash)
+            ?: run {
+                log("[技能大招] 精灵 #$pidS 模型未缓存，正在从官服 CDN 拉取...")
+                downloadRawCdnBundleBytes(PET_PKG, petBundle)
+            }
+        val petRemote = remoteBundleDataPath(PET_PKG, petBundle.fhash)
+        val origPetBak = if (bridge.exists(petRemote)) {
+            preserveOriginalBundle(PET_PKG, petBundle.fhash, petRemote)
+        } else {
+            val bf = File(backupDir, "${PET_PKG}_${petBundle.fhash}.bundle")
+            if (!bf.isFile) bf.writeBytes(petBytes)
+            bf
+        }
+
+        // Find or pull an official pgame_videos_* template bundle
+        val tplBundle = listOf("pgame_videos_4853", "pgame_videos_4706", "pgame_videos_1400691")
+            .firstNotNullOfOrNull { petLm.parsed.bundleByName[it] }
+            ?: petLm.parsed.bundles.firstOrNull { it.name.startsWith(GAME_VIDEO_PREFIX) }
+            ?: throw IllegalStateException("PetAnimPackage 中未找到官方 pgame_videos_* 视频模板包")
+        val tplBytes = readBundleBytesOrApk(PET_PKG, tplBundle.fhash)
+            ?: run {
+                log("[技能大招] 正在从官服 CDN 拉取视频模板包 ${tplBundle.name}...")
+                downloadRawCdnBundleBytes(PET_PKG, tplBundle)
+            }
+
+        val videoName = "seerskin_${pidS}_${effSkillId}"
+        val (virtVidBytes, virtBundleName, virtAssetPath) = SkillTimelinePatcher.buildVirtualVideoClipBundle(
+            templateBundleBytes = tplBytes,
+            petId = pidS,
+            videoName = videoName,
+            mp4Bytes = mp4Bytes,
+        )
+        val (vh, vc, vsz) = writePatchedCacheBundle(PET_PKG, virtVidBytes)
+
+        val (patchedPetBytes, usedBaseSeq) = SkillTimelinePatcher.injectSkillVideoSequence(
+            petBundleBytes = petBytes,
+            skillId = effSkillId,
+            videoName = videoName,
+            sourceSeqMode = sourceSeqMode,
+            skillCategory = skillCat,
+            triggerFrame = 0,
+        )
+        val (ph, pc, psz) = writePatchedCacheBundle(PET_PKG, patchedPetBytes)
+
+        // Append virtual bundle & asset into PetAnimPackage manifest atomically
+        val existingVirtIdx = petLm.parsed.bundles.indexOfFirst { it.name.equals(virtBundleName, ignoreCase = true) }
+        val virtBundleId = if (existingVirtIdx >= 0) existingVirtIdx else petLm.parsed.bundles.size
+        val virtRec = YooManifest.BundleRecord(
+            index = virtBundleId,
+            name = virtBundleName,
+            unityCrc = 0,
+            fhash = vh,
+            fcrc = vc,
+            fsize = vsz,
+            isRaw = false,
+            loadMethod = 0,
+            tags = emptyList(),
+            refIds = IntArray(0),
+            off = 0,
+            fhashOff = 0,
+            fcrcOff = 0,
+            fsizeOff = 0,
+        )
+        val virtAsset = YooManifest.AssetRecord(
+            address = "",
+            assetPath = virtAssetPath,
+            assetGuid = "",
+            bundleId = virtBundleId,
+            dependIds = IntArray(0),
+        )
+        commitManifestRebuilt(
+            lm = petLm,
+            bundleUpdates = mapOf(
+                petBundle.name to Triple(ph, pc, psz),
+                virtBundleName to Triple(vh, vc, vsz),
+            ),
+            extraAssets = listOf(virtAsset),
+            extraBundles = listOf(virtRec),
+        )
+
+        val records = loadActiveSwaps()
+        val extra = JSONObject().apply {
+            put("skillId", effSkillId)
+            put("skillName", skillInfo?.name ?: "#$effSkillId")
+            put("videoName", videoName)
+            put("virtualBundleName", virtBundleName)
+            put("aliasAssetPaths", JSONArray().put(virtAssetPath))
+            put("sourceSeq", usedBaseSeq)
+        }
+        val labelTxt = "大招 #${effSkillId} ${skillInfo?.name ?: ""} ← $sourceLabel"
+        upsertRecord(records, PET_PKG, pidS, labelTxt, "skill_video", petBundle, ph, origPetBak, extra.toString())
+        saveActiveSwaps(records)
+
+        if (enableAudio && !getBattleVideoAudioEnabled()) {
+            try {
+                setBattleVideoAudioEnabled(true, log)
+            } catch (e: Throwable) {
+                log("[战斗视频声音] 自动开启跳过：${e.message}")
+            }
+        }
+        log("[技能大招] 已为 #$pidS ${profile.petName} 的技能 #$effSkillId (${skillInfo?.name ?: ""}) 绑定高清 MP4 大招（收招底板：$usedBaseSeq，${mp4Bytes.size / 1024} KB）")
+        "已为 #$pidS ${profile.petName} 的 #${effSkillId} ${skillInfo?.name ?: ""} 绑定高清 MP4 大招，重启游戏生效！"
+    }
+
+    // ------------------------------------------------------------------
     // 6. Special Call Swap (ConfigPackage monsters.bytes + pet_skin_poly + atomic Effects aliases)
     // ------------------------------------------------------------------
     fun applyPreset4950To1400871(log: (String) -> Unit = {}): String = installSpecialCall(
@@ -3301,18 +3612,22 @@ class AndroidSkinEngine(
             val lm = loadManifest(pkg)
             val bundleUpdates = LinkedHashMap<String, Triple<String, String, Long>>()
             val rmAssetPathsLower = HashSet<String>()
+            val rmBundleNames = HashSet<String>()
             val seenBundles = HashSet<String>()
             val partialHeadReverts = LinkedHashMap<String, MutableList<ActiveSwapRecord>>()
 
             for (rec in list) {
                 if (pkg == HEAD_PKG) restoredHeadPids.add(rec.targetPid)
-                val aliases = parseExtraJson(rec.extraJson).optJSONArray("aliasAssetPaths")
+                val extObj = parseExtraJson(rec.extraJson)
+                val aliases = extObj.optJSONArray("aliasAssetPaths")
                 if (aliases != null) {
                     for (i in 0 until aliases.length()) {
                         val ap = aliases.optString(i, "")
                         if (ap.isNotEmpty()) rmAssetPathsLower.add(ap.lowercase())
                     }
                 }
+                val vbn = extObj.optString("virtualBundleName", "")
+                if (vbn.isNotEmpty()) rmBundleNames.add(vbn)
                 if (onlyPid != null && (pkg to rec.bundleName) in sharedActiveBundles) {
                     // Shared head bundle (300 pet heads per bundle): NEVER skip! Surgically restore this pet's original
                     // 200x200 head from the pristine backup into the live shared bundle while preserving other active pets!
@@ -3411,8 +3726,13 @@ class AndroidSkinEngine(
                 }
             }
 
-            if (rmAssetPathsLower.isNotEmpty()) {
-                commitManifestRebuilt(lm, bundleUpdates, removeAssetPathsLower = rmAssetPathsLower)
+            if (rmAssetPathsLower.isNotEmpty() || rmBundleNames.isNotEmpty()) {
+                commitManifestRebuilt(
+                    lm,
+                    bundleUpdates,
+                    removeAssetPathsLower = rmAssetPathsLower,
+                    removeBundleNames = rmBundleNames,
+                )
             } else if (bundleUpdates.isNotEmpty()) {
                 val updatesList = bundleUpdates.entries.mapNotNull { (bn, t) ->
                     lm.parsed.bundleByName[bn]?.let { YooManifest.PatchUpdate(it, t.first, t.second, t.third) }

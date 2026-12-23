@@ -47,7 +47,7 @@ window.skillFxStudio = (function () {
     const matchSeq = selectedSkill ? catToSeqName(selectedSkill.category) : "";
     const matchCn = matchSeq ? SEQ_CN[matchSeq] : "物攻/特攻";
     const opts = [
-      `<option value="__hit_tail__:auto">🎯 衔接命中收尾（自动匹配${esc(matchCn)}，跳过长前摇 · 推荐）</option>`,
+      `<option value="__hit_tail__:auto">🎯 衔接命中收尾（优先原版专属第五 / 自动匹配${esc(matchCn)} · 推荐）</option>`,
       `<option value="__instant__">⚡ 极速出伤害（视频完秒出伤害，不播收招）</option>`,
     ];
     const combatSeqs = (sequences || []).filter((s) => {
@@ -1070,6 +1070,8 @@ window.skillFxStudio = (function () {
       }
     }
 
+    if (el("sfx-sp-extra-audio")) el("sfx-sp-extra-audio").value = "";
+    if (el("sfx-sp-extra-delay")) el("sfx-sp-extra-delay").value = "0";
     const vid = el("sfx-sp-video");
     if (vid) {
       vid.src = `${it.video_url}?_t=${Date.now()}`;
@@ -1080,6 +1082,8 @@ window.skillFxStudio = (function () {
 
   function closeSpModal() {
     stopPreview();
+    if (el("sfx-sp-extra-audio")) el("sfx-sp-extra-audio").value = "";
+    if (el("sfx-sp-extra-delay")) el("sfx-sp-extra-delay").value = "0";
     const vid = el("sfx-sp-video");
     if (vid) {
       try {
@@ -1098,10 +1102,16 @@ window.skillFxStudio = (function () {
     const sid = Number((el("sfx-sp-bind-sid") && el("sfx-sp-bind-sid").value) || 0);
     const seq = String((el("sfx-sp-bind-seq") && el("sfx-sp-bind-seq").value) || "__hit_tail__:auto");
     const vidSpeed = Number((el("sfx-sp-bind-speed") && el("sfx-sp-bind-speed").value) || 1.0);
+    const extraAudioPath = String((el("sfx-sp-extra-audio") && el("sfx-sp-extra-audio").value) || "").trim();
+    const audioDelaySec = Number((el("sfx-sp-extra-delay") && el("sfx-sp-extra-delay").value) || 0);
 
     const evs = state.activeSpItem.extra_voices || [];
     const chosenRadio = document.querySelector('input[name="sfx-sp-appear-choice"]:checked');
     const appearVoicePath = chosenRadio ? String(chosenRadio.value || "") : "";
+    const rotateAppear = Boolean(
+      appearVoicePath && evs.length >= 2 && el("sfx-sp-rotate-appear") && el("sfx-sp-rotate-appear").checked
+    );
+    const appearPool = rotateAppear ? evs.map((x) => x.abs_path).filter(Boolean) : [];
     const bindSbAll = evs.length > 0 && el("sfx-sp-bind-signboard-all") && el("sfx-sp-bind-signboard-all").checked;
     const sbVoicePaths = bindSbAll ? evs.map((x) => x.abs_path).filter(Boolean) : [];
 
@@ -1109,7 +1119,9 @@ window.skillFxStudio = (function () {
     const barTxt = el("sfx-sp-loading-txt");
     const cancelBtn = el("btn-sfx-sp-cancel");
     const stepDesc =
-      (Math.abs(vidSpeed - 1.0) >= 0.02 ? `正在生成 ${vidSpeed}x 流畅不变调大招并` : "正在") +
+      (Math.abs(vidSpeed - 1.0) >= 0.02 || extraAudioPath
+        ? `正在合成 ${vidSpeed}x 大招${extraAudioPath ? " + 自定义叠音" : ""}并`
+        : "正在") +
       `写入 ${pids.length} 只精灵${appearVoicePath ? " + 登场语音" : ""}${sbVoicePaths.length ? " + 看板语音" : ""}，请稍候...`;
     if (barTxt) barTxt.textContent = stepDesc;
     if (bar) bar.style.display = "flex";
@@ -1123,8 +1135,13 @@ window.skillFxStudio = (function () {
           skill_id: pids.length === 1 ? sid : 0,
           source_seq: seq,
           video_speed: vidSpeed,
+          extra_audio_path: extraAudioPath,
+          audio_delay_sec: audioDelaySec,
+          keep_orig_audio: true,
           enable_audio: true,
           appear_voice_path: appearVoicePath,
+          appear_voice_pool: appearPool,
+          rotate_appear_on_startup: rotateAppear,
           bind_signboard_voices: sbVoicePaths,
           signboard_title: state.activeSpItem.target_name || state.activeSpItem.title,
         });
@@ -1267,6 +1284,68 @@ window.skillFxStudio = (function () {
     });
   }
 
+  function previewFromSeerPlanModal() {
+    if (!state.activeSpItem || !window.battleSimPreview) return;
+    const pids = _getSpSelectedPids();
+    if (!pids.length) return toast("请先在上方搜索并选择至少 1 只目标精灵再试演", true);
+    const pid = pids[0];
+    const sid = pids.length === 1 ? Number((el("sfx-sp-bind-sid") && el("sfx-sp-bind-sid").value) || 0) : 0;
+    const seq = String((el("sfx-sp-bind-seq") && el("sfx-sp-bind-seq").value) || "__hit_tail__:auto");
+    const vidSpeed = Number((el("sfx-sp-bind-speed") && el("sfx-sp-bind-speed").value) || 1.0);
+    const extraAudioPath = String((el("sfx-sp-extra-audio") && el("sfx-sp-extra-audio").value) || "").trim();
+    const audioDelaySec = Number((el("sfx-sp-extra-delay") && el("sfx-sp-extra-delay").value) || 0);
+    const chosenRadio = document.querySelector('input[name="sfx-sp-appear-choice"]:checked');
+    const appearVoicePath = chosenRadio ? String(chosenRadio.value || "") : "";
+    closeSpModal();
+    window.battleSimPreview.open({
+      petId: pid,
+      returnPage: "seerplan",
+      autoTriggerSkillId: sid,
+      draft: {
+        videoSkillId: sid,
+        sourceSeq: seq,
+        triggerFrame: 0,
+        appearVoicePath,
+        videoSpec: {
+          url: state.activeSpItem.video_url,
+          speed: vidSpeed,
+          extraAudioUrl: extraAudioPath ? `/api/skill_fx/audio_preview?path=${encodeURIComponent(extraAudioPath)}` : "",
+          extraAudioName: extraAudioPath ? basename(extraAudioPath) : "",
+          extraAudioDelay: audioDelaySec,
+        },
+      },
+    });
+  }
+
+  function previewFromSkillFxPage() {
+    if (!window.battleSimPreview) return;
+    const pid = getSelectedPid();
+    if (!/^\d+$/.test(pid)) return toast("请先在上方搜索并选择目标精灵，再点实机演出预览", true);
+    const mp4Path = String((el("sfx-vid-mp4-path") && el("sfx-vid-mp4-path").value) || "").trim();
+    const sid = Number((el("sfx-vid-skill-id") && el("sfx-vid-skill-id").value) || 0);
+    const srcSeq = String((el("sfx-vid-base-seq") && el("sfx-vid-base-seq").value) || "__hit_tail__:auto");
+    const trig = Number((el("sfx-vid-trig-frame") && el("sfx-vid-trig-frame").value) || 0);
+    const sp = state.slotPaths || {};
+    const hasDraftSlots = Boolean(sp.appear || sp.attack || sp.sa || sp.cp || sp.fifth);
+    const draft = mp4Path || hasDraftSlots
+      ? {
+          videoSkillId: mp4Path ? sid : -1,
+          sourceSeq: srcSeq,
+          triggerFrame: trig,
+          appearVoicePath: sp.appear || "",
+          slotPaths: hasDraftSlots ? { ...sp } : null,
+          videoSpec: mp4Path
+            ? { url: `/api/skill_fx/local_video?path=${encodeURIComponent(mp4Path)}`, speed: 1.0 }
+            : null,
+        }
+      : null;
+    window.battleSimPreview.open({ petId: pid, returnPage: "skillfx", draft });
+  }
+
+  function openQuickBattlePreview() {
+    if (window.switchPage) window.switchPage("battlesim");
+  }
+
   return {
     onTabOpen,
     onSeerPlanPageOpen,
@@ -1274,6 +1353,9 @@ window.skillFxStudio = (function () {
     onSignboardPageOpen,
     syncAudioFromMainState,
     switchInnerPane,
+    previewFromSeerPlanModal,
+    previewFromSkillFxPage,
+    openQuickBattlePreview,
     refreshState,
     loadPetSkills,
     syncSkillInput,

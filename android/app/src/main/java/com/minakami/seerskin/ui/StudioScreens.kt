@@ -53,6 +53,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.minakami.seerskin.BuildConfig
 import com.minakami.seerskin.core.AndroidSkinEngine
+import com.minakami.seerskin.core.AppUpdater
 import com.minakami.seerskin.storage.StorageBridge
 import com.minakami.seerskin.storage.WirelessPairingService
 
@@ -121,8 +122,15 @@ fun StudioMainScreen(vm: StudioViewModel) {
                     }
                 },
                 actions = {
+                    val hasAppUpd = vm.updateInfo?.let { it.ok && it.hasUpdate } == true
                     IconButton(onClick = { vm.showNoticeDialog = true }) {
-                        Icon(Icons.Default.Campaign, contentDescription = "公告", tint = Color(0xFFFDE68A))
+                        BadgedBox(badge = {
+                            if (hasAppUpd) {
+                                Badge(containerColor = Color(0xFF10B981))
+                            }
+                        }) {
+                            Icon(Icons.Default.Campaign, contentDescription = "公告", tint = Color(0xFFFDE68A))
+                        }
                     }
                     IconButton(onClick = { vm.refreshEnvironment(forceReloadCatalog = true) }) {
                         Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = TextPrimary)
@@ -165,8 +173,11 @@ fun StudioMainScreen(vm: StudioViewModel) {
                                 AndroidSkinEngine.statusKey(it.targetPid, it.kind == "pet_video")
                             }.distinct().size + vm.activeModes.size
                         }
+                        val hasAppUpd = vm.updateInfo?.let { it.ok && it.hasUpdate } == true
                         BadgedBox(badge = {
-                            if (totalActive > 0) {
+                            if (hasAppUpd) {
+                                Badge(containerColor = Color(0xFF10B981)) { Text("新", fontSize = 9.sp) }
+                            } else if (totalActive > 0) {
                                 Badge { Text("$totalActive") }
                             }
                         }) {
@@ -328,9 +339,14 @@ private fun ManageHubTab(vm: StudioViewModel) {
         }.distinct().size + vm.activeModes.size
     }
     Column(Modifier.fillMaxSize()) {
+        val hasAppUpd = vm.updateInfo?.let { it.ok && it.hasUpdate } == true
         TabRow(selectedTabIndex = sub, containerColor = BgElev, contentColor = AccentBlue) {
             Tab(selected = sub == 0, onClick = { vm.selectedManageSubTab = 0 }, text = { Text("📦 已生效 ($totalActive)", fontSize = 12.5.sp) })
-            Tab(selected = sub == 1, onClick = { vm.selectedManageSubTab = 1 }, text = { Text("🛡️ 权限设置", fontSize = 12.5.sp) })
+            Tab(
+                selected = sub == 1,
+                onClick = { vm.selectedManageSubTab = 1 },
+                text = { Text(if (hasAppUpd) "🛡️ 权限设置 · 新版" else "🛡️ 权限设置", fontSize = 12.5.sp) },
+            )
         }
         when (sub) {
             0 -> ActiveSwapsTab(vm)
@@ -471,6 +487,51 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                 }
 
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    val upd = vm.updateInfo
+                    if (upd != null && upd.ok && upd.hasUpdate) {
+                        Surface(
+                            color = Color(0x2210B981),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0x6610B981)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "✨ 发现新版本 v${upd.latestVersion}",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.5.sp,
+                                        color = Color(0xFF6EE7B7),
+                                    )
+                                    SmallBadge("v${upd.currentVersion} → v${upd.latestVersion}", Color(0xFF34D399), Color(0x2A10B981))
+                                }
+                                if (upd.highlights.isNotEmpty()) {
+                                    upd.highlights.take(3).forEach { hl ->
+                                        Text("• $hl", fontSize = 11.5.sp, color = Color(0xFFE2E8F0), lineHeight = 16.sp)
+                                    }
+                                }
+                                Text(
+                                    "💡 不强制更新，之后想更新时也可随时前往「管理 → 权限设置」国内高速直连下载。",
+                                    fontSize = 11.sp,
+                                    color = TextSec,
+                                )
+                                Button(
+                                    onClick = {
+                                        vm.dismissNotice(dontShow)
+                                        vm.selectedManageSubTab = 1
+                                        vm.selectedMainTab = 4
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("⬇️ 前往设置页查看与下载新版", fontSize = 12.5.sp)
+                                }
+                            }
+                        }
+                    }
                     Text(
                         "• 免费本地离线：仅修改手机本地 YooAsset 缓存，首次写入自动备份官方原包，随时可在「管理 → 已生效」单只或一键全部还原官方（含共享头像包精准单只还原）。",
                         fontSize = 12.5.sp,
@@ -478,13 +539,13 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                         lineHeight = 18.sp,
                     )
                     Text(
-                        "• 新手友好体验大升级（v1.5.0）：全站选精灵全部支持中文搜索与多选批量换肤/批量装入；新增 QQ 同款「官方头像 / 模型缩略图 / 相册」双指缩放拖动头像裁切器，在换肤、工坊与「管理 → 已生效」的「🖼️ 改头像」按钮均可免还原原地随时微调头像；精准标出 122 只易糊/黑脸老旧特殊建模的一键「💎 高清重制(防糊)」引导。",
+                        "• v1.6.1 同步升级：新增国内免梯直连优先的在线版本检测与 APK 高速下载（启动静默检测、绝不强制更新）；玩家自制 SWF 展厅扩充至 39 款（新增 6 款台服未和谐），同步超大位图 SWF 智能预降倍防爆内存优化；「工坊 → 视频大招」新增任意精灵绑定高清有声 MP4 大招与战斗视频直出声音开关！",
                         fontSize = 12.5.sp,
                         color = Color(0xFF7DD3FC),
                         lineHeight = 18.sp,
                     )
                     Text(
-                        "• 33 款玩家自制 SWF 展厅 & 原生矢量编译器：点底部「工坊」直达 33 款玩家自制展厅（新增小米饭 8 款匠心/龙魂/整活新作 + 荒魂·混元天尊双形态卡内切换），同步升级滤镜内 Overlay 等全套混合模式与遮罩合成，复杂自制皮肤还原度拉满！",
+                        "• 全站新手友好体验：选精灵全部支持中文搜索与多选批量换肤/批量装入；自带 QQ 同款双指缩放拖动头像裁切器与「🖼️ 改头像」原地微调；支持滤镜内 Overlay 等全套混合模式与遮罩合成。",
                         fontSize = 12.5.sp,
                         color = AccentTeal,
                         lineHeight = 18.sp,
@@ -1460,9 +1521,33 @@ private fun WorkshopTab(vm: StudioViewModel) {
 
 @Composable
 private fun PetVideosSpeedSubTab(vm: StudioViewModel) {
+    val ctx = LocalContext.current
     var syncTimeline by remember { mutableStateOf(true) }
     var reencodeSmooth by remember { mutableStateOf(true) }
     var replaceTargetPid by remember { mutableStateOf<String?>(null) }
+
+    // Arbitrary-pet HD MP4 skill ultimate binding state
+    var bindPetPid by remember { mutableStateOf("") }
+    var bindProfile by remember { mutableStateOf<AndroidSkinEngine.PetSkillProfile?>(null) }
+    var bindSkillId by remember { mutableIntStateOf(0) }
+    var bindSeqMode by remember { mutableStateOf("__hit_tail__:auto") }
+    var bindEnableAudio by remember { mutableStateOf(true) }
+    var bindSkillMenuOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(bindPetPid, vm.gameValid) {
+        val clean = bindPetPid.trim()
+        if (vm.gameValid && clean.isNotEmpty() && clean.all { it.isDigit() }) {
+            val prof = vm.loadPetSkills(clean)
+            bindProfile = prof
+            bindSkillId = prof?.fifthSkillIds?.firstOrNull()
+                ?: prof?.skills?.firstOrNull()?.id
+                ?: 0
+        } else {
+            bindProfile = null
+            bindSkillId = 0
+        }
+    }
+
     val legacyVideos = remember(vm.petVideos) {
         vm.petVideos.filter { it.isModified && kotlin.math.abs(it.speed - 1.0) >= 1e-3 && !it.reencoded }
     }
@@ -1475,11 +1560,156 @@ private fun PetVideosSpeedSubTab(vm: StudioViewModel) {
         }
     }
 
+    val bindMp4Picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && bindPetPid.trim().isNotEmpty()) {
+            val fn = resolveUriDisplayName(ctx, uri)
+            vm.bindPetSkillVideoFromUri(
+                targetPid = bindPetPid.trim(),
+                skillId = bindSkillId,
+                mp4Uri = uri,
+                sourceSeqMode = bindSeqMode,
+                enableAudio = bindEnableAudio,
+                sourceLabel = fn,
+            )
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Card 0: Battle Video Direct Audio + Arbitrary-Pet HD MP4 Skill Binding (synced with PC v1.6.1!)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, AccentTeal),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("🎬 任意精灵绑定高清有声 MP4 大招", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = TextPrimary)
+                        SmallBadge(
+                            if (vm.battleVideoAudioEnabled) "🔊 视频有声" else "🔇 官方静音",
+                            if (vm.battleVideoAudioEnabled) Color(0xFF4ADE80) else AccentAmber,
+                            if (vm.battleVideoAudioEnabled) Color(0x2210B981) else Color(0x22F59E0B),
+                        )
+                    }
+                    Text(
+                        "通过原生 moves_<技能ID> + event_video_ 机制，可给任意精灵或皮肤绑定全屏高清 MP4 技能演出（自动优先最新第五技能，支持跳过长前摇衔接命中收尾），并在「管理 → 已生效」一键撤销还原。",
+                        fontSize = 11.5.sp,
+                        color = TextSec,
+                        lineHeight = 16.5.sp,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { vm.setBattleVideoAudio(!vm.battleVideoAudioEnabled) },
+                            enabled = vm.gameValid && !vm.isBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (vm.battleVideoAudioEnabled) "🔇 还原战斗视频官方静音" else "🔊 开启战斗视频直出声音（推荐）",
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+
+                    PetPickerField(
+                        value = bindPetPid,
+                        onValueChange = { bindPetPid = it },
+                        label = "目标精灵 / 皮肤（自动识别最新第五技能）",
+                        placeholder = "搜索中文名或序号，如 星光·艾欧丽娅 / 4911 / 1400588",
+                        vm = vm,
+                        multiSelect = false,
+                        pickerTitle = "选择要绑定高清大招的精灵或皮肤",
+                    )
+
+                    val prof = bindProfile
+                    if (prof != null && prof.skills.isNotEmpty()) {
+                        val curSk = prof.skills.firstOrNull { it.id == bindSkillId } ?: prof.skills.first()
+                        Box(Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { bindSkillMenuOpen = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    "${if (curSk.isFifth) "★第五 " else ""}#${curSk.id} ${curSk.name}（${curSk.categoryLabel} 威力${curSk.power}）▾",
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = bindSkillMenuOpen,
+                                onDismissRequest = { bindSkillMenuOpen = false },
+                            ) {
+                                prof.skills.take(16).forEach { sk ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "${if (sk.isFifth) "[★第五] " else ""}#${sk.id} ${sk.name} (${sk.categoryLabel} 威力${sk.power})",
+                                                fontSize = 12.5.sp,
+                                            )
+                                        },
+                                        onClick = {
+                                            bindSkillId = sk.id
+                                            bindSkillMenuOpen = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "__hit_tail__:auto" to "🎯 衔接命中收尾",
+                            "__instant__" to "⚡ 极速出伤害",
+                            "sa" to "🎬 完整收招",
+                        ).forEach { (mode, lbl) ->
+                            val selected = bindSeqMode == mode
+                            FilterChip(
+                                selected = selected,
+                                onClick = { bindSeqMode = mode },
+                                label = { Text(lbl, fontSize = 11.sp, maxLines = 1) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { bindEnableAudio = !bindEnableAudio },
+                    ) {
+                        Checkbox(checked = bindEnableAudio, onCheckedChange = { bindEnableAudio = it })
+                        Text("绑定时自动开启战斗视频直出声音（推荐）", fontSize = 12.sp, color = AccentTeal)
+                    }
+
+                    Button(
+                        onClick = { bindMp4Picker.launch(arrayOf("video/mp4", "video/*")) },
+                        enabled = vm.gameValid && !vm.isBusy && bindPetPid.trim().isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.Movie, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("📁 选择手机本地 MP4 并绑定大招", fontSize = 12.5.sp)
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = BgCard),
@@ -2305,6 +2535,257 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
 }
 
 @Composable
+private fun AppUpdateSettingsCard(vm: StudioViewModel) {
+    val ctx = LocalContext.current
+    val info = vm.updateInfo
+    val dl = vm.updateDownloadProgress
+    val hasUpd = info != null && info.ok && info.hasUpdate
+
+    fun openExternalUrl(url: String) {
+        if (url.isBlank()) return
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (t: Throwable) {
+            vm.showSnack("无法打开链接：${t.message}")
+        }
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = BgCard),
+        border = BorderStroke(1.dp, if (hasUpd) Color(0xFF10B981) else BorderBlue),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("🔄 软件版本与在线更新", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = TextPrimary)
+                    SmallBadge("v${BuildConfig.VERSION_NAME}", AccentTeal, Color(0x2214B8A6))
+                }
+                Button(
+                    onClick = { vm.checkForAppUpdate(silent = false) },
+                    enabled = !vm.updateChecking,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp),
+                ) {
+                    Text(if (vm.updateChecking) "检测中..." else "🔍 检查更新", fontSize = 12.sp)
+                }
+            }
+
+            Text(
+                "优先走国内免梯镜像（gh-proxy / jsDelivr / ghfast）检测与高速下载新版 APK，绝不强制更新，随时可按需来此处更新。",
+                fontSize = 11.5.sp,
+                color = TextSec,
+                lineHeight = 16.sp,
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { vm.setAutoCheckUpdateEnabled(!vm.autoCheckUpdate) },
+            ) {
+                Checkbox(
+                    checked = vm.autoCheckUpdate,
+                    onCheckedChange = { vm.setAutoCheckUpdateEnabled(it) },
+                )
+                Text(
+                    "启动时静默检测新版本（仅在公告与设置页温和提醒，不强制）",
+                    fontSize = 12.sp,
+                    color = TextSec,
+                )
+            }
+
+            Surface(
+                color = BgElev,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, BorderBlue),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    when {
+                        info == null -> {
+                            Text("点击右上角「🔍 检查更新」即可查询线上最新版本与更新日志。", fontSize = 12.sp, color = TextSec)
+                        }
+                        !info.ok -> {
+                            Text("暂未连上更新节点：${info.error}", fontSize = 12.sp, color = AccentAmber)
+                            OutlinedButton(
+                                onClick = { openExternalUrl("https://github.com/MinakamiYuqi/SeerSkin-Studio/releases") },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text("🔗 浏览器查看 GitHub Releases", fontSize = 12.sp)
+                            }
+                        }
+                        info.hasUpdate -> {
+                            val sizeTxt = if (info.apkSize > 0L) " · 约 ${formatBytesCompact(info.apkSize)}" else ""
+                            Text(
+                                "✨ 发现新版本 v${info.latestVersion}${if (info.releasedAt.isNotEmpty()) "（${info.releasedAt}）" else ""}$sizeTxt",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = Color(0xFF6EE7B7),
+                            )
+                            Text(
+                                "检测节点：${info.sourceLabel} · ${info.checkedAt}",
+                                fontSize = 11.sp,
+                                color = TextSec,
+                            )
+                            info.highlights.take(5).forEach { hl ->
+                                Text("• $hl", fontSize = 12.sp, color = TextPrimary, lineHeight = 17.sp)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = { vm.startAppUpdateDownload() },
+                                    enabled = dl?.state != "downloading",
+                                    modifier = Modifier.weight(1.25f),
+                                ) {
+                                    Text("⬇️ 国内高速直连下载 APK", fontSize = 12.sp, maxLines = 1)
+                                }
+                                val cnUrl = info.downloadMirrors.firstOrNull()?.url ?: info.releaseUrl
+                                OutlinedButton(
+                                    onClick = { openExternalUrl(cnUrl) },
+                                    modifier = Modifier.weight(0.85f),
+                                ) {
+                                    Text("🌐 浏览器下", fontSize = 12.sp, maxLines = 1)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { openExternalUrl(info.releaseUrl) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("🔗 查看 GitHub Release 详情", fontSize = 12.sp)
+                            }
+                        }
+                        else -> {
+                            Text(
+                                "🟢 当前已是最新版本 v${info.currentVersion}",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = Color(0xFF4ADE80),
+                            )
+                            Text(
+                                "线上最新版：v${info.latestVersion} · 检测节点：${info.sourceLabel} · ${info.checkedAt}",
+                                fontSize = 11.sp,
+                                color = TextSec,
+                            )
+                            OutlinedButton(
+                                onClick = { openExternalUrl(info.releaseUrl) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text("🔗 查看仓库更新日志", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (dl != null && dl.state != "idle") {
+                Surface(
+                    color = Color(0x1E14B8A6),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0x5514B8A6)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        when (dl.state) {
+                            "downloading" -> {
+                                val frac = if (dl.totalBytes > 0L) (dl.downloadedBytes.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                                val pct = (frac * 100f).toInt()
+                                val spd = if (dl.speedBytesPerSec > 0L) " · ${formatBytesCompact(dl.speedBytesPerSec)}/s" else ""
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "⬇️ 下载中 v${dl.version} (${dl.nodeLabel})",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        color = TextPrimary,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    OutlinedButton(
+                                        onClick = { vm.cancelAppUpdateDownload() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp),
+                                    ) {
+                                        Text("取消", fontSize = 11.sp, color = AccentDanger)
+                                    }
+                                }
+                                if (dl.totalBytes > 0L) {
+                                    LinearProgressIndicator(
+                                        progress = { frac },
+                                        color = AccentTeal,
+                                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)),
+                                    )
+                                    Text(
+                                        "${formatBytesCompact(dl.downloadedBytes)} / ${formatBytesCompact(dl.totalBytes)} ($pct%)$spd",
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = TextSec,
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        color = AccentTeal,
+                                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)),
+                                    )
+                                    Text("${formatBytesCompact(dl.downloadedBytes)}$spd", fontSize = 11.sp, color = TextSec)
+                                }
+                            }
+                            "done" -> {
+                                val shaTxt = if (dl.sha256Verified) "（SHA-256 校验通过）" else ""
+                                Text(
+                                    "✅ 新版 v${dl.version} APK 下载完成$shaTxt",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    color = Color(0xFF4ADE80),
+                                )
+                                Button(
+                                    onClick = {
+                                        try {
+                                            val f = java.io.File(dl.savedPath)
+                                            if (f.isFile) {
+                                                ctx.startActivity(AppUpdater.buildInstallIntent(ctx, f))
+                                            } else {
+                                                vm.showSnack("安装包文件不存在，请重新下载")
+                                            }
+                                        } catch (t: Throwable) {
+                                            vm.showSnack("调起安装失败：${t.message}")
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("📲 一键安装新版 APK", fontSize = 13.sp)
+                                }
+                            }
+                            "cancelled" -> {
+                                Text("已取消下载", fontSize = 12.sp, color = TextSec)
+                            }
+                            "error" -> {
+                                Text("❌ 下载失败：${dl.error}", fontSize = 12.sp, color = AccentDanger)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsAuthTab(vm: StudioViewModel) {
     val ctx = LocalContext.current
     var pairPort by remember { mutableStateOf("") }
@@ -2363,6 +2844,9 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
                 }
             }
         }
+
+        // Online App Update card (China-direct mirror priority, non-forcing)
+        AppUpdateSettingsCard(vm = vm)
 
         // Current status card
         Card(

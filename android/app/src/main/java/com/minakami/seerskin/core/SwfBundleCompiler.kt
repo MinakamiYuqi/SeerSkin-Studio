@@ -417,6 +417,26 @@ object SwfBundleCompiler {
             "未在选中动作中检测到任何可绘制的矢量或位图部件"
         }
 
+        // Pre-check total 1x pixel area & giant single shapes (e.g. 41MB bitmap-heavy SWFs like 8002am/8002sm)
+        // Cap effective base zoom before rasterization so Android never OOMs or stalls.
+        var tot1xArea = 0.0
+        for (cid in expanded.usedShapes) {
+            val sh = inspect.swf.shapes[cid] ?: continue
+            tot1xArea += max(1.0, (sh.x1Px - sh.x0Px).toDouble()) * max(1.0, (sh.y1Px - sh.y0Px).toDouble())
+        }
+        val atlasBudget = maxAtlas.toDouble() * maxAtlas.toDouble()
+        var effBaseZ = zoom
+        if (tot1xArea * zoom * zoom > atlasBudget * 1.35) {
+            val estZ = kotlin.math.sqrt((atlasBudget * 1.20) / max(1.0, tot1xArea)).toFloat()
+            effBaseZ = max(0.35f, min(zoom, (estZ * 4f).roundToInt() / 4f))
+            if (effBaseZ < zoom - 0.01f) {
+                log(
+                    "[SWF部件引擎] 检测到超大位图总面积 (%.1f Mpx)，智能预调导出倍率 %.2fx -> %.2fx（防爆内存且不损图集画质）"
+                        .format(tot1xArea / 1e6, zoom, effBaseZ)
+                )
+            }
+        }
+
         // Compute adaptive per-shape zoom buckets
         val shapeTargetZoom = HashMap<Int, Float>()
         for (cid in expanded.usedShapes) {
@@ -424,17 +444,23 @@ object SwfBundleCompiler {
             val rw = max(1f, (sh?.let { it.x1Px - it.x0Px } ?: 100f))
             val rh = max(1f, (sh?.let { it.y1Px - it.y0Px } ?: 100f))
             val sc = expanded.shapeMaxScale[cid] ?: 1f
-            val minDimPx = min(rw, rh) * zoom
-            val maxDimPx = max(rw, rh) * zoom
+            // Giant single tile guard: cap any single exported tile <= 1600px max edge
+            if (max(rw, rh) * effBaseZ > 1600f) {
+                val cz = max(0.25f, ((1600f / max(rw, rh)) * 10f).roundToInt() / 10f)
+                shapeTargetZoom[cid] = min(effBaseZ, cz)
+                continue
+            }
+            val minDimPx = min(rw, rh) * effBaseZ
+            val maxDimPx = max(rw, rh) * effBaseZ
             if (sc <= 2.2f || (minDimPx >= 120f && maxDimPx >= 260f)) {
-                shapeTargetZoom[cid] = zoom
+                shapeTargetZoom[cid] = effBaseZ
             } else {
                 val maxZByPx = min(650f / max(rw, rh), 220f / max(1f, min(rw, rh)))
-                val effZ = max(zoom, min(zoom * sc, min(min(9f, zoom * 5f), maxZByPx)))
-                shapeTargetZoom[cid] = if (effZ > zoom + 0.35f) {
+                val effZ = max(effBaseZ, min(effBaseZ * sc, min(min(9f, effBaseZ * 5f), maxZByPx)))
+                shapeTargetZoom[cid] = if (effZ > effBaseZ + 0.35f) {
                     (effZ * 2f).roundToInt() / 2f
                 } else {
-                    zoom
+                    effBaseZ
                 }
             }
         }

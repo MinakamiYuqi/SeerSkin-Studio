@@ -26,6 +26,7 @@ object CommunitySwfRepository {
         "gh_proxy" to "https://gh-proxy.com/https://raw.githubusercontent.com/{repo}/{branch}/community_swf/{rel}",
         "gcore_jsdelivr" to "https://gcore.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}",
         "testingcf_jsdelivr" to "https://testingcf.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}",
+        "ghfast" to "https://ghfast.top/https://raw.githubusercontent.com/{repo}/{branch}/community_swf/{rel}",
         "jsdelivr_cdn" to "https://cdn.jsdelivr.net/gh/{repo}@{branch}/community_swf/{rel}",
         "github_raw" to "https://raw.githubusercontent.com/{repo}/{branch}/community_swf/{rel}",
     )

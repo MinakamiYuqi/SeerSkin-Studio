@@ -762,6 +762,60 @@ html, body {
   border-radius: 50%; vertical-align: -2px; margin-right: 6px;
   animation: seerskinSpin 0.7s linear infinite;
 }
+/* Battle Skill & Voice Simulator Preview Modal */
+.sim-stage {
+  position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 410px;
+  border-radius: 12px; overflow: hidden; border: 1px solid rgba(59,130,246,0.35);
+  background: radial-gradient(ellipse at 50% 65%, #1c2c4c 0%, #0d1528 58%, #070b14 100%);
+}
+.sim-stage canvas { width: 100%; height: 100%; display: block; }
+.sim-stage video {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; background: #000; display: none; z-index: 4;
+}
+.sim-hud-top {
+  position: absolute; top: 10px; left: 10px; right: 10px; z-index: 6;
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; pointer-events: none;
+}
+.sim-pill {
+  padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+  color: #f8fafc; background: rgba(10, 15, 28, 0.78); border: 1px solid rgba(148,163,184,0.35);
+  backdrop-filter: blur(4px);
+}
+.sim-dmg-pop {
+  position: absolute; right: 18%; top: 34%; z-index: 7; pointer-events: none;
+  font-size: 24px; font-weight: 900; color: #fde047;
+  text-shadow: 0 2px 10px rgba(0,0,0,0.85), 0 0 18px rgba(245,158,11,0.75);
+  opacity: 0; transform: translateY(14px) scale(0.8); transition: none;
+}
+.sim-dmg-pop.show {
+  animation: simDmgPop 1.05s cubic-bezier(.16, 1, .3, 1) forwards;
+}
+@keyframes simDmgPop {
+  0% { opacity: 0; transform: translateY(18px) scale(0.75); }
+  18% { opacity: 1; transform: translateY(-6px) scale(1.12); }
+  75% { opacity: 1; transform: translateY(-22px) scale(1.0); }
+  100% { opacity: 0; transform: translateY(-38px) scale(0.95); }
+}
+.sim-skill-bar {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px;
+  margin-top: 12px;
+}
+.sim-skill-btn {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  padding: 9px 10px; border-radius: 11px; cursor: pointer;
+  background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  transition: transform .12s, border-color .12s, box-shadow .12s;
+}
+.sim-skill-btn:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 4px 12px rgba(59,130,246,0.22); }
+.sim-fifth-btn {
+  background: linear-gradient(135deg, rgba(245,158,11,0.22), rgba(59,130,246,0.24));
+  border-color: rgba(245,158,11,0.65);
+}
+.sim-appear-btn {
+  background: linear-gradient(135deg, rgba(20,184,166,0.2), rgba(16,185,129,0.16));
+  border-color: rgba(20,184,166,0.55);
+}
 </style>
 <script src="/static/vendor/spine-webgl-4.0.js"></script>
 <script src="/static/pet_anim_hd.js"></script>
@@ -803,6 +857,9 @@ html, body {
       <button class="nav-btn" data-page="skillfx">
         <span>🎙️ 技能大招 &amp; 配音台</span>
       </button>
+      <button class="nav-btn" data-page="battlesim">
+        <span>⚔️ 技能实机预览台</span>
+      </button>
       <button class="nav-btn" data-page="signboard">
         <span>🗣️ 主界面看板语音</span>
       </button>
@@ -827,6 +884,7 @@ html, body {
       </button>
       <button class="nav-btn" data-page="settings">
         <span>🛡️ 官方体检 &amp; 设置</span>
+        <span class="nav-pill" id="pill-update" style="display:none;background:rgba(16,185,129,0.22);color:#34d399;border:1px solid rgba(16,185,129,0.4)">新</span>
       </button>
       <button class="nav-btn" data-page="logs">
         <span>📟 运行日志</span>
@@ -857,7 +915,7 @@ html, body {
         <span class="path-badge" id="topbar-path" title="">未设置游戏目录</span>
       </div>
       <div class="topbar-actions">
-        <button class="btn btn-sm" onclick="openNoticeModal()">📢 公告</button>
+        <button class="btn btn-sm" onclick="openNoticeModal()">📢 公告<span id="notice-upd-dot" style="display:none;margin-left:5px;font-size:10.5px;padding:1px 6px;border-radius:999px;background:rgba(16,185,129,0.22);color:#10b981;font-weight:700">有新版</span></button>
         <button class="btn btn-sm" onclick="browseGameDir()">📁 选择目录</button>
         <button class="btn btn-sm" onclick="refreshState()">🔄 刷新</button>
         <button class="btn btn-sm" id="btn-theme" onclick="toggleTheme()">☀️ 浅色</button>
@@ -913,6 +971,9 @@ html, body {
             <div class="row" style="gap:10px">
               <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
                 <input type="checkbox" id="chk-sync-head" checked /> 同步替换精灵头像
+              </label>
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer" title="当皮肤自带第五专属动作（如 moves_37908 / moves_38419）时，自动映射给目标精灵的第五技能">
+                <input type="checkbox" id="chk-inherit-moves" checked /> ⚡ 继承专属大招
               </label>
               <button class="btn btn-sm btn-teal" id="btn-swap-crop-head" type="button" onclick="openSwapAvatarCrop()">✂️ 选头像 / 微调</button>
               <span id="swap-custom-head-chip" style="display:none;align-items:center;gap:6px;padding:3px 8px;border-radius:8px;background:var(--teal-soft);border:1px solid rgba(20,184,166,0.45);font-size:12px;color:var(--teal)">
@@ -2404,6 +2465,7 @@ html, body {
             <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
               <span class="tag" id="sfx-sp-video-audio-badge">检测中...</span>
               <button class="btn btn-sm btn-primary" id="btn-sfx-sp-toggle-audio" onclick="skillFxStudio.toggleVideoAudio()">🔊 一键开启战斗视频声音</button>
+              <button class="btn btn-sm btn-teal" onclick="skillFxStudio.openQuickBattlePreview()">⚔️ 实机演出预览</button>
               <button class="btn btn-sm" onclick="switchPage('active')">📦 查看已生效</button>
             </div>
           </div>
@@ -2428,6 +2490,7 @@ html, body {
             <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
               <span class="tag" id="sfx-video-audio-badge">检测中...</span>
               <button class="btn btn-sm btn-primary" id="btn-sfx-toggle-audio" onclick="skillFxStudio.toggleVideoAudio()">🔊 一键开启战斗视频声音</button>
+              <button class="btn btn-sm btn-teal" onclick="skillFxStudio.previewFromSkillFxPage()">⚔️ 实机技能演出预览台</button>
               <button class="btn btn-sm" onclick="switchPage('active')">📦 管理全部已生效项</button>
             </div>
           </div>
@@ -2437,6 +2500,7 @@ html, body {
               <input class="input" id="sfx-pid" placeholder="搜精灵名或序号，如 重生之翼 / 2987 / 3740" />
             </div>
             <button class="btn btn-teal" onclick="skillFxStudio.loadPetSkills()">🔍 读取技能与动作</button>
+            <button class="btn btn-primary" onclick="skillFxStudio.previewFromSkillFxPage()" title="不写游戏直接模拟战斗画面：点击各技能按钮试看完整大招视频、收招动作与语音效果">⚔️ 实机试演当前配置</button>
           </div>
           <div id="sfx-pet-summary" style="margin-top:10px;font-size:12.5px;color:var(--text);line-height:1.6">
             请先在上方选择目标精灵，系统会自动解析该精灵的第五技能、习得技能及当前模型动作序列。
@@ -2577,6 +2641,48 @@ html, body {
         </div>
       </section>
 
+      <!-- PAGE: BATTLE SKILL & VOICE SIMULATOR PREVIEW -->
+      <section class="page" id="page-battlesim">
+        <div class="card">
+          <div class="card-title">
+            <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+              <span id="sfx-sim-title">⚔️ 技能实机演出预览台</span>
+              <span class="tag tag-teal" id="sfx-sim-mode-badge">🟢 预览游戏当前已生效效果</span>
+            </div>
+            <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+              <button class="btn btn-sm" id="btn-sim-back" type="button" style="display:none" onclick="battleSimPreview.goBack()">↩️ 返回上一页</button>
+              <button class="btn btn-sm" id="btn-sim-official" type="button" style="display:none" onclick="battleSimPreview.toggleOfficialBackup()">📜 切看官方原版动作</button>
+              <button class="btn btn-sm" id="btn-sim-to-live" type="button" style="display:none" onclick="battleSimPreview.switchToLiveMode()">🔄 切回已生效实机态</button>
+              <button class="btn btn-sm btn-primary" id="btn-sim-spd-1" type="button" onclick="battleSimPreview.setBattleSpeed(1)">1x 原速</button>
+              <button class="btn btn-sm" id="btn-sim-spd-2" type="button" onclick="battleSimPreview.setBattleSpeed(2)">2x 加速</button>
+            </div>
+          </div>
+
+          <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px">
+            <div style="flex:1;min-width:240px;max-width:380px">
+              <label class="field-label">选择要实机预览的精灵或皮肤（点击下方技能按钮即刻体验大招、收招与语音）</label>
+              <input class="input" id="sfx-sim-pid" placeholder="搜精灵名或序号，如 星光·艾欧丽娅 / 4911 / 1400588 / 2987" />
+            </div>
+            <button class="btn btn-primary" type="button" onclick="battleSimPreview.loadFromPicker()">🔍 加载实机演出</button>
+          </div>
+
+          <div id="sfx-sim-quick-chips" class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:12px"></div>
+
+          <div class="sim-stage" style="max-height:460px">
+            <canvas id="sfx-sim-canvas"></canvas>
+            <video id="sfx-sim-video" playsinline></video>
+            <div class="sim-hud-top">
+              <span class="sim-pill" id="sfx-sim-phase-pill">请先选择上方精灵，或点击已生效快捷胶囊开始预览</span>
+              <span class="sim-pill" id="sfx-sim-voice-pill" style="display:none;border-color:rgba(20,184,166,0.75);color:#5eead4">🔊 语音播放中</span>
+            </div>
+            <div class="sim-dmg-pop" id="sfx-sim-dmg-pop">💥 -6,666 致命一击！</div>
+          </div>
+
+          <div class="sim-skill-bar" id="sfx-sim-skill-bar"></div>
+          <div id="sfx-sim-seq-strip" class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--border)"></div>
+        </div>
+      </section>
+
       <!-- PAGE: MAIN-SCREEN SIGNBOARD VOICE STUDIO -->
       <section class="page" id="page-signboard">
         <div class="card">
@@ -2699,12 +2805,51 @@ html, body {
           <div class="notice-banner-box" style="max-height:220px">
             <img src="/static/notice_banner.jpg" alt="SeerSkin Studio 公告配图" />
             <div class="notice-banner-overlay">
-              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 v1.6.0</div>
+              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 <span id="settings-banner-ver">v1.6.1</span></div>
               <div style="font-size:20px;font-weight:800;color:#fff;margin-bottom:6px">公告与联合制作说明</div>
               <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">联合制作：<b style="color:#fde68a">Minakami佑栖</b> × <b style="color:#c4b5fd">哈基米（Gemini）</b></div>
               <div>
                 <button class="btn btn-sm btn-primary" onclick="openNoticeModal()">📢 查看完整欢迎公告</button>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" id="card-app-updater">
+          <div class="card-title">
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <span>🔄 软件版本与在线更新</span>
+              <span class="tag tag-teal" id="upd-cur-ver">当前 v1.6.1</span>
+              <span class="tag" id="upd-status-badge" style="background:var(--bg);color:var(--text-sec);border:1px solid var(--border)">等待检测</span>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button class="btn btn-primary btn-sm" id="btn-upd-check" onclick="checkAppUpdate(false)">🔍 立即检查更新</button>
+            </div>
+          </div>
+          <p class="card-desc" style="margin-bottom:10px">
+            优先通过国内免梯镜像节点检测与高速下载新版（<code>gh-proxy.com</code> / <code>jsDelivr</code> / <code>ghfast.top</code>，失败自动回退 GitHub），<b>绝不强制更新</b>，随时可来此处按需获取新版。
+          </p>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-sec);cursor:pointer;margin-bottom:12px">
+            <input type="checkbox" id="chk-auto-check-update" checked onchange="toggleAutoCheckUpdate(this.checked)" />
+            启动时后台静默检测新版本（发现新版时仅在公告与设置页温和提醒，不强制更新）
+          </label>
+          <div id="upd-detail-box" style="padding:12px 14px;border-radius:10px;background:var(--bg);border:1px solid var(--border);font-size:12.5px;color:var(--text-sec)">
+            点击右上角「🔍 立即检查更新」即可查询最新版本与更新日志。
+          </div>
+          <div id="upd-dl-bar" style="display:none;margin-top:12px;padding:12px 14px;border-radius:10px;background:rgba(20,184,166,0.08);border:1px solid rgba(20,184,166,0.32)">
+            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap">
+              <div style="font-size:12.5px;font-weight:700;color:var(--text)" id="upd-dl-title">正在连接国内高速节点...</div>
+              <div class="row" style="gap:6px">
+                <span style="font-size:12px;color:var(--text-sec)" id="upd-dl-stats">0%</span>
+                <button class="btn btn-sm btn-danger" id="btn-upd-dl-cancel" onclick="cancelAppUpdateDownload()">✕ 取消</button>
+              </div>
+            </div>
+            <div style="height:8px;border-radius:999px;background:var(--border);overflow:hidden;margin-bottom:8px">
+              <div id="upd-dl-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#14b8a6,#3b82f6);transition:width 0.25s ease"></div>
+            </div>
+            <div id="upd-dl-done-actions" style="display:none;margin-top:8px" class="row">
+              <button class="btn btn-sm btn-teal" onclick="openUpdateFolder()">📂 打开新版所在文件夹</button>
+              <button class="btn btn-sm btn-primary" id="btn-upd-apply-restart" style="display:none" onclick="applyUpdateAndRestart()">🚀 一键替换并重启新版</button>
             </div>
           </div>
         </div>
@@ -2800,25 +2945,51 @@ html, body {
       </div>
       <div id="sfx-sp-multi-hint" style="display:none;font-size:12px;color:var(--teal);padding:7px 10px;border-radius:8px;background:rgba(20,184,166,0.08);border:1px solid rgba(20,184,166,0.25)"></div>
 
+      <!-- Optional Custom Voice / BGM Overlay Mix for Silent SeerPlan Videos -->
+      <div style="padding:9px 11px;border-radius:10px;background:var(--bg);border:1px dashed var(--border)">
+        <div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+          <div style="flex:1;min-width:220px">
+            <label class="field-label" style="margin-bottom:4px">🎵 可选：给这支大招叠加自定义语音 / BGM（无声大招也能开口配音！）</label>
+            <div class="row" style="gap:6px">
+              <input class="input" id="sfx-sp-extra-audio" style="flex:1;padding:6px 9px;font-size:12px" placeholder="留空则保持视频原声；点右侧选择 .wav/.mp3/.m4a..." />
+              <button class="btn btn-sm" type="button" onclick="skillFxStudio.pickFile('audio','sfx-sp-extra-audio')">📁 选音频</button>
+              <button class="btn btn-sm btn-teal" type="button" onclick="skillFxStudio.playAudioPath(document.getElementById('sfx-sp-extra-audio').value)">▶️</button>
+              <button class="btn btn-sm" type="button" onclick="document.getElementById('sfx-sp-extra-audio').value=''">✕</button>
+            </div>
+          </div>
+          <div style="width:92px">
+            <label class="field-label" style="margin-bottom:4px">叠音延时(秒)</label>
+            <input class="input" id="sfx-sp-extra-delay" type="number" value="0" min="0" max="10" step="0.1" style="padding:6px 8px;font-size:12px" />
+          </div>
+        </div>
+      </div>
+
       <!-- Optional Extra Voices Panel (shown automatically for 4643 蓓丽安特 / 4644 克雷弗德 etc.) -->
       <div id="sfx-sp-voices-box" style="display:none;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid rgba(20,184,166,0.35)">
         <div style="font-size:12.5px;font-weight:700;color:var(--text);margin-bottom:6px">🎙️ 附带原作者登场语音（点击可试听）</div>
         <div id="sfx-sp-voices-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text);margin-bottom:5px">
+          <input type="checkbox" id="sfx-sp-rotate-appear" checked />
+          🎲 每次启动软件自动轮换下一句战斗登场语音（让战斗里也能听到全部 3 句！）
+        </label>
         <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text)">
           <input type="checkbox" id="sfx-sp-bind-signboard-all" checked />
           同步把全部 3 句写入「主界面看板语音」（首页点击即实现官方原生多句随机轮播！）
         </label>
         <div style="font-size:11px;color:var(--text-sec);margin-top:4px">
-          💡 战斗登场语音采用 3D 战斗空间门控（仅进战斗响、不吵背包）；Unity 战斗出场单槽默认播你上面勾选的那 1 句，主界面看板支持全部 3 句原生随机播放。
+          💡 战斗登场语音采用 3D 战斗空间门控（仅进战斗响、不吵背包）；主界面看板支持全部 3 句原生随机播放。
         </div>
       </div>
     </div>
     <div id="sfx-sp-loading-bar" style="display:none;align-items:center;gap:8px;padding:8px 12px;margin-bottom:10px;border-radius:9px;background:rgba(20,184,166,0.12);border:1px solid rgba(20,184,166,0.35);font-size:12.5px;color:var(--teal);font-weight:600">
       <span class="btn-spin"></span><span id="sfx-sp-loading-txt">正在处理并写入游戏，请稍候...</span>
     </div>
-    <div class="row" style="justify-content:flex-end;gap:8px">
-      <button class="btn" id="btn-sfx-sp-cancel" onclick="skillFxStudio.closeSpModal()">取消</button>
-      <button class="btn btn-primary" id="btn-sfx-sp-confirm" onclick="skillFxStudio.confirmBindSeerPlan()">🚀 确认绑定大招</button>
+    <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <button class="btn btn-teal" type="button" onclick="skillFxStudio.previewFromSeerPlanModal()" title="无需写入游戏，立刻跳至实机舞台预览视频播完衔接动作、出伤害时机与语音！">⚔️ 实机试演（不写游戏看效果）</button>
+      <div class="row" style="gap:8px">
+        <button class="btn" id="btn-sfx-sp-cancel" onclick="skillFxStudio.closeSpModal()">取消</button>
+        <button class="btn btn-primary" id="btn-sfx-sp-confirm" onclick="skillFxStudio.confirmBindSeerPlan()">🚀 确认绑定大招</button>
+      </div>
     </div>
   </div>
 </div>
@@ -2828,7 +2999,7 @@ html, body {
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.6.0</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.6.1</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -2837,7 +3008,21 @@ html, body {
       <button class="notice-close-btn" onclick="closeNoticeModal()" title="关闭">✕</button>
     </div>
     <div class="notice-body">
+      <div id="notice-update-banner" style="display:none;margin-bottom:12px;padding:12px 14px;border-radius:12px;background:linear-gradient(135deg,rgba(16,185,129,0.14),rgba(59,130,246,0.12));border:1px solid rgba(16,185,129,0.42)">
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+          <div style="font-weight:800;font-size:13.5px;color:var(--text)" id="notice-upd-title">✨ 发现新版本可更新</div>
+          <span class="tag tag-ok" id="notice-upd-ver-tag">可选更新</span>
+        </div>
+        <div id="notice-upd-notes" style="font-size:12px;color:var(--text-sec);line-height:1.55;margin-bottom:8px"></div>
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="font-size:11.5px;color:var(--text-muted)">💡 不强制更新，之后想更新时也可随时在左侧「🛡️ 官方体检 &amp; 设置」下载</span>
+          <div class="row" style="gap:6px">
+            <button class="btn btn-sm btn-primary" onclick="goToUpdateCardFromNotice()">⬇️ 前往设置页下载更新</button>
+          </div>
+        </div>
+      </div>
       <ul class="notice-list">
+        <li><b>v1.6.1 实机预览台 &amp; 国内直连在线更新</b>：左侧「声画与大招」新增独立全屏 <b>⚔️ 技能实机预览台</b>（支持不写游戏试演赛尔计划大招/收招衔接/追击动作/登场与技能语音、并支持一键切换对比官方原版动作）；新增 <b>🔄 联网在线更新（国内免梯直连优先）</b>，启动静默检测、仅在公告与设置页温和提醒、绝不强制更新；同步支持无声赛计大招叠加自定义语音/BGM、登场多句语音启动轮换、换肤显式勾选继承专属大招、以及多第五技能自动优先最新第五技能！</li>
         <li><b>v1.6.0 声画与大招重磅升级</b>：左侧新增独立「声画与大招」三大板块——<b>🎬 赛尔计划高清大招影院</b>（收录 99 支大招索引，支持多选精灵/皮肤自动识别第五技能、不变调倍速播放、跳过前摇直达命中收尾与附带登场语音同步装入）、<b>🎙️ 技能大招 &amp; 精灵配音台</b>（支持 5 槽位试听、登场 3D 战斗空间门控屏蔽背包误触发、旧 F 端视频 SWF 提取原声 MP4、次世代 <code>SkillTimeline</code> 分动作配音）与 <b>🗣️ 主界面看板语音工坊</b>（含隐藏彩蛋试听与多句随机轮播）；同步将全部大招/语音/看板并入「📦 已生效 &amp; 还原」（带头像与中文精灵/技能名），并扩充玩家自制 SWF 展厅至 <b>39 款</b>（新增 6 款台服未和谐，优化超大位图 SWF 自动降倍防卡死）！</li>
         <li><b>全玩法覆盖</b>：现已全面支持<b>精灵换肤与自制工坊（含次世代 SkillTimeline Spine 4.0 预览/拆件与 1080p 技能演出视频替换）</b>、<b>🍡 苏摩大作战总骨架 68 只全员自定义贴图与按部位拆件工坊（含全部 12 只新苏摩与多页贴图）</b>、<b>老版独立团子动态 Spine / 大作战立绘换肤</b>，以及<b>🃏 群星牌 3D 棋盘 / 24 位小小精灵 / 410 张卡面与异画 / 55 位赛尔换肤</b>！</li>
         <li><b>彩蛋皮肤合集</b>：「🎨 自制皮肤工坊 → ✨ 作者自制」内置 3 款自制奶龙联动皮肤（东辉 / 盖亚 / 嬴政），欢迎先试看动画再一键体验！</li>
@@ -2911,6 +3096,7 @@ const PAGE_TITLES = {
   special: "多形态改调用",
   seerplan: "🎬 赛尔计划高清大招影院",
   skillfx: "🎙️ 技能大招 & 精灵配音台",
+  battlesim: "⚔️ 技能实机演出预览台",
   signboard: "🗣️ 主界面看板语音工坊",
   sumo: "🍡 苏摩全能工作台",
   autocard: "🃏 群星牌换肤",
@@ -2931,8 +3117,10 @@ function switchPage(p) {
       window.swfStudio.onCommunityTabOpen();
     }
   }
+  if (p !== "battlesim" && window.battleSimPreview) window.battleSimPreview.onLeave();
   if (p === "seerplan" && window.skillFxStudio) window.skillFxStudio.onSeerPlanPageOpen();
   if (p === "skillfx" && window.skillFxStudio) window.skillFxStudio.onSkillFxPageOpen();
+  if (p === "battlesim" && window.battleSimPreview) window.battleSimPreview.onPageOpen();
   if (p === "signboard" && window.skillFxStudio) window.skillFxStudio.onSignboardPageOpen();
   if (p === "sumo" && !SUMO_CATALOG) loadSumoCatalog(false);
   if (p === "autocard" && !AC_CATALOG) loadAcCatalog(false);
@@ -3072,6 +3260,7 @@ async function copyLogs() {
 
 function renderState(st) {
   STATE = st;
+  window.STATE = st;
   applyTheme(st.theme || "dark");
   const extraSwaps = st.extra_swaps || [];
   const sfxEntries = st.skill_fx_entries || [];
@@ -3114,6 +3303,14 @@ function renderState(st) {
   }
   const chkAuto = document.getElementById("chk-auto-reapply");
   if (chkAuto) chkAuto.checked = st.auto_reapply_on_startup !== false;
+  const chkUpd = document.getElementById("chk-auto-check-update");
+  if (chkUpd) chkUpd.checked = st.auto_check_update !== false;
+  if (st.version) {
+    const curVerEl = document.getElementById("upd-cur-ver");
+    if (curVerEl) curVerEl.textContent = `当前 v${st.version}`;
+    const bannerVerEl = document.getElementById("settings-banner-ver");
+    if (bannerVerEl) bannerVerEl.textContent = `v${st.version}`;
+  }
   const btnShut = document.getElementById("btn-shutdown-srv");
   if (btnShut) btnShut.style.display = st.browser_mode ? "inline-flex" : "none";
 }
@@ -3193,6 +3390,7 @@ function renderSkillFxActiveListMain(entries) {
           </div>
         </div>
         <div class="row" style="gap:6px;flex-shrink:0">
+          ${pid && e.kind !== "signboard_voice" ? `<button class="btn btn-sm btn-teal" onclick="battleSimPreview.open({petId:'${esc(pid)}'})">▶️ 实机预览</button>` : ""}
           <button class="btn btn-sm btn-danger" onclick="skillFxStudio.restoreEntry('${esc(e.id)}')">↩️ 撤销</button>
         </div>
       </div>`;
@@ -3732,6 +3930,7 @@ async function doSwap() {
     : [document.getElementById("in-head-target").value.trim()].filter(Boolean);
   const head_target = targetPids.length === 1 ? (headTargets[0] || "") : "";
   const sync_head = document.getElementById("chk-sync-head").checked;
+  const inherit_moves = document.getElementById("chk-inherit-moves") ? document.getElementById("chk-inherit-moves").checked : true;
   const bar = document.getElementById("pair-transform-bar");
   const pair_transform = targetPids.length === 1 && bar.style.display !== "none" && document.getElementById("chk-pair-transform").checked;
   const target_transform_pid = pair_transform ? (bar.dataset.tTr || "") : "";
@@ -3748,7 +3947,7 @@ async function doSwap() {
       btn.textContent = targetPids.length > 1 ? `⏳ 换肤中 (${i + 1}/${targetPids.length})...` : "⏳ 正在换肤...";
       try {
         const res = await api("swap", {
-          target_pid, skin_pid, head_target, sync_head,
+          target_pid, skin_pid, head_target, sync_head, inherit_moves,
           pair_transform, target_transform_pid, skin_transform_pid,
           custom_head_b64: sync_head ? SWAP_CUSTOM_HEAD_B64 : "",
         });
@@ -6010,6 +6209,7 @@ function openNoticeModal() {
   const m = document.getElementById("notice-modal");
   const chk = document.getElementById("chk-notice-hide");
   if (chk) chk.checked = localStorage.getItem("seerskin_notice_hide_v1") === "1";
+  if (LAST_UPDATE_INFO) renderUpdateUI(LAST_UPDATE_INFO);
   if (m) m.classList.add("open");
 }
 
@@ -6021,6 +6221,283 @@ function closeNoticeModal() {
     else localStorage.removeItem("seerskin_notice_hide_v1");
   }
   if (m) m.classList.remove("open");
+}
+
+// ---------- Online App Update (China-direct mirror priority, non-forcing) ----------
+let LAST_UPDATE_INFO = null;
+let UPD_POLL_TIMER = null;
+let UPD_NOTIFIED_VERSION = "";
+
+function _fmtBytes(n) {
+  const v = Number(n || 0);
+  if (!v || v < 0) return "0 B";
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  return `${(v / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function goToUpdateCardFromNotice() {
+  closeNoticeModal();
+  switchPage("settings");
+  const card = document.getElementById("card-app-updater");
+  if (card) setTimeout(() => card.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+}
+
+async function toggleAutoCheckUpdate(enabled) {
+  try {
+    const res = await api("set_auto_check_update", { enabled: !!enabled });
+    if (res && res.state) renderState(res.state);
+    toast(enabled ? "已开启启动时静默检测新版本" : "已关闭启动时自动检测更新（仍可随时手动检查）");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function renderUpdateUI(info) {
+  if (!info) return;
+  LAST_UPDATE_INFO = info;
+  const curV = info.current_version || (STATE && STATE.version) || "1.6.0";
+  const latestV = info.latest_version || curV;
+  const hasUpd = !!(info.ok && info.has_update);
+
+  const pill = document.getElementById("pill-update");
+  const dot = document.getElementById("notice-upd-dot");
+  if (pill) pill.style.display = hasUpd ? "inline-block" : "none";
+  if (dot) dot.style.display = hasUpd ? "inline-block" : "none";
+
+  // 1) Notice modal gentle banner
+  const nBanner = document.getElementById("notice-update-banner");
+  if (nBanner) {
+    if (hasUpd) {
+      nBanner.style.display = "block";
+      const tEl = document.getElementById("notice-upd-title");
+      const vEl = document.getElementById("notice-upd-ver-tag");
+      const notesEl = document.getElementById("notice-upd-notes");
+      if (tEl) tEl.textContent = `✨ 发现新版本 v${latestV}${info.released_at ? "（" + info.released_at + " 发布）" : ""}`;
+      if (vEl) vEl.textContent = `v${curV} → v${latestV}`;
+      if (notesEl) {
+        const hl = (info.highlights || []).slice(0, 3);
+        notesEl.innerHTML = hl.length
+          ? hl.map(x => `<div>• ${esc(x)}</div>`).join("")
+          : "<div>新版已发布，支持在设置页优先走国内免梯镜像高速下载。</div>";
+      }
+    } else {
+      nBanner.style.display = "none";
+    }
+  }
+
+  // 2) Settings page card
+  const badge = document.getElementById("upd-status-badge");
+  const box = document.getElementById("upd-detail-box");
+  if (!badge || !box) return;
+
+  if (!info.ok) {
+    badge.className = "tag";
+    badge.style.cssText = "background:rgba(245,158,11,0.16);color:#f59e0b;border:1px solid rgba(245,158,11,0.38)";
+    badge.textContent = "检测未完成";
+    box.innerHTML = `
+      <div style="color:var(--text-sec)">
+        暂未连上更新节点：${esc(info.error || "网络不可达")}
+        <div style="margin-top:8px" class="row">
+          <button class="btn btn-sm" onclick="checkAppUpdate(false)">🔄 重试检测</button>
+          <button class="btn btn-sm" onclick="openUpdateUrl('https://github.com/MinakamiYuqi/SeerSkin-Studio/releases')">🔗 浏览器打开 GitHub Releases</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const mirrors = info.download_mirrors || [];
+  const cnUrl = mirrors.length ? mirrors[0].url : "";
+  const ghUrl = info.release_url || "https://github.com/MinakamiYuqi/SeerSkin-Studio/releases";
+  const hlHtml = (info.highlights || []).length
+    ? `<ul style="margin:6px 0 10px 18px;padding:0;line-height:1.65;color:var(--text)">${(info.highlights || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul>`
+    : "";
+
+  if (hasUpd) {
+    badge.className = "tag tag-ok";
+    badge.style.cssText = "";
+    badge.textContent = `✨ 有新版 v${latestV}`;
+    const sizeTxt = info.exe_size ? ` · 约 ${_fmtBytes(info.exe_size)}` : "";
+    const dateTxt = info.released_at ? ` · ${esc(info.released_at)}` : "";
+    box.innerHTML = `
+      <div style="font-weight:700;font-size:13.5px;color:var(--text);margin-bottom:4px">
+        发现新版本 <span style="color:var(--teal)">v${esc(latestV)}</span>${dateTxt}${sizeTxt}
+      </div>
+      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px">
+        检测节点：${esc(info.source_label || "镜像")} · 检测时间：${esc(info.checked_at || "")}
+      </div>
+      ${hlHtml}
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+        <button class="btn btn-primary btn-sm" id="btn-upd-dl" onclick="startAppUpdateDownload()">⬇️ 国内高速直连下载新版 EXE</button>
+        ${cnUrl ? `<button class="btn btn-teal btn-sm" onclick="openUpdateUrl('${esc(cnUrl)}')">🌐 浏览器国内直连下载</button>` : ""}
+        <button class="btn btn-sm" onclick="openUpdateUrl('${esc(ghUrl)}')">🔗 查看 GitHub Release</button>
+      </div>`;
+  } else {
+    badge.className = "tag tag-ok";
+    badge.style.cssText = "";
+    badge.textContent = `🟢 已是最新 v${curV}`;
+    box.innerHTML = `
+      <div style="font-weight:700;color:var(--text);margin-bottom:4px">
+        当前已是最新版本 v${esc(curV)} ✨
+      </div>
+      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px">
+        线上最新版：v${esc(latestV)}${info.released_at ? "（" + esc(info.released_at) + "）" : ""} · 检测节点：${esc(info.source_label || "镜像")} · 检测时间：${esc(info.checked_at || "")}
+      </div>
+      ${hlHtml}
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
+        <button class="btn btn-sm" onclick="openUpdateUrl('${esc(ghUrl)}')">🔗 查看仓库更新日志</button>
+      </div>`;
+  }
+}
+
+async function checkAppUpdate(silent = false) {
+  const btn = document.getElementById("btn-upd-check");
+  const badge = document.getElementById("upd-status-badge");
+  if (!silent && btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ 检测中...";
+  }
+  if (!silent && badge) {
+    badge.textContent = "检测中...";
+  }
+  try {
+    const info = await api("update_check", { silent: !!silent });
+    renderUpdateUI(info);
+    if (info && info.ok && info.has_update) {
+      if (UPD_NOTIFIED_VERSION !== info.latest_version) {
+        UPD_NOTIFIED_VERSION = info.latest_version;
+        toast(`✨ 发现新版本 v${info.latest_version}，可在「公告」或「官方体检 & 设置」按需下载`);
+      }
+    } else if (!silent) {
+      if (info && info.ok) toast(`当前已是最新版本 v${info.current_version}`);
+      else toast((info && info.error) || "检查更新失败", true);
+    }
+  } catch (e) {
+    if (!silent) toast("检查更新失败：" + e.message, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🔍 立即检查更新";
+    }
+  }
+}
+
+function renderUpdateDownloadStatus(st) {
+  const bar = document.getElementById("upd-dl-bar");
+  const titleEl = document.getElementById("upd-dl-title");
+  const statsEl = document.getElementById("upd-dl-stats");
+  const fillEl = document.getElementById("upd-dl-fill");
+  const cancelBtn = document.getElementById("btn-upd-dl-cancel");
+  const doneAct = document.getElementById("upd-dl-done-actions");
+  const applyBtn = document.getElementById("btn-upd-apply-restart");
+  if (!bar || !st) return;
+
+  if (st.state === "idle") {
+    bar.style.display = "none";
+    return;
+  }
+  bar.style.display = "block";
+  const pct = Math.max(0, Math.min(100, Number(st.percent || 0)));
+  if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+
+  if (st.state === "downloading") {
+    const spd = st.speed_bps ? ` · ${_fmtBytes(st.speed_bps)}/s` : "";
+    const tot = st.total ? `${_fmtBytes(st.downloaded)} / ${_fmtBytes(st.total)}` : _fmtBytes(st.downloaded);
+    if (titleEl) titleEl.textContent = `⬇️ 正在下载 v${st.version || ""}（${st.node_label || "国内镜像"}）`;
+    if (statsEl) statsEl.textContent = `${tot} (${pct.toFixed(1)}%)${spd}`;
+    if (cancelBtn) cancelBtn.style.display = "inline-flex";
+    if (doneAct) doneAct.style.display = "none";
+  } else if (st.state === "done") {
+    if (fillEl) fillEl.style.width = "100%";
+    const shaTxt = st.sha256_verified ? "（已通过 SHA-256 完整性校验）" : "";
+    if (titleEl) titleEl.textContent = `✅ 新版 v${st.version || ""} 下载完成${shaTxt}`;
+    if (statsEl) statsEl.textContent = st.saved_path || "";
+    if (cancelBtn) cancelBtn.style.display = "none";
+    if (doneAct) doneAct.style.display = "flex";
+    if (applyBtn) {
+      const frozen = !!(STATE && STATE.is_frozen_exe) || !!(LAST_UPDATE_INFO && LAST_UPDATE_INFO.is_frozen_exe);
+      applyBtn.style.display = frozen ? "inline-flex" : "none";
+    }
+  } else if (st.state === "cancelled") {
+    if (titleEl) titleEl.textContent = "已取消下载";
+    if (statsEl) statsEl.textContent = "";
+    if (cancelBtn) cancelBtn.style.display = "none";
+    if (doneAct) doneAct.style.display = "none";
+  } else if (st.state === "error") {
+    if (titleEl) titleEl.textContent = `❌ 下载失败：${st.error || "未知错误"}`;
+    if (statsEl) statsEl.textContent = "可改用「浏览器国内直连下载」";
+    if (cancelBtn) cancelBtn.style.display = "none";
+    if (doneAct) doneAct.style.display = "none";
+  }
+}
+
+async function startAppUpdateDownload() {
+  try {
+    const st = await api("update_download_start", {});
+    renderUpdateDownloadStatus(st);
+    toast("已开始通过国内高速镜像下载新版 EXE...");
+    clearInterval(UPD_POLL_TIMER);
+    UPD_POLL_TIMER = setInterval(pollUpdateDownload, 500);
+  } catch (e) {
+    toast("启动下载失败：" + e.message, true);
+  }
+}
+
+async function pollUpdateDownload() {
+  try {
+    const st = await api("update_download_status", {});
+    renderUpdateDownloadStatus(st);
+    if (st.state !== "downloading") {
+      clearInterval(UPD_POLL_TIMER);
+      UPD_POLL_TIMER = null;
+      if (st.state === "done") toast(`✅ 新版 v${st.version || ""} 已下载完成！`);
+      else if (st.state === "error") toast("下载失败：" + (st.error || ""), true);
+    }
+  } catch (_) {
+    clearInterval(UPD_POLL_TIMER);
+    UPD_POLL_TIMER = null;
+  }
+}
+
+async function cancelAppUpdateDownload() {
+  try {
+    const st = await api("update_download_cancel", {});
+    clearInterval(UPD_POLL_TIMER);
+    UPD_POLL_TIMER = null;
+    renderUpdateDownloadStatus(st);
+    toast("已取消更新下载");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function openUpdateFolder() {
+  try {
+    await api("update_open_folder", {});
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function openUpdateUrl(url) {
+  if (!url) return;
+  try {
+    await api("update_open_url", { url });
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function applyUpdateAndRestart() {
+  if (!confirm("将关闭当前软件并自动替换为刚下载的新版 EXE 后重新启动，确定继续吗？\n（本地 userdata 备份与方案不会丢失）")) {
+    return;
+  }
+  try {
+    await api("update_apply_restart", {});
+    toast("正在替换新版并重启，请稍候...");
+  } catch (e) {
+    toast("自动替换失败：" + e.message, true);
+  }
 }
 
 function initAllPetPickers() {
@@ -6082,6 +6559,10 @@ function initAllPetPickers() {
   setInterval(pollLogs, 2000);
   if (localStorage.getItem("seerskin_notice_hide_v1") !== "1") {
     openNoticeModal();
+  }
+  // Silent non-blocking background update check on startup (never forces update)
+  if (!STATE || STATE.auto_check_update !== false) {
+    setTimeout(() => checkAppUpdate(true), 1200);
   }
   // Auto-detect & silently reapply any inactive swaps (e.g. after game weekly update) when game is not running
   if (STATE && STATE.game_root_valid && STATE.auto_reapply_on_startup !== false) {
@@ -6195,6 +6676,7 @@ function initAllPetPickers() {
 <script src="/static/sumo_studio.js"></script>
 <script src="/static/littlehero_studio.js"></script>
 <script src="/static/swf_studio.js"></script>
+<script src="/static/battle_sim_preview.js"></script>
 <script src="/static/skill_fx_studio.js"></script>
 </body>
 </html>

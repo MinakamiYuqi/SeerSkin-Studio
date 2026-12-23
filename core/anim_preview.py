@@ -42,6 +42,9 @@ SEQ_LABELS: Dict[str, str] = {
     "win": "胜利",
     "dead": "阵亡",
     "appear": "登场",
+    "add1": "追击 1",
+    "add2": "追击 2",
+    "add3": "追击 3",
 }
 
 # Known FlashTools shared material path_id -> (blend, mask_ref)
@@ -310,11 +313,25 @@ def _probe_pet_video_meta(game_root: str, data_root: str, pid_s: str) -> Optiona
 
 
 def extract_pet_animation_data(
-    game_root: str, pid: str, data_root: str = ""
+    game_root: str, pid: str, data_root: str = "", *, use_official_backup: bool = False
 ) -> Dict[str, Any]:
     """Extract compact animation data for Canvas (FTRuntime) or WebGL (Spine 4.0) playback + video meta."""
     pid_s = str(int(str(pid).strip()))
     dp, bundle, pet_m, pet_cdir = _locate_pet_bundle(game_root, pid_s)
+    is_official_backup = False
+    if use_official_backup and data_root:
+        try:
+            from . import skill_fx_studio as _sfx
+
+            st = _sfx.load_skill_fx_state(data_root)
+            orig = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:ppets_{pid_s}")
+            if orig and orig.get("orig_fhash"):
+                _, orig_dp, _ = ym.bundle_cache_paths(pet_cdir, orig["orig_fhash"])
+                if os.path.isfile(orig_dp):
+                    dp = orig_dp
+                    is_official_backup = True
+        except Exception:
+            pass
     mat_meta_map = _load_material_meta_map(game_root, pet_m, pet_cdir)
     form_lookup = _get_dual_form_lookup(game_root)
     forms = form_lookup.get(pid_s, [])
@@ -410,7 +427,7 @@ def extract_pet_animation_data(
     if tex_w <= 0 or tex_h <= 0:
         tex_w = tex_h = 2048
 
-    return _build_ft_animation_payload(
+    res = _build_ft_animation_payload(
         clip_tree,
         tex_w,
         tex_h,
@@ -422,6 +439,8 @@ def extract_pet_animation_data(
         forms=forms,
         video_info=video_info,
     )
+    res["is_official_backup"] = is_official_backup
+    return res
 
 
 def _build_ft_animation_payload(
@@ -451,6 +470,7 @@ def _build_ft_animation_payload(
         seq_bounds = [1e9, 1e9, -1e9, -1e9]
         frames_out: List[List[List[Any]]] = []
         hit_frames: List[int] = []
+        video_events: List[Dict[str, Any]] = []
         has_end_label = False
         raw_frames = seq.get("Frames") or []
 
@@ -458,6 +478,9 @@ def _build_ft_animation_payload(
             lbs = [str(lb) for lb in (fr.get("Labels") or [])]
             if "action_hit" in lbs:
                 hit_frames.append(fi)
+            for lb in lbs:
+                if lb.startswith("event_video_"):
+                    video_events.append({"frame": fi, "name": lb[len("event_video_") :]})
             if fi == len(raw_frames) - 1 and "action_end" in lbs:
                 has_end_label = True
             md = fr.get("MeshData") or {}
@@ -586,6 +609,7 @@ def _build_ft_animation_payload(
                 "label": label,
                 "frame_count": len(frames_out),
                 "hit_frames": hit_frames,
+                "video_events": video_events,
                 "has_end_label": has_end_label,
                 "bounds": [round(v, 3) for v in seq_bounds] if seq_bounds[0] < seq_bounds[2] else None,
                 "frames": frames_out,

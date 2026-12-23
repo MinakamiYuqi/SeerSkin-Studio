@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 import tempfile
 import threading
@@ -1349,7 +1350,8 @@ def list_pet_skills(game_root: str, pet_id: str) -> Dict[str, Any]:
             skill_owner_id = int(mapped)
 
     mon = mon_map.get(skill_owner_id)
-    fifth_ids = list(dict.fromkeys(hide_moves.get(skill_owner_id, [])))
+    # Sort descending so newly released fifth skills (higher skill ID, e.g. #37808 over #32669) always come first!
+    fifth_ids = sorted(dict.fromkeys(hide_moves.get(skill_owner_id, [])), reverse=True)
     extra_ids = list(mon["extra_ids"]) if mon else []
     learn_ids = list(mon["learn_ids"]) if mon else []
 
@@ -1435,6 +1437,105 @@ def list_pet_skills(game_root: str, pet_id: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 def _state_path(data_root: str) -> str:
     return os.path.join(data_root, "skill_fx_state.json")
+
+
+def skill_fx_cache_dir(data_root: str) -> str:
+    d = os.path.join(data_root, "skill_fx_cache")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _cache_skill_fx_media(data_root: str, src_path: Optional[str], prefix: str) -> str:
+    """Persist a stable copy of user-selected MP4/audio under userdata/skill_fx_cache for weekly auto-reload & preview."""
+    p = str(src_path or "").strip()
+    if not p or not os.path.isfile(p):
+        return ""
+    cdir = skill_fx_cache_dir(data_root)
+    abs_p = os.path.abspath(p)
+    if abs_p.lower().startswith(os.path.abspath(cdir).lower() + os.sep):
+        return abs_p
+    h = hashlib.md5()
+    with open(abs_p, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    ext = os.path.splitext(abs_p)[1].lower() or ".bin"
+    safe_pre = re.sub(r"[^A-Za-z0-9_\-]", "_", prefix)
+    dst = os.path.join(cdir, f"{safe_pre}_{h.hexdigest()[:10]}{ext}")
+    if not os.path.isfile(dst):
+        shutil.copy2(abs_p, dst)
+    return dst
+
+
+def _list_native_moves_from_backup(game_root: str, data_root: str, pid_s: str) -> set[str]:
+    """Read backup bundle ONCE and return all clean official `moves_*` sequence names (no event_video_)."""
+    out: set[str] = set()
+    try:
+        st = load_skill_fx_state(data_root)
+        orig = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:ppets_{pid_s}")
+        if not orig or not orig.get("orig_fhash"):
+            return out
+        _, pc = ym.package_dirs(game_root, PET_PKG)
+        _, dp, _ = ym.bundle_cache_paths(pc, orig["orig_fhash"])
+        if not os.path.isfile(dp):
+            return out
+        with open(dp, "rb") as f:
+            env = UnityPy.load(f.read())
+        for o in env.objects:
+            if o.type.name != "MonoBehaviour":
+                continue
+            tr = o.read_typetree()
+            if "Sequences" not in tr:
+                continue
+            for sq in tr.get("Sequences") or []:
+                nm = str(sq.get("Name") or "")
+                if nm.startswith("moves_") and sq.get("Frames"):
+                    has_ev = any(
+                        str(lb).startswith("event_video_")
+                        for fr in sq.get("Frames") or []
+                        for lb in (fr.get("Labels") or [])
+                    )
+                    if not has_ev:
+                        out.add(nm)
+            break
+    except Exception:
+        pass
+    return out
+
+
+def _load_native_moves_seq_from_backup(
+    game_root: str, data_root: str, pid_s: str, target_seq_name: str
+) -> Optional[Dict[str, Any]]:
+    """Look up an unmodified official `moves_<sid>` sequence from orig_bundles backup if available."""
+    try:
+        st = load_skill_fx_state(data_root)
+        orig = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:ppets_{pid_s}")
+        if not orig or not orig.get("orig_fhash"):
+            return None
+        _, pc = ym.package_dirs(game_root, PET_PKG)
+        _, dp, _ = ym.bundle_cache_paths(pc, orig["orig_fhash"])
+        if not os.path.isfile(dp):
+            return None
+        with open(dp, "rb") as f:
+            env = UnityPy.load(f.read())
+        for o in env.objects:
+            if o.type.name != "MonoBehaviour":
+                continue
+            tr = o.read_typetree()
+            if "Sequences" not in tr:
+                continue
+            for sq in tr.get("Sequences") or []:
+                if sq.get("Name") == target_seq_name and sq.get("Frames"):
+                    has_ev = any(
+                        str(lb).startswith("event_video_")
+                        for fr in sq.get("Frames") or []
+                        for lb in (fr.get("Labels") or [])
+                    )
+                    if not has_ev:
+                        return copy.deepcopy(sq)
+            break
+    except Exception:
+        pass
+    return None
 
 
 def load_skill_fx_state(data_root: str) -> Dict[str, Any]:
@@ -2099,17 +2200,33 @@ def install_pet_skill_video(
             pass
 
         video_name = f"s{sid}"
+        mp4_cached = _cache_skill_fx_media(data_root, mp4_path, f"vid_{pid_s}_{sid}")
         v_bytes, v_bname, v_apath = _build_virtual_videoclip_bundle(norm, pid_s, video_name, mp4_bytes)
         _, pc = ym.package_dirs(norm, PET_PKG)
         vfh, vfc, vfs = _write_cache_bundle(pc, v_bytes)
 
         req_seq = str(source_seq or "__hit_tail__:auto").strip()
+        native_moves_bak = _load_native_moves_seq_from_backup(norm, data_root, pid_s, f"moves_{sid}")
 
         def _pick_seq(by_name: Dict[str, Any], seqs_list: List[Dict[str, Any]], wanted: str) -> Optional[Dict[str, Any]]:
             for cand in (wanted, pref_seq_by_cat, "attack", "sa", "cp"):
                 if cand and cand in by_name:
                     return by_name[cand]
             return seqs_list[0] if seqs_list else None
+
+        def _find_clean_native_moves(by_name: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            if native_moves_bak:
+                return copy.deepcopy(native_moves_bak)
+            cur = by_name.get(f"moves_{sid}")
+            if cur and cur.get("Frames"):
+                has_ev = any(
+                    str(lb).startswith("event_video_")
+                    for fr in cur.get("Frames") or []
+                    for lb in (fr.get("Labels") or [])
+                )
+                if not has_ev:
+                    return copy.deepcopy(cur)
+            return None
 
         def _mut(bbytes: bytes) -> bytes:
             env = UnityPy.load(bbytes)
@@ -2139,9 +2256,13 @@ def install_pet_skill_video(
                     cloned["Frames"] = out_frames
                 elif req_seq.startswith("__hit_tail__:"):
                     raw_target = req_seq.split(":", 1)[1].strip()
-                    if not raw_target or raw_target == "auto":
-                        raw_target = pref_seq_by_cat
-                    base = _pick_seq(by_name, seqs, raw_target)
+                    base = None
+                    if not raw_target or raw_target in ("auto", "native_moves"):
+                        base = _find_clean_native_moves(by_name)
+                        if not base:
+                            raw_target = pref_seq_by_cat
+                    if not base:
+                        base = _pick_seq(by_name, seqs, raw_target)
                     if not base or not base.get("Frames"):
                         raise SkillFxError(f"精灵 #{pid_s} 模型包没有可用的基础动作序列")
                     cloned = copy.deepcopy(base)
@@ -2166,7 +2287,9 @@ def install_pet_skill_video(
                     cloned["Frames"] = sliced
                 else:
                     wanted = pref_seq_by_cat if req_seq in ("", "auto") else req_seq
-                    base = _pick_seq(by_name, seqs, wanted)
+                    base = _find_clean_native_moves(by_name) if wanted == "native_moves" else _pick_seq(by_name, seqs, wanted)
+                    if not base:
+                        base = _pick_seq(by_name, seqs, pref_seq_by_cat)
                     if not base:
                         raise SkillFxError(f"精灵 #{pid_s} 模型包没有可用的基础动作序列")
                     cloned = copy.deepcopy(base)
@@ -2219,7 +2342,11 @@ def install_pet_skill_video(
                 "pet_id": pid_s,
                 "skill_id": sid,
                 "source_seq": req_seq,
+                "trigger_frame": int(trigger_frame),
+                "enable_audio": bool(enable_audio),
                 "mp4_name": os.path.basename(mp4_path),
+                "mp4_cache_path": mp4_cached,
+                "video_name": video_name,
                 "video_bundle": v_bname,
                 "video_asset": v_apath,
                 "video_fhash": vfh,
@@ -2539,6 +2666,8 @@ def install_pet_multi_skill_voices(
     appear_audio_path: Optional[str] = None,
     category_audio_paths: Optional[Dict[str, str]] = None,
     fifth_override_audio_path: Optional[str] = None,
+    appear_voice_pool: Optional[List[str]] = None,
+    rotate_appear_on_startup: bool = False,
     speed_guard: float = 2.0,
     trim_silence: bool = True,
     battle_only_appear: bool = True,
@@ -2726,6 +2855,16 @@ def install_pet_multi_skill_voices(
             prev_bundles.extend(psv.get("skill_bundles") or ([psv["skill_bundle"]] if psv.get("skill_bundle") else []))
             prev_assets.extend(psv.get("skill_assets") or ([psv["skill_asset"]] if psv.get("skill_asset") else []))
 
+        appear_cached = _cache_skill_fx_media(data_root, appear_audio_path, f"v_{pid_s}_appear") if appear_audio_path else ""
+        cat_cached = {k: _cache_skill_fx_media(data_root, vp, f"v_{pid_s}_{k}") for k, vp in cat_audios.items()}
+        fifth_cached = _cache_skill_fx_media(data_root, fifth_ov, f"v_{pid_s}_fifth") if fifth_ov else ""
+        pool_cached: List[str] = []
+        if isinstance(appear_voice_pool, list):
+            for idx_p, vp in enumerate(appear_voice_pool):
+                cp = _cache_skill_fx_media(data_root, vp, f"v_{pid_s}_pool{idx_p}")
+                if cp and cp not in pool_cached:
+                    pool_cached.append(cp)
+
         skill_voice_info = (
             {
                 "mode": "multi_category",
@@ -2746,6 +2885,15 @@ def install_pet_multi_skill_voices(
                 "kind": "pet_voice",
                 "pet_id": pid_s,
                 "appear_audio": os.path.basename(appear_audio_path) if appear_audio_path else "",
+                "appear_cache_path": appear_cached,
+                "category_cache_paths": cat_cached,
+                "fifth_cache_path": fifth_cached,
+                "appear_voice_pool": pool_cached,
+                "appear_pool_index": 0,
+                "rotate_appear_on_startup": bool(rotate_appear_on_startup and len(pool_cached) >= 2),
+                "speed_guard": float(speed_guard),
+                "trim_silence": bool(trim_silence),
+                "battle_only_appear": bool(battle_only_appear),
                 "pet_patch": pet_patch,
                 "skill_voice": skill_voice_info,
                 "cfg_patch": cfg_patch,
@@ -3802,6 +3950,39 @@ def reload_inactive_skill_fx(
                     log=log,
                 )
                 reloaded += 1
+            elif kind == "skill_video" and e.get("mp4_cache_path") and os.path.isfile(e["mp4_cache_path"]):
+                install_pet_skill_video(
+                    norm,
+                    data_root,
+                    str(e["pet_id"]),
+                    int(e["skill_id"]),
+                    str(e["mp4_cache_path"]),
+                    source_seq=str(e.get("source_seq") or "__hit_tail__:auto"),
+                    trigger_frame=int(e.get("trigger_frame", 0) or 0),
+                    enable_audio=bool(e.get("enable_audio", True)),
+                    log=log,
+                )
+                reloaded += 1
+            elif kind == "pet_voice" and (
+                (e.get("appear_cache_path") and os.path.isfile(e["appear_cache_path"]))
+                or any(os.path.isfile(v) for v in (e.get("category_cache_paths") or {}).values())
+                or (e.get("fifth_cache_path") and os.path.isfile(e["fifth_cache_path"]))
+            ):
+                install_pet_multi_skill_voices(
+                    norm,
+                    data_root,
+                    str(e["pet_id"]),
+                    appear_audio_path=e.get("appear_cache_path") or None,
+                    category_audio_paths=e.get("category_cache_paths") or {},
+                    fifth_override_audio_path=e.get("fifth_cache_path") or None,
+                    appear_voice_pool=e.get("appear_voice_pool") or None,
+                    rotate_appear_on_startup=bool(e.get("rotate_appear_on_startup", False)),
+                    speed_guard=float(e.get("speed_guard", 2.0) or 2.0),
+                    trim_silence=bool(e.get("trim_silence", True)),
+                    battle_only_appear=bool(e.get("battle_only_appear", True)),
+                    log=log,
+                )
+                reloaded += 1
             elif kind == "skill_action" and e.get("seqs"):
                 seqs = list(e["seqs"])
                 bind_pet_skill_action(
@@ -3812,3 +3993,227 @@ def reload_inactive_skill_fx(
             failed.append(f"{eid}: {exc}")
 
     return {"reloaded": reloaded, "failed": failed}
+
+
+def rotate_appear_voice_pools(
+    game_root: str,
+    data_root: str,
+    *,
+    log: LogFn = print,
+) -> Dict[str, Any]:
+    """Rotate multi-line battle appear voice pools to the next line on startup (only when game is closed)."""
+    if ge.detect_running_game_process():
+        return {"rotated": 0}
+    norm = ge.normalize_game_root(game_root)
+    if not norm:
+        return {"rotated": 0}
+    st = load_skill_fx_state(data_root)
+    rotated = 0
+    for e in list(st.get("entries") or []):
+        if e.get("kind") != "pet_voice" or not e.get("rotate_appear_on_startup"):
+            continue
+        pool = [p for p in (e.get("appear_voice_pool") or []) if p and os.path.isfile(p)]
+        if len(pool) < 2:
+            continue
+        next_idx = (int(e.get("appear_pool_index", 0) or 0) + 1) % len(pool)
+        next_ap = pool[next_idx]
+        try:
+            install_pet_multi_skill_voices(
+                norm,
+                data_root,
+                str(e["pet_id"]),
+                appear_audio_path=next_ap,
+                category_audio_paths=e.get("category_cache_paths") or {},
+                fifth_override_audio_path=e.get("fifth_cache_path") or None,
+                appear_voice_pool=pool,
+                rotate_appear_on_startup=True,
+                speed_guard=float(e.get("speed_guard", 2.0) or 2.0),
+                trim_silence=bool(e.get("trim_silence", True)),
+                battle_only_appear=bool(e.get("battle_only_appear", True)),
+                log=log,
+            )
+            st2 = load_skill_fx_state(data_root)
+            for item in st2.get("entries") or []:
+                if item.get("id") == e.get("id"):
+                    item["appear_pool_index"] = next_idx
+            save_skill_fx_state(data_root, st2)
+            log(f"[登场语音轮换] #{e['pet_id']} 已自动切换至第 {next_idx + 1}/{len(pool)} 句登场语音")
+            rotated += 1
+        except Exception:
+            pass
+    return {"rotated": rotated}
+
+
+def extract_installed_pet_video_mp4(game_root: str, pet_id: str, video_name: str) -> Optional[bytes]:
+    """Read a live installed MP4 (official or SeerSkin virtual) from PetAnimPackage `Assets/Game/Videos/<pid>/<name>.mp4`."""
+    norm = ge.normalize_game_root(game_root)
+    if not norm:
+        return None
+    pid_s = _clean_pid(pet_id)
+    vname = re.sub(r"[^A-Za-z0-9_\-]", "", str(video_name or ""))
+    if not vname:
+        return None
+    _, _, _, _, pm = ym.load_package_manifest(norm, PET_PKG)
+    _, pc = ym.package_dirs(norm, PET_PKG)
+    apath = f"Assets/Game/Videos/{pid_s}/{vname}.mp4"
+    hit = pm.find_asset(apath)
+    if not hit:
+        return None
+    _, b = hit
+    _, dp, _ = ym.bundle_cache_paths(pc, b.fhash)
+    if not os.path.isfile(dp):
+        return None
+    with open(dp, "rb") as f:
+        env = UnityPy.load(f.read())
+    for k, v in env.file.files.items():
+        if k.endswith(".resource"):
+            if hasattr(v, "bytes"):
+                return bytes(v.bytes)
+            if hasattr(v, "save"):
+                return bytes(v.save())
+            if hasattr(v, "read"):
+                try:
+                    v.seek(0)
+                except Exception:
+                    pass
+                return bytes(v.read())
+    return None
+
+
+def extract_installed_pet_appear_wav(game_root: str, pet_id: str) -> Optional[bytes]:
+    """Extract playable WAV bytes from a pet's live installed `ppets_<pid>` AudioClip (appear voice)."""
+    norm = ge.normalize_game_root(game_root)
+    if not norm:
+        return None
+    pid_s = _clean_pid(pet_id)
+    _, _, _, _, pm = ym.load_package_manifest(norm, PET_PKG)
+    _, pc = ym.package_dirs(norm, PET_PKG)
+    b = pm.bundle_by_name.get(f"ppets_{pid_s}")
+    if not b:
+        return None
+    _, dp, _ = ym.bundle_cache_paths(pc, b.fhash)
+    if not os.path.isfile(dp):
+        return None
+    with open(dp, "rb") as f:
+        env = UnityPy.load(f.read())
+    for o in env.objects:
+        if o.type.name == "AudioClip":
+            ac = o.read()
+            samples = ac.samples
+            if samples:
+                return next(iter(samples.values()))
+    return None
+
+
+def extract_installed_skill_voice_wav(game_root: str, skill_id: int) -> Optional[bytes]:
+    """Extract playable WAV bytes from a skill's live installed virtual voice bundle in DefaultPackage."""
+    norm = ge.normalize_game_root(game_root)
+    if not norm:
+        return None
+    sid = int(skill_id or 0)
+    if sid <= 0:
+        return None
+    _, _, _, _, dm = ym.load_package_manifest(norm, DEF_PKG)
+    _, dc = ym.package_dirs(norm, DEF_PKG)
+    hit = dm.find_asset(f"Assets/Game/Prefabs/Swf/skill/{sid}/{sid}.skill.prefab")
+    if not hit:
+        return None
+    _, b = hit
+    _, dp, _ = ym.bundle_cache_paths(dc, b.fhash)
+    if not os.path.isfile(dp):
+        return None
+    with open(dp, "rb") as f:
+        env = UnityPy.load(f.read())
+    for o in env.objects:
+        if o.type.name == "AudioClip":
+            ac = o.read()
+            samples = ac.samples
+            if samples:
+                return next(iter(samples.values()))
+    return None
+
+
+def get_pet_preview_profile(game_root: str, data_root: str, pet_id: str) -> Dict[str, Any]:
+    """Return full battle-simulator preview profile for a pet: skills, native moves flags, installed live videos & voices."""
+    norm = ge.normalize_game_root(game_root)
+    if not norm:
+        raise SkillFxError("请先选择有效的游戏目录")
+    pid_s = _clean_pid(pet_id)
+    sk_info = list_pet_skills(norm, pid_s)
+    st = load_skill_fx_state(data_root)
+    entries = st.get("entries") or []
+
+    # Check native official moves_<sid> availability in ONE single backup pass!
+    native_moves: Dict[str, bool] = {}
+    bak_native_names = _list_native_moves_from_backup(norm, data_root, pid_s)
+    for s in sk_info.get("skills") or []:
+        sid = int(s["id"])
+        seq_nm = f"moves_{sid}"
+        if seq_nm in bak_native_names:
+            native_moves[str(sid)] = True
+        elif s.get("has_moves_seq"):
+            cur_sq = next((x for x in (sk_info.get("sequences") or []) if x.get("name") == seq_nm), None)
+            if cur_sq and not any(str(lb).startswith("event_video_") for _, lb in (cur_sq.get("labels") or [])):
+                native_moves[str(sid)] = True
+
+    installed_videos: Dict[str, Dict[str, Any]] = {}
+    installed_voices: Dict[str, Any] = {"appear": "", "by_action": {}, "by_skill": {}}
+
+    # Always detect live embedded appear voice directly from ppets_<pid> (works even for pre-cache installs & SWF bundles!)
+    if sk_info.get("has_appear_voice"):
+        installed_voices["appear"] = f"/api/skill_fx/live_appear_audio/{pid_s}"
+
+    # Detect live installed virtual skill voices directly from DefaultPackage (works even for pre-cache installs!)
+    try:
+        _, _, _, _, dm = ym.load_package_manifest(norm, DEF_PKG)
+        for s in sk_info.get("skills") or []:
+            sid = int(s["id"])
+            hit = dm.find_asset(f"Assets/Game/Prefabs/Swf/skill/{sid}/{sid}.skill.prefab")
+            if hit and str(hit[1].name).startswith("seerskin_skillvoice_"):
+                installed_voices["by_skill"][str(sid)] = f"/api/skill_fx/live_skill_audio/{sid}"
+    except Exception:
+        pass
+
+    for e in entries:
+        if str(e.get("pet_id")) != pid_s:
+            continue
+        if e.get("kind") == "skill_video":
+            sid_s = str(e.get("skill_id") or "")
+            vname = str(e.get("video_name") or f"s{sid_s}")
+            installed_videos[sid_s] = {
+                "skill_id": int(sid_s) if sid_s.isdigit() else 0,
+                "video_name": vname,
+                "mp4_name": e.get("mp4_name") or "",
+                "source_seq": e.get("source_seq") or "__hit_tail__:auto",
+                "url": f"/api/skill_fx/live_video/{pid_s}/{vname}",
+            }
+        elif e.get("kind") == "pet_voice":
+            if not installed_voices["appear"] and e.get("appear_cache_path") and os.path.isfile(e["appear_cache_path"]):
+                installed_voices["appear"] = e["appear_cache_path"]
+            for ak, ap in (e.get("category_cache_paths") or {}).items():
+                if ap and os.path.isfile(ap):
+                    installed_voices["by_action"][ak] = ap
+            if e.get("fifth_cache_path") and os.path.isfile(e["fifth_cache_path"]):
+                installed_voices["by_action"]["fifth"] = e["fifth_cache_path"]
+            sv = e.get("skill_voice") or {}
+            for bs in sv.get("bound_skills") or []:
+                sid_s = str(bs["id"])
+                if sid_s not in installed_voices["by_skill"]:
+                    act = bs.get("action")
+                    if act and act in installed_voices["by_action"]:
+                        installed_voices["by_skill"][sid_s] = installed_voices["by_action"][act]
+
+    has_official_backup = False
+    orig_rec = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:ppets_{pid_s}")
+    if orig_rec and orig_rec.get("orig_fhash"):
+        _, pc_chk = ym.package_dirs(norm, PET_PKG)
+        _, orig_dp_chk, _ = ym.bundle_cache_paths(pc_chk, orig_rec["orig_fhash"])
+        has_official_backup = os.path.isfile(orig_dp_chk)
+
+    return {
+        **sk_info,
+        "native_moves": native_moves,
+        "has_official_backup": has_official_backup,
+        "installed_videos": installed_videos,
+        "installed_voices": installed_voices,
+    }

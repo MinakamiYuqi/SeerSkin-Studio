@@ -14,6 +14,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.minakami.seerskin.BuildConfig
 import com.minakami.seerskin.core.AndroidSkinEngine
+import com.minakami.seerskin.core.AppUpdater
 import com.minakami.seerskin.core.CommunitySwfRepository
 import com.minakami.seerskin.core.ModesEngine
 import com.minakami.seerskin.core.ModesTables
@@ -62,11 +63,24 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var petVideos by mutableStateOf<List<AndroidSkinEngine.PetVideoItem>>(emptyList())
         private set
+    var battleVideoAudioEnabled by mutableStateOf(false)
+        private set
     var liveStatusMap by mutableStateOf<Map<String, AndroidSkinEngine.LiveStatus>>(emptyMap())
         private set
 
     var showNoticeDialog by mutableStateOf(!prefs.getBoolean("hide_notice_v110", false))
     var hideNoticeNextTime by mutableStateOf(prefs.getBoolean("hide_notice_v110", false))
+    var autoCheckUpdate by mutableStateOf(prefs.getBoolean("auto_check_update", true))
+        private set
+    var updateInfo by mutableStateOf<AppUpdater.UpdateCheckResult?>(null)
+        private set
+    var updateChecking by mutableStateOf(false)
+        private set
+    var updateDownloadProgress by mutableStateOf<AppUpdater.DownloadProgress?>(null)
+        private set
+    private var updateDownloadJob: Job? = null
+    private val updateDlCancelFlag = AtomicBoolean(false)
+    private var updateNotifiedVersion: String = ""
     var catalogOrderDesc by mutableStateOf(prefs.getBoolean("catalog_order_desc", true))
         private set
 
@@ -149,6 +163,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         refreshEnvironment()
+        if (autoCheckUpdate) {
+            checkForAppUpdate(silent = true)
+        }
     }
 
     override fun onCleared() {
@@ -289,10 +306,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             liveStatusMap = try { engine.inspectActiveLiveStatus() } catch (_: Throwable) { emptyMap() }
             modeLiveStatusMap = try { modesEngine.inspectLiveStatus() } catch (_: Throwable) { emptyMap() }
             petVideos = try { engine.listAllPetVideos() } catch (_: Throwable) { emptyList() }
+            battleVideoAudioEnabled = try { engine.getBattleVideoAudioEnabled() } catch (_: Throwable) { false }
         } else {
             liveStatusMap = emptyMap()
             modeLiveStatusMap = emptyMap()
             petVideos = emptyList()
+            battleVideoAudioEnabled = false
         }
     }
 
@@ -1492,6 +1511,137 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             refreshLiveStateLocked()
             msg
         }
+    }
+
+    fun setBattleVideoAudio(enabled: Boolean) {
+        runTask(if (enabled) "正在开启战斗视频直出声音..." else "正在还原战斗视频为官方静音...") {
+            val msg = engine.setBattleVideoAudioEnabled(enabled) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    suspend fun loadPetSkills(pid: String): AndroidSkinEngine.PetSkillProfile? =
+        withContext(Dispatchers.IO) {
+            try {
+                engine.listPetSkills(pid)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+    fun bindPetSkillVideoFromUri(
+        targetPid: String,
+        skillId: Int,
+        mp4Uri: Uri,
+        sourceSeqMode: String = "__hit_tail__:auto",
+        enableAudio: Boolean = true,
+        sourceLabel: String = "自定义MP4大招",
+    ) {
+        runTask("正在为 #$targetPid 绑定高清 MP4 技能大招...") {
+            val mp4Bytes = getApplication<Application>().contentResolver.openInputStream(mp4Uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("无法读取所选 MP4 文件")
+            val msg = engine.installPetSkillVideo(
+                targetPid = targetPid,
+                skillId = skillId,
+                mp4Bytes = mp4Bytes,
+                sourceSeqMode = sourceSeqMode,
+                enableAudio = enableAudio,
+                sourceLabel = sourceLabel,
+            ) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun setAutoCheckUpdateEnabled(enabled: Boolean) {
+        autoCheckUpdate = enabled
+        prefs.edit().putBoolean("auto_check_update", enabled).apply()
+        snackMessage = if (enabled) "已开启启动时静默检测新版本" else "已关闭启动时自动检测更新（仍可随时手动检查）"
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        if (updateChecking) return
+        viewModelScope.launch {
+            updateChecking = true
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+                }
+                updateInfo = res
+                if (res.ok && res.hasUpdate) {
+                    appendLog("[更新检测] 发现安卓新版本 v${res.latestVersion}（当前 v${res.currentVersion}，节点：${res.sourceLabel}），可在公告或「管理 → 权限设置」按需下载")
+                    if (updateNotifiedVersion != res.latestVersion) {
+                        updateNotifiedVersion = res.latestVersion
+                        snackMessage = "✨ 发现新版本 v${res.latestVersion}，可在公告或「管理 → 权限设置」按需下载"
+                    }
+                } else if (!silent) {
+                    if (res.ok) {
+                        appendLog("[更新检测] 当前已是最新版本 v${res.currentVersion}（节点：${res.sourceLabel}）")
+                        snackMessage = "当前已是最新版本 v${res.currentVersion}"
+                    } else {
+                        appendLog("[更新检测] ${res.error}")
+                        snackMessage = res.error.ifBlank { "检查更新失败" }
+                    }
+                }
+            } catch (t: Throwable) {
+                if (!silent) {
+                    val err = t.message ?: t.javaClass.simpleName
+                    appendLog("[更新检测] $err")
+                    snackMessage = "检查更新失败：$err"
+                }
+            } finally {
+                updateChecking = false
+            }
+        }
+    }
+
+    fun startAppUpdateDownload() {
+        val info = updateInfo
+        if (info == null || !info.ok || info.downloadMirrors.isEmpty()) {
+            snackMessage = "请先点击「立即检查更新」"
+            return
+        }
+        if (updateDownloadJob?.isActive == true) return
+        updateDlCancelFlag.set(false)
+        updateDownloadJob = viewModelScope.launch {
+            try {
+                val (apkFile, shaOk) = withContext(Dispatchers.IO) {
+                    AppUpdater.downloadApk(
+                        context = getApplication(),
+                        info = info,
+                        cancelFlag = updateDlCancelFlag,
+                        onProgress = { prog ->
+                            viewModelScope.launch(Dispatchers.Main) {
+                                updateDownloadProgress = prog
+                            }
+                        },
+                    )
+                }
+                appendLog("[在线更新] 新版 APK v${info.latestVersion} 下载完成：${apkFile.name}${if (shaOk) " (SHA-256 校验通过)" else ""}")
+                snackMessage = "✅ 新版 APK 已下载完成，点击「安装新版 APK」即可更新"
+            } catch (t: Throwable) {
+                val cancelled = updateDlCancelFlag.get()
+                val msg = t.message ?: t.javaClass.simpleName
+                updateDownloadProgress = AppUpdater.DownloadProgress(
+                    state = if (cancelled) "cancelled" else "error",
+                    version = info.latestVersion,
+                    error = if (cancelled) "已取消下载" else msg,
+                )
+                if (cancelled) {
+                    snackMessage = "已取消更新下载"
+                } else {
+                    appendLog("[在线更新] 下载失败：$msg")
+                    snackMessage = "下载失败，可改用「浏览器国内直连下载」"
+                }
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        updateDlCancelFlag.set(true)
+        updateDownloadJob?.cancel()
+        updateDownloadProgress = AppUpdater.DownloadProgress(state = "cancelled", error = "已取消下载")
     }
 
     fun showSnack(msg: String) {

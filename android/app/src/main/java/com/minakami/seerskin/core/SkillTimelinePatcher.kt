@@ -15,6 +15,7 @@ import kotlin.math.round
  */
 object SkillTimelinePatcher {
 
+    private const val CLASS_VIDEO_PLAYER = 328
     private const val CLASS_VIDEO_CLIP = 329
     private const val CLASS_ANIMATION_CLIP = 74
     private const val CLASS_MONO_BEHAVIOUR = 114
@@ -612,5 +613,284 @@ object SkillTimelinePatcher {
         }
         mainNode.data = UnityFsBundle.rebuildSerializedFile(sf, replacements)
         return UnityFsBundle.pack(bundle) to patchedAssets
+    }
+
+    // ------------------------------------------------------------------
+    // Battle Video Direct Audio (DefaultPackage/game_ui_battle VideoPlayer)
+    // ------------------------------------------------------------------
+    @Suppress("UNCHECKED_CAST")
+    fun readBattleVideoDirectAudioEnabled(bundleBytes: ByteArray): Boolean {
+        val bundle = UnityFsBundle.unpack(bundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = UnityFsBundle.parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val modes = ArrayList<Int>()
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_VIDEO_PLAYER) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            val tt = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            modes.add((tt["m_AudioOutputMode"] as? Number)?.toInt() ?: 0)
+        }
+        return modes.isNotEmpty() && modes.all { it == 2 }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun patchBattleVideoDirectAudio(bundleBytes: ByteArray, enable: Boolean): Pair<ByteArray, Int> {
+        val bundle = UnityFsBundle.unpack(bundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = UnityFsBundle.parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val replacements = LinkedHashMap<Long, ByteArray>()
+        var patched = 0
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_VIDEO_PLAYER) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            val tt = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            tt["m_AudioOutputMode"] = writeNumLike(tt["m_AudioOutputMode"], if (enable) 2.0 else 0.0)
+            if (enable) {
+                val curCnt = (tt["m_ControlledAudioTrackCount"] as? Number)?.toInt() ?: 0
+                tt["m_ControlledAudioTrackCount"] = writeNumLike(tt["m_ControlledAudioTrackCount"], max(1, curCnt).toDouble())
+                tt["m_EnabledAudioTracks"] = mutableListOf(true)
+                tt["m_DirectAudioVolumes"] = mutableListOf(1.0f)
+                tt["m_DirectAudioMutes"] = mutableListOf(false)
+            }
+            replacements[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+            patched++
+        }
+        if (patched == 0) throw IllegalStateException("game_ui_battle 中未找到 VideoPlayer 组件")
+        mainNode.data = UnityFsBundle.rebuildSerializedFile(sf, replacements)
+        return UnityFsBundle.pack(bundle) to patched
+    }
+
+    // ------------------------------------------------------------------
+    // Arbitrary-Pet HD MP4 Skill Ultimate Virtual Bundle & Sequence Injection
+    // ------------------------------------------------------------------
+    private fun inspectMp4QuickStats(mp4Bytes: ByteArray): Triple<Double, Int, Pair<List<Int>, List<Int>>> {
+        var fps = 30.0
+        var frameCnt = 90
+        val audCh = ArrayList<Int>()
+        val audSr = ArrayList<Int>()
+        try {
+            val dur = Mp4SpeedPatcher.readMvhdDurationSec(mp4Bytes) ?: 0.0
+            if (dur > 0.05) {
+                frameCnt = max(1, (dur * fps).toInt())
+            }
+            // Quick scan for 'soun' + 'mp4a' audio track metadata
+            val str = String(mp4Bytes, 0, minOf(mp4Bytes.size, 512 * 1024), Charsets.ISO_8859_1)
+            val tailStart = max(0, mp4Bytes.size - 512 * 1024)
+            val tailStr = if (tailStart > 0) String(mp4Bytes, tailStart, mp4Bytes.size - tailStart, Charsets.ISO_8859_1) else ""
+            val hasSoun = str.contains("soun") || tailStr.contains("soun")
+            if (hasSoun) {
+                audCh.add(2)
+                audSr.add(48000)
+            }
+        } catch (_: Throwable) {
+        }
+        return Triple(fps, frameCnt, audCh to audSr)
+    }
+
+    /**
+     * Package any MP4 into a standalone UnityFS VideoClip bundle matching official pgame_videos_* layout,
+     * renaming internal CAB-* & .resource to avoid Unity duplicate-CAB collisions.
+     * Returns (bundleBytes, bundleName, assetPath).
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun buildVirtualVideoClipBundle(
+        templateBundleBytes: ByteArray,
+        petId: String,
+        videoName: String,
+        mp4Bytes: ByteArray,
+    ): Triple<ByteArray, String, String> {
+        require(Mp4SpeedPatcher.isValidMp4(mp4Bytes)) { "所选文件不是有效的 MP4 视频（缺少 ftyp 头）" }
+        val bundle = UnityFsBundle.unpack(templateBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val resNode = bundle.findNodeBySuffix(".resource")
+            ?: throw IllegalStateException("模板视频包缺少 .resource 流文件")
+
+        val assetPath = "Assets/Game/Videos/$petId/$videoName.mp4"
+        val bundleName = "seerskin_vid_${petId}_${videoName}".lowercase()
+        val newCab = "CAB-" + YooManifest.computeMd5("${bundleName}_${mp4Bytes.size}".toByteArray(Charsets.UTF_8))
+        val newResName = "$newCab.resource"
+
+        val (fps, frameCnt, audPair) = inspectMp4QuickStats(mp4Bytes)
+        val sf = UnityFsBundle.parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val replacements = LinkedHashMap<Long, ByteArray>()
+        var patchedClip = false
+
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_VIDEO_CLIP) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            val tt = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            tt["m_Name"] = videoName
+            if (tt.containsKey("m_OriginalPath")) tt["m_OriginalPath"] = assetPath
+            tt["m_FrameRate"] = fps
+            tt["m_FrameCount"] = writeNumLike(tt["m_FrameCount"], frameCnt.toDouble())
+            if (audPair.first.isNotEmpty()) {
+                tt["m_AudioChannelCount"] = audPair.first.map { it.toShort() }.toMutableList()
+                tt["m_AudioSampleRate"] = audPair.second.map { it.toLong() }.toMutableList()
+                tt["m_AudioLanguage"] = mutableListOf("")
+            } else {
+                clearArrayField(tt, "m_AudioChannelCount")
+                clearArrayField(tt, "m_AudioSampleRate")
+                clearArrayField(tt, "m_AudioLanguage")
+            }
+            val er = (tt["m_ExternalResources"] as? MutableMap<String, Any?>) ?: LinkedHashMap()
+            er["m_Source"] = "archive:/$newCab/$newResName"
+            er["m_Offset"] = 0L
+            er["m_Size"] = mp4Bytes.size.toLong()
+            tt["m_ExternalResources"] = er
+            replacements[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+            patchedClip = true
+            break
+        }
+        require(patchedClip) { "模板视频包中未找到 VideoClip 对象" }
+
+        mainNode.data = UnityFsBundle.rebuildSerializedFile(sf, replacements)
+        mainNode.name = newCab
+        resNode.name = newResName
+        resNode.data = mp4Bytes
+        UnityFsBundle.rewriteAssetBundleContainerPath(bundle, assetPath.lowercase(), bundleName)
+        return Triple(UnityFsBundle.pack(bundle), bundleName, assetPath)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun deepCopyTree(v: Any?): Any? = when (v) {
+        is Map<*, *> -> {
+            val out = LinkedHashMap<String, Any?>(v.size)
+            for ((k, vv) in v) out[k.toString()] = deepCopyTree(vv)
+            out
+        }
+        is List<*> -> v.mapTo(ArrayList<Any?>(v.size)) { deepCopyTree(it) }
+        is IntArray -> v.copyOf()
+        is ByteArray -> v.copyOf()
+        is FloatArray -> v.copyOf()
+        else -> v
+    }
+
+    /**
+     * Inject or replace `moves_<skillId>` inside a pet's SwfClipAsset with `event_video_<videoName>`.
+     * Supports `sourceSeqMode`:
+     *   - "__hit_tail__:auto" (recommended: skips long windup, keeps short hit & recovery tail)
+     *   - "__instant__" (8-frame instant damage trigger after video finishes)
+     *   - "attack" / "sa" / "cp" (full sequence playback after video)
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun injectSkillVideoSequence(
+        petBundleBytes: ByteArray,
+        skillId: Int,
+        videoName: String,
+        sourceSeqMode: String = "__hit_tail__:auto",
+        skillCategory: Int = 2,
+        triggerFrame: Int = 0,
+    ): Pair<ByteArray, String> {
+        val bundle = UnityFsBundle.unpack(petBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = UnityFsBundle.parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val targetSeqName = "moves_$skillId"
+        val eventLabel = "event_video_$videoName"
+        val replacements = LinkedHashMap<Long, ByteArray>()
+        var chosenBaseName = ""
+
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_MONO_BEHAVIOUR) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            if (!root.children.any { it.name == "Sequences" }) continue
+            val tt = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            val seqs = (tt["Sequences"] as? MutableList<Any?>) ?: continue
+
+            val byName = LinkedHashMap<String, Map<String, Any?>>()
+            for (sqAny in seqs) {
+                val sq = sqAny as? Map<String, Any?> ?: continue
+                val nm = sq["Name"] as? String ?: continue
+                byName[nm] = sq
+            }
+
+            val catPref = when (skillCategory) {
+                1 -> "attack"
+                2 -> "sa"
+                4 -> "cp"
+                else -> "sa"
+            }
+            val isInstant = sourceSeqMode == "__instant__"
+            val isHitTail = sourceSeqMode.startsWith("__hit_tail__")
+            val explicitBase = if (isHitTail) sourceSeqMode.substringAfter(":", "auto") else sourceSeqMode
+
+            val baseSeq = when {
+                isInstant -> byName["standby"] ?: byName[catPref] ?: byName.values.firstOrNull()
+                explicitBase != "auto" && byName.containsKey(explicitBase) -> byName[explicitBase]
+                byName.containsKey(targetSeqName) -> byName[targetSeqName]
+                byName.containsKey(catPref) -> byName[catPref]
+                else -> listOf("attack", "sa", "cp", "standby").firstNotNullOfOrNull { byName[it] } ?: byName.values.firstOrNull()
+            } ?: throw IllegalStateException("精灵模型包中未找到可用动作序列")
+
+            chosenBaseName = baseSeq["Name"] as? String ?: catPref
+            val cloned = deepCopyTree(baseSeq) as MutableMap<String, Any?>
+            cloned["Name"] = targetSeqName
+            val origFrames = (cloned["Frames"] as? MutableList<Any?>) ?: ArrayList()
+            require(origFrames.isNotEmpty()) { "动作序列 $chosenBaseName 帧列表为空" }
+
+            // Clean any stale event_video_ labels from cloned frames
+            for (frAny in origFrames) {
+                val fr = frAny as? MutableMap<String, Any?> ?: continue
+                val lbs = (fr["Labels"] as? MutableList<Any?>) ?: continue
+                lbs.removeAll { it.toString().startsWith("event_video_") }
+            }
+
+            val finalFrames: MutableList<Any?> = when {
+                isInstant -> {
+                    val f0 = deepCopyTree(origFrames[0]) as MutableMap<String, Any?>
+                    val out = ArrayList<Any?>(8)
+                    for (i in 0 until 8) {
+                        val fi = deepCopyTree(f0) as MutableMap<String, Any?>
+                        val lbs = ArrayList<Any?>()
+                        if (i == 0) lbs.add(eventLabel)
+                        if (i == 3) lbs.add("action_hit")
+                        if (i == 7) lbs.add("action_end")
+                        fi["Labels"] = lbs
+                        out.add(fi)
+                    }
+                    out
+                }
+                isHitTail -> {
+                    var hitIdx = -1
+                    for (i in origFrames.indices) {
+                        val lbs = ((origFrames[i] as? Map<*, *>)?.get("Labels") as? List<*>) ?: continue
+                        if (lbs.any { it.toString() == "action_hit" }) {
+                            hitIdx = i
+                            break
+                        }
+                    }
+                    val startIdx = if (hitIdx > 8) max(0, hitIdx - 6) else 0
+                    val sliced = ArrayList<Any?>(origFrames.subList(startIdx, origFrames.size))
+                    if (sliced.isEmpty()) sliced.add(origFrames.last())
+                    val f0 = sliced[0] as MutableMap<String, Any?>
+                    val lbs0 = (f0["Labels"] as? MutableList<Any?>) ?: ArrayList<Any?>().also { f0["Labels"] = it }
+                    if (lbs0.none { it.toString() == eventLabel }) lbs0.add(0, eventLabel)
+                    val lastF = sliced.last() as MutableMap<String, Any?>
+                    val lbsLast = (lastF["Labels"] as? MutableList<Any?>) ?: ArrayList<Any?>().also { lastF["Labels"] = it }
+                    if (lbsLast.none { it.toString() == "action_end" }) lbsLast.add("action_end")
+                    sliced
+                }
+                else -> {
+                    val tf = triggerFrame.coerceIn(0, origFrames.lastIndex)
+                    val ft = origFrames[tf] as MutableMap<String, Any?>
+                    val lbt = (ft["Labels"] as? MutableList<Any?>) ?: ArrayList<Any?>().also { ft["Labels"] = it }
+                    if (lbt.none { it.toString() == eventLabel }) lbt.add(0, eventLabel)
+                    origFrames
+                }
+            }
+
+            cloned["Frames"] = finalFrames
+            val existIdx = seqs.indexOfFirst { (it as? Map<*, *>)?.get("Name") == targetSeqName }
+            if (existIdx >= 0) seqs[existIdx] = cloned else seqs.add(cloned)
+            tt["Sequences"] = seqs
+            replacements[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+            break
+        }
+        require(replacements.isNotEmpty()) { "精灵模型包中未找到 SwfClipAsset.Sequences，暂不支持绑定该模型" }
+        mainNode.data = UnityFsBundle.rebuildSerializedFile(sf, replacements)
+        return UnityFsBundle.pack(bundle) to chosenBaseName
     }
 }

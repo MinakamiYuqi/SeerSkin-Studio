@@ -17,6 +17,7 @@ if _os.path.isfile(_win7_shim):
     binaries.append((_win7_shim, "."))
 hiddenimports = [
     "core.anim_preview",
+    "core.app_updater",
     "core.atlas_parts",
     "core.builtin_skins",
     "core.community_swf",

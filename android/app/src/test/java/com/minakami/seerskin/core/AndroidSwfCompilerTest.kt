@@ -76,7 +76,7 @@ class AndroidSwfCompilerTest {
         val swfs = filesDir.listFiles { f -> f.isFile && f.extension.equals("swf", ignoreCase = true) }
             ?.sortedBy { it.name }
             .orEmpty()
-        assertEquals("Expected 33 valid player-made SWFs", 33, swfs.size)
+        assertEquals("Expected 39 valid player-made SWFs", 39, swfs.size)
 
         var morphChecked = 0
         for (sf in swfs) {
@@ -165,13 +165,13 @@ class AndroidSwfCompilerTest {
             cDir = null,
             compiledBundles = emptyList(),
         )
-        assertEquals(33, snap.items.size)
+        assertEquals(39, snap.items.size)
         assertEquals(15, snap.items.count { it.author == "B站UP主 索子黄金葱" })
         assertEquals(8, snap.items.count { it.author == "小米饭" })
         assertTrue("Every item must have positive frameCount & actionCount", snap.items.all { it.frameCount > 0 && it.actionCount > 0 })
 
         val cards = CommunitySwfRepository.buildDisplayCards(snap.items, category = "all", query = "")
-        assertEquals(31, cards.size)
+        assertEquals(37, cards.size)
 
         val hyCard = cards.firstOrNull { it.key == "group:hunyuan_huangshen" }
         assertNotNull("Dual-form card group:hunyuan_huangshen missing", hyCard)

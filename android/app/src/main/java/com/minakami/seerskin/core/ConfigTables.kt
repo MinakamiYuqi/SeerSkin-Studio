@@ -19,7 +19,25 @@ object ConfigTables {
         val transform: Int,
         val realIdOff: Int,
         val transformOff: Int,
+        val learnMoves: List<Int> = emptyList(),
+        val extraMoves: List<Int> = emptyList(),
     )
+
+    data class MoveInfo(
+        val id: Int,
+        val name: String,
+        val category: Int, // 1=物攻, 2=特攻, 4=属性
+        val power: Int,
+        val typeId: Int,
+    ) {
+        val categoryLabel: String
+            get() = when (category) {
+                1 -> "物攻"
+                2 -> "特攻"
+                4 -> "属性"
+                else -> "其他"
+            }
+    }
 
     data class PolyEntry(
         val idx: Int,
@@ -35,21 +53,42 @@ object ConfigTables {
         val entries: List<PolyEntry>,
     )
 
-    private fun skipMoveGroup(data: ByteArray, startPos: Int, bb: ByteBuffer): Int {
+    private fun readMoveGroup(data: ByteArray, startPos: Int, bb: ByteBuffer, outIds: MutableList<Int>?): Int {
         var pos = startPos
         val flag = data[pos++].toInt() and 0xFF
         if (flag == 0) return pos
-        // AdvMove
+        // AdvMove (5 * i32 = 20B, ID at offset 0)
         if ((data[pos++].toInt() and 0xFF) != 0) {
-            val cnt = bb.getInt(pos); pos += 4 + cnt * 20
+            val cnt = bb.getInt(pos); pos += 4
+            for (k in 0 until cnt) {
+                if (outIds != null) {
+                    val mid = bb.getInt(pos)
+                    if (mid > 0) outIds.add(mid)
+                }
+                pos += 20
+            }
         }
-        // Move
+        // Move (4 * i32 = 16B, ID at offset 0)
         if ((data[pos++].toInt() and 0xFF) != 0) {
-            val cnt = bb.getInt(pos); pos += 4 + cnt * 16
+            val cnt = bb.getInt(pos); pos += 4
+            for (k in 0 until cnt) {
+                if (outIds != null) {
+                    val mid = bb.getInt(pos)
+                    if (mid > 0) outIds.add(mid)
+                }
+                pos += 16
+            }
         }
-        // SpMove
+        // SpMove (5 * i32 = 20B, ID at offset 0)
         if ((data[pos++].toInt() and 0xFF) != 0) {
-            val cnt = bb.getInt(pos); pos += 4 + cnt * 20
+            val cnt = bb.getInt(pos); pos += 4
+            for (k in 0 until cnt) {
+                if (outIds != null) {
+                    val mid = bb.getInt(pos)
+                    if (mid > 0) outIds.add(mid)
+                }
+                pos += 20
+            }
         }
         return pos
     }
@@ -78,25 +117,33 @@ object ConfigTables {
             // EvolvFlag, EvolvesTo, EvolvingLv (3 * i32)
             pos += 12
             // ExtraMoves
-            pos = skipMoveGroup(raw, pos, bb)
+            val extraIds = ArrayList<Int>()
+            val learnIds = ArrayList<Int>()
+            pos = readMoveGroup(raw, pos, bb, extraIds)
             // FreeForbidden, Gender, HP, ID (4 * i32)
             val petId = bb.getInt(pos + 12)
             pos += 16
             // LearnableMoves
-            pos = skipMoveGroup(raw, pos, bb)
+            pos = readMoveGroup(raw, pos, bb, learnIds)
             // Single Move: u8 flag + optional 4*i32
-            pos += if ((raw[pos].toInt() and 0xFF) != 0) 17 else 1
+            if ((raw[pos].toInt() and 0xFF) != 0) {
+                val singleId = bb.getInt(pos + 1)
+                if (singleId > 0) learnIds.add(singleId)
+                pos += 17
+            } else {
+                pos += 1
+            }
             // PetClass, RealId
             val petClass = bb.getInt(pos)
             val realIdOff = pos + 4
             val realId = bb.getInt(realIdOff)
             pos += 8
             // ShowExtraMoves
-            pos = skipMoveGroup(raw, pos, bb)
+            pos = readMoveGroup(raw, pos, bb, extraIds)
             // SpAtk, SpDef (2 * i32)
             pos += 8
             // SpExtraMoves
-            pos = skipMoveGroup(raw, pos, bb)
+            pos = readMoveGroup(raw, pos, bb, extraIds)
             // Spd, Support, Transform, Type, Vip, isFlyPet, isRidePet (7 * i32)
             val transformOff = pos + 8
             val transform = bb.getInt(transformOff)
@@ -112,6 +159,8 @@ object ConfigTables {
                 transform = transform,
                 realIdOff = realIdOff,
                 transformOff = transformOff,
+                learnMoves = learnIds,
+                extraMoves = extraIds,
             )
         }
         require(pos == scriptEnd) {
@@ -205,5 +254,121 @@ object ConfigTables {
         val pad = (4 - (out.size() and 3)) and 3
         repeat(pad) { out.write(0) }
         return out.toByteArray()
+    }
+
+    fun extractTextAssetScript(raw: ByteArray): Pair<String, ByteArray> {
+        val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        val nlen = bb.getInt(0)
+        val name = if (nlen in 1..(raw.size - 4)) String(raw, 4, nlen, Charsets.UTF_8) else ""
+        val pos = (4 + nlen + 3) and 3.inv()
+        val slen = bb.getInt(pos)
+        val body = raw.copyOfRange(pos + 4, (pos + 4 + slen).coerceAtMost(raw.size))
+        return name to body
+    }
+
+    /**
+     * Parse ConfigPackage/moves.bytes m_Script payload into {skillId -> MoveInfo}.
+     */
+    fun parseMovesScript(data: ByteArray): Map<Int, MoveInfo> {
+        if (data.size < 7 || data[0].toInt() == 0 || data[1].toInt() == 0 || data[2].toInt() == 0) {
+            return emptyMap()
+        }
+        val bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        var pos = 3
+        val cnt = bb.getInt(pos)
+        pos += 4
+        val out = LinkedHashMap<Int, MoveInfo>(cnt.coerceAtLeast(16))
+        for (i in 0 until cnt) {
+            if (pos + 20 > data.size) break
+            val category = bb.getInt(pos + 12)
+            pos += 20
+            // FriendSideEffect
+            if ((data[pos++].toInt() and 0xFF) != 0) {
+                val n = bb.getInt(pos); pos += 4 + n * 4
+            }
+            // FriendSideEffectArg
+            if ((data[pos++].toInt() and 0xFF) != 0) {
+                val n = bb.getInt(pos); pos += 4 + n * 4
+            }
+            val mid = bb.getInt(pos)
+            pos += 16
+            val nlen = bb.getShort(pos).toInt() and 0xFFFF
+            pos += 2
+            val name = String(data, pos, nlen, Charsets.UTF_8)
+            pos += nlen
+            val power = bb.getInt(pos)
+            pos += 8
+            // SideEffect
+            if ((data[pos++].toInt() and 0xFF) != 0) {
+                val n = bb.getInt(pos); pos += 4 + n * 4
+            }
+            // SideEffectArg
+            if ((data[pos++].toInt() and 0xFF) != 0) {
+                val n = bb.getInt(pos); pos += 4 + n * 4
+            }
+            val typeId = bb.getInt(pos + 4)
+            pos += 8
+            val ilen = bb.getShort(pos).toInt() and 0xFFFF
+            pos += 2 + ilen + 4 // info + ordinary
+            out[mid] = MoveInfo(id = mid, name = name, category = category, power = power, typeId = typeId)
+        }
+        return out
+    }
+
+    /**
+     * Parse ConfigPackage/hide_moves.bytes m_Script payload into {petId -> [fifthSkillIds]}.
+     */
+    fun parseHideMovesScript(data: ByteArray): Map<Int, List<Int>> {
+        if (data.size < 6 || data[0].toInt() == 0 || data[1].toInt() == 0) return emptyMap()
+        val bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        var pos = 2
+        val cnt = bb.getInt(pos)
+        pos += 4
+        val byPet = HashMap<Int, MutableList<Int>>()
+        for (i in 0 until cnt) {
+            if (pos + 8 > data.size) break
+            val mid = bb.getInt(pos); pos += 4
+            val l1 = bb.getShort(pos).toInt() and 0xFFFF; pos += 2 + l1
+            val l2 = bb.getShort(pos).toInt() and 0xFFFF; pos += 2 + l2
+            val pid = bb.getInt(pos); pos += 4
+            if (pid > 0 && mid > 0) {
+                byPet.getOrPut(pid) { ArrayList() }.add(mid)
+            }
+        }
+        return byPet
+    }
+
+    /**
+     * Parse ConfigPackage/pet_skin.bytes m_Script payload -> (skinPid(1400000+id) -> monId, skinPid -> name).
+     */
+    fun parsePetSkinScript(data: ByteArray): Pair<Map<Int, Int>, Map<Int, String>> {
+        val skinToMon = HashMap<Int, Int>()
+        val skinNames = HashMap<Int, String>()
+        if (data.size < 6) return skinToMon to skinNames
+        val bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        var pos = 2
+        val cnt = bb.getInt(pos)
+        pos += 4
+        for (i in 0 until cnt) {
+            if (pos + 4 > data.size) break
+            val s1 = bb.getShort(pos).toInt() and 0xFFFF; pos += 2 + s1
+            if (pos + 2 > data.size) break
+            val s2 = bb.getShort(pos).toInt() and 0xFFFF; pos += 2 + s2
+            if (pos + 14 > data.size) break
+            val sid = bb.getInt(pos)
+            val monId = bb.getInt(pos + 8)
+            pos += 12
+            val nlen = bb.getShort(pos).toInt() and 0xFFFF
+            pos += 2
+            if (pos + nlen + 29 > data.size) break
+            val name = String(data, pos, nlen, Charsets.UTF_8)
+            pos += nlen + 1 + 28
+            if (sid > 0 && monId > 0) {
+                val spid = 1400000 + sid
+                skinToMon[spid] = monId
+                if (name.isNotEmpty()) skinNames[spid] = name
+            }
+        }
+        return skinToMon to skinNames
     }
 }

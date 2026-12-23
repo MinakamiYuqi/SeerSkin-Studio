@@ -1,8 +1,8 @@
 {
-  "version": 3,
+  "version": 4,
   "repo": "MinakamiYuqi/SeerSkin-Studio",
   "branch": "main",
-  "updated_at": "2026-12-22",
+  "updated_at": "2026-12-23",
   "categories": [
     {
       "id": "taiwan",
@@ -130,6 +130,336 @@
         "滤镜特效"
       ],
       "summary": "台服海瑟薇未和谐版本，含 1870 处发光滤镜，建议使用部件超清引擎 1.5x 编译。"
+    },
+    {
+      "id": "yinuomei_tw",
+      "title": "伊诺美未和谐（原版）",
+      "original_filename": "伊诺美.swf",
+      "filename": "yinuomei_tw.swf",
+      "preview": "yinuomei_tw.jpg",
+      "category": "taiwan",
+      "category_label": "台服未和谐",
+      "size_bytes": 193643,
+      "sha256": "021ce2ba7705464de2d9b93d738da5111cebc5d8f144fc02efefdc4e9c8cd1ef",
+      "target_pid": "3436",
+      "target_name": "伊诺美",
+      "recommended_zoom": 1.5,
+      "total_frames": 298,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 27
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 119
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 77
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 67
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 176,
+      "morph_count": 3,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 881,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "原版未和谐",
+        "纯矢量",
+        "经典"
+      ],
+      "summary": "经典未和谐原版造型，纯矢量曲线轻量无损，1.5x 编译即达 8K 满血锐度。"
+    },
+    {
+      "id": "dihuangzhiyu_tw",
+      "title": "帝皇之御未和谐（原版）",
+      "original_filename": "帝皇之御.swf",
+      "filename": "dihuangzhiyu_tw.swf",
+      "preview": "dihuangzhiyu_tw.jpg",
+      "category": "taiwan",
+      "category_label": "台服未和谐",
+      "size_bytes": 1703227,
+      "sha256": "a166fb9121610b196d547f427b8786bc48c7e89633a9c2d5775085fa0747e499",
+      "target_pid": "3512",
+      "target_name": "帝皇之御",
+      "recommended_zoom": 1.5,
+      "total_frames": 348,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 27
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 158
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 90
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 65
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 272,
+      "morph_count": 3,
+      "bitmap_count": 21,
+      "sound_count": 0,
+      "filter_hits": 2720,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "原版未和谐",
+        "矢量+贴图",
+        "经典"
+      ],
+      "summary": "人气神宠帝皇之御未和谐原版造型，完整保留经典立绘与全套技能动作。"
+    },
+    {
+      "id": "xingyuzhihun_tw",
+      "title": "星域之魂未和谐（原版）",
+      "original_filename": "星域之魂.swf",
+      "filename": "xingyuzhihun_tw.swf",
+      "preview": "xingyuzhihun_tw.jpg",
+      "category": "taiwan",
+      "category_label": "台服未和谐",
+      "size_bytes": 203089,
+      "sha256": "94dc2333dff72f9deab4ed24e50a2e46db0041e12fc56fc5665b07237888df9a",
+      "target_pid": "3430",
+      "target_name": "星域之魂",
+      "recommended_zoom": 1.5,
+      "total_frames": 328,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 27
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 135
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 92
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 66
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 226,
+      "morph_count": 3,
+      "bitmap_count": 0,
+      "sound_count": 0,
+      "filter_hits": 1842,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "原版未和谐",
+        "纯矢量",
+        "经典"
+      ],
+      "summary": "星域之魂未和谐纯矢量原版，仅 198 KB 极速转换，轮廓光效通透锐利。"
+    },
+    {
+      "id": "moyankaixi_tw",
+      "title": "暗魇圣瞳·魔眼凯兮未和谐（原版）",
+      "original_filename": "暗魔圣瞳 魔眼凯兮.swf",
+      "filename": "moyankaixi_tw.swf",
+      "preview": "moyankaixi_tw.jpg",
+      "category": "taiwan",
+      "category_label": "台服未和谐",
+      "size_bytes": 2490229,
+      "sha256": "25ad20794106802486ea234fe06adf34efe3eab35833ae9ef94b8f2b87e70244",
+      "target_pid": "3263",
+      "target_name": "暗魇圣瞳·魔眼凯兮",
+      "recommended_zoom": 1.5,
+      "total_frames": 260,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 26
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 70
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 101
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 55
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 141,
+      "morph_count": 1,
+      "bitmap_count": 19,
+      "sound_count": 0,
+      "filter_hits": 304,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "原版未和谐",
+        "矢量+贴图",
+        "经典"
+      ],
+      "summary": "暗魇圣瞳·魔眼凯兮未和谐原版，完整还原暗系女神原貌与技能特效。"
+    },
+    {
+      "id": "oudenairui_tw",
+      "title": "欧德奈瑞未和谐（原版）",
+      "original_filename": "欧德泰瑞.swf",
+      "filename": "oudenairui_tw.swf",
+      "preview": "oudenairui_tw.jpg",
+      "category": "taiwan",
+      "category_label": "台服未和谐",
+      "size_bytes": 1326151,
+      "sha256": "cf4f970c5e32c0bfe31f85190462a8801441a4735497e6c34d05fb62e9931875",
+      "target_pid": "3340",
+      "target_name": "欧德奈瑞",
+      "recommended_zoom": 1.5,
+      "total_frames": 296,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 24
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 125
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 81
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 58
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 186,
+      "morph_count": 1,
+      "bitmap_count": 9,
+      "sound_count": 0,
+      "filter_hits": 711,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "原版未和谐",
+        "矢量+贴图",
+        "经典"
+      ],
+      "summary": "欧德奈瑞未和谐原版造型，矢量细节饱满，一键还原旧版经典形象。"
+    },
+    {
+      "id": "panduola_tw",
+      "title": "灾厄王妃潘多拉未和谐（原版）",
+      "original_filename": "灾厄王妃 潘多拉.swf",
+      "filename": "panduola_tw.swf",
+      "preview": "panduola_tw.jpg",
+      "category": "taiwan",
+      "category_label": "台服未和谐",
+      "size_bytes": 3171048,
+      "sha256": "0af269c22ee843b8086b37355f386886054757c10a8694788803759f09da7a33",
+      "target_pid": "2965",
+      "target_name": "灾厄王妃潘多拉",
+      "recommended_zoom": 1.5,
+      "total_frames": 354,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 30
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 154
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 97
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 65
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 245,
+      "morph_count": 3,
+      "bitmap_count": 52,
+      "sound_count": 0,
+      "filter_hits": 2302,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "原版未和谐",
+        "矢量+贴图",
+        "经典"
+      ],
+      "summary": "灾厄王妃潘多拉未和谐原版，华丽暗紫裙摆与全套技能动作完整保留。"
     },
     {
       "id": "chongsheng_ziyi",

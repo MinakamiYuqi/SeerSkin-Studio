@@ -10,12 +10,15 @@ import json
 import os
 import secrets
 import subprocess
+import sys
 import threading
+import time
 import traceback
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from core import anim_preview as anim_p
+from core import app_updater as app_upd
 from core import atlas_parts as ap
 from core import builtin_skins as bskins
 from core import community_swf as cswf
@@ -54,6 +57,9 @@ class StudioController:
         self._cswf_dl_queue: List[str] = []
         self._cswf_dl_send_to_workshop: bool = False
         self._allowed_preview_audio: set[str] = set()
+        self._allowed_preview_video: set[str] = set()
+        self._last_update_info: Optional[Dict[str, Any]] = None
+        self.updater = app_upd.UpdateDownloadManager(self.engine.data_root, log=self.log)
         self._log_lock = threading.Lock()
         self._logs: deque[Tuple[int, str]] = deque(maxlen=500)
         self._log_seq = 0
@@ -195,7 +201,8 @@ class StudioController:
 
         return {
             "app_name": "SeerSkin Studio",
-            "version": "1.6.0",
+            "version": app_upd.APP_VERSION,
+            "is_frozen_exe": bool(getattr(sys, "frozen", False)),
             "browser_mode": bool(self.browser_mode),
             "game_root": self.game_root,
             "game_root_valid": valid,
@@ -208,6 +215,7 @@ class StudioController:
             "battle_video_audio": vid_audio,
             "inactive_count": inactive_count,
             "auto_reapply_on_startup": bool(self._config.get("auto_reapply_on_startup", True)),
+            "auto_check_update": bool(self._config.get("auto_check_update", True)),
             "presets": self.engine.load_presets(),
             "swap_plan": self.engine.load_swap_plan(),
             "theme": self._config.get("theme", "dark"),
@@ -667,6 +675,7 @@ class StudioController:
         skin_pid = payload.get("skin_pid")
         head_target = payload.get("head_target") or None
         sync_head = bool(payload.get("sync_head", True))
+        inherit_moves = bool(payload.get("inherit_moves", True))
         pair_transform = bool(payload.get("pair_transform", False))
         target_transform_pid = str(payload.get("target_transform_pid", "")).strip()
         skin_transform_pid = str(payload.get("skin_transform_pid", "")).strip()
@@ -682,6 +691,7 @@ class StudioController:
                     self.game_root,
                     items,
                     sync_head=sync_head,
+                    inherit_moves=inherit_moves,
                     custom_head_png_bytes=custom_head_bytes,
                     log=self.log,
                 ),
@@ -787,8 +797,9 @@ class StudioController:
 
     def api_pet_anim_data(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         pid = payload.get("pid")
+        use_official = bool(payload.get("official_backup", False))
         return anim_p.extract_pet_animation_data(
-            self.game_root, pid, data_root=self.engine.data_root
+            self.game_root, pid, data_root=self.engine.data_root, use_official_backup=use_official
         )
 
     def api_pet_export_gif(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1140,6 +1151,12 @@ class StudioController:
                 tpid = str(item.get("target_pid", ""))
                 if tpid and tpid not in active_pids:
                     plan_missing.append(item)
+
+        if is_startup and not ge.detect_running_game_process():
+            try:
+                sfx.rotate_appear_voice_pools(self.game_root, self.engine.data_root, log=self.log)
+            except Exception:
+                pass
 
         total_inactive = len(inactive_pets) + len(inactive_extra) + len(plan_missing) + inactive_sfx
         if only_inactive and total_inactive == 0:
@@ -2839,7 +2856,15 @@ class StudioController:
         chosen = self._tk_dialog("file", filetypes=fts, title=title)
         if chosen and kind == "audio":
             self._allowed_preview_audio.add(os.path.abspath(chosen).lower())
+        elif chosen and kind == "mp4":
+            self._allowed_preview_video.add(os.path.abspath(chosen).lower())
         return {"path": chosen or ""}
+
+    def api_skill_fx_preview_profile(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pet_id", "") or "").strip()
+        if not ge.is_valid_game_root(self.game_root):
+            raise sfx.SkillFxError("请先在顶栏选择有效的 NewSeer 游戏目录")
+        return sfx.get_pet_preview_profile(self.game_root, self.engine.data_root, pid)
 
     def api_skill_fx_reload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         force = bool(payload.get("force", False))
@@ -2957,14 +2982,27 @@ class StudioController:
         trig = int(payload.get("trigger_frame", 0) or 0)
         enable_audio = bool(payload.get("enable_audio", True))
         video_speed = float(payload.get("video_speed", 1.0) or 1.0)
+        extra_audio_path = str(payload.get("extra_audio_path", "") or "").strip()
+        audio_delay_sec = float(payload.get("audio_delay_sec", 0.0) or 0.0)
+        keep_orig_audio = bool(payload.get("keep_orig_audio", True))
         appear_voice_path = str(payload.get("appear_voice_path", "") or "").strip()
+        appear_voice_pool = payload.get("appear_voice_pool") or []
+        rotate_appear_on_startup = bool(payload.get("rotate_appear_on_startup", False))
         bind_signboard_voices = payload.get("bind_signboard_voices") or []
         signboard_title = str(payload.get("signboard_title", "") or "").strip()
 
         def _do():
             eff_mp4_path = (
-                spv.render_speed_adjusted_mp4(mp4_path, self.engine.data_root, video_speed, log=self.log)
-                if abs(video_speed - 1.0) >= 0.02
+                spv.render_speed_adjusted_mp4(
+                    mp4_path,
+                    self.engine.data_root,
+                    video_speed,
+                    extra_audio_path=extra_audio_path,
+                    audio_delay_sec=audio_delay_sec,
+                    keep_orig_audio=keep_orig_audio,
+                    log=self.log,
+                )
+                if (abs(video_speed - 1.0) >= 0.02 or (extra_audio_path and os.path.isfile(extra_audio_path)))
                 else mp4_path
             )
             bound_results: List[Dict[str, Any]] = []
@@ -3000,7 +3038,7 @@ class StudioController:
                     enable_audio=enable_audio if idx == 0 else False,
                     log=self.log,
                 )
-                # Optional: also inject selected battle appear voice (3D battle-only gated)
+                # Optional: also inject selected battle appear voice (3D battle-only gated + optional startup rotation pool)
                 if appear_voice_path and os.path.isfile(appear_voice_path):
                     sfx.install_pet_multi_skill_voices(
                         self.game_root,
@@ -3008,6 +3046,8 @@ class StudioController:
                         pid,
                         appear_audio_path=appear_voice_path,
                         category_audio_paths={},
+                        appear_voice_pool=appear_voice_pool if isinstance(appear_voice_pool, list) else None,
+                        rotate_appear_on_startup=rotate_appear_on_startup,
                         battle_only_appear=True,
                         trim_silence=True,
                         log=self.log,
@@ -3050,6 +3090,90 @@ class StudioController:
         out_name = str(payload.get("output_name", "") or "").strip()
         res = spv.extract_swf_video_to_mp4(swf_path, self.engine.data_root, output_name=out_name, log=self.log)
         return {"cancelled": False, "result": res}
+
+    def api_set_auto_check_update(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self._config["auto_check_update"] = bool(payload.get("enabled", True))
+        self._save_config()
+        return {"state": self.get_state()}
+
+    def api_update_check(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        silent = bool(payload.get("silent", False))
+        try:
+            info = app_upd.check_for_update(current_version=app_upd.APP_VERSION)
+            self._last_update_info = info
+            if info.get("has_update"):
+                self.log(
+                    f"[更新检测] 发现新版本 v{info['latest_version']}（当前 v{info['current_version']}，节点：{info.get('source_label')}），可在「官方体检 & 设置」或公告中按需下载"
+                )
+            elif not silent:
+                self.log(f"[更新检测] 当前已是最新版本 v{info['current_version']}（节点：{info.get('source_label')}）")
+            return info
+        except Exception as exc:
+            if not silent:
+                self.log(f"[更新检测] {exc}")
+            return {
+                "ok": False,
+                "current_version": app_upd.APP_VERSION,
+                "latest_version": app_upd.APP_VERSION,
+                "has_update": False,
+                "error": str(exc),
+                "is_frozen_exe": bool(getattr(sys, "frozen", False)),
+            }
+
+    def api_update_download_start(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        info = self._last_update_info
+        if not info or not info.get("ok"):
+            info = app_upd.check_for_update(current_version=app_upd.APP_VERSION)
+            self._last_update_info = info
+        return self.updater.start_download(info)
+
+    def api_update_download_status(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.updater.get_status()
+
+    def api_update_download_cancel(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.updater.cancel()
+
+    def api_update_open_folder(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        st = self.updater.get_status()
+        saved = st.get("saved_path") or ""
+        if saved and os.path.isfile(saved):
+            try:
+                subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(saved)])
+                return {"opened": saved}
+            except Exception:
+                pass
+        d = app_upd.updates_dir(self.engine.data_root)
+        os.startfile(d)
+        return {"opened": d}
+
+    def api_update_open_url(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = str(payload.get("url", "") or "").strip()
+        if not url.startswith("https://"):
+            raise app_upd.UpdaterError("无效的下载链接")
+        import webbrowser
+
+        webbrowser.open(url)
+        return {"opened": url}
+
+    def api_update_apply_restart(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        st = self.updater.get_status()
+        saved = st.get("saved_path") or ""
+        res = app_upd.apply_downloaded_exe_and_restart(saved)
+        self.log("[在线更新] 已安排自动替换新版并重启，软件即将关闭...")
+
+        def _exit_soon():
+            time.sleep(0.4)
+            self.shutdown_event.set()
+            if self.window is not None:
+                try:
+                    self.window.destroy()
+                except Exception:
+                    pass
+            time.sleep(0.6)
+            os._exit(0)
+
+        threading.Thread(target=_exit_soon, daemon=True).start()
+        return res
 
     def dispatch(self, method: str, payload: Dict[str, Any]) -> Any:
         fn = getattr(self, f"api_{method}", None)
@@ -3110,6 +3234,7 @@ def start_local_server(
                 "/static/sumo_studio.js",
                 "/static/littlehero_studio.js",
                 "/static/swf_studio.js",
+                "/static/battle_sim_preview.js",
                 "/static/skill_fx_studio.js",
                 "/static/pet_anim_hd.js",
                 "/static/pet_picker.js",
@@ -3133,6 +3258,10 @@ def start_local_server(
                     ),
                     "/static/swf_studio.js": (
                         "swf_studio.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/battle_sim_preview.js": (
+                        "battle_sim_preview.js",
                         "application/javascript; charset=utf-8",
                     ),
                     "/static/skill_fx_studio.js": (
@@ -3329,6 +3458,7 @@ def start_local_server(
                 ap_raw = (qs.get("path") or [""])[0].strip()
                 swf_dir_abs = os.path.abspath(swfc.swf_custom_dir(ctrl.engine.data_root)).lower()
                 sp_dir_abs = os.path.abspath(spv.seerplan_cache_dir(ctrl.engine.data_root)).lower()
+                sfx_cache_abs = os.path.abspath(sfx.skill_fx_cache_dir(ctrl.engine.data_root)).lower()
                 if not ap_raw:
                     self.send_error(HTTPStatus.BAD_REQUEST, "Missing path")
                     return
@@ -3337,6 +3467,7 @@ def start_local_server(
                 allowed = (
                     ap_low.startswith(swf_dir_abs + os.sep)
                     or ap_low.startswith(sp_dir_abs + os.sep)
+                    or ap_low.startswith(sfx_cache_abs + os.sep)
                     or ap_low in ctrl._allowed_preview_audio
                 )
                 if not allowed or not os.path.isfile(ap_abs):
@@ -3357,6 +3488,149 @@ def start_local_server(
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(wav_b)
+                return
+
+            if path.startswith("/api/skill_fx/live_appear_audio/"):
+                pid_s = unquote(path[len("/api/skill_fx/live_appear_audio/") :]).strip("/")
+                if not pid_s.isdigit():
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid pet id")
+                    return
+                try:
+                    wav_b = sfx.extract_installed_pet_appear_wav(ctrl.game_root, pid_s)
+                except Exception:
+                    wav_b = None
+                if not wav_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(wav_b)
+                return
+
+            if path.startswith("/api/skill_fx/live_skill_audio/"):
+                sid_s = unquote(path[len("/api/skill_fx/live_skill_audio/") :]).strip("/")
+                if not sid_s.isdigit():
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid skill id")
+                    return
+                try:
+                    wav_b = sfx.extract_installed_skill_voice_wav(ctrl.game_root, int(sid_s))
+                except Exception:
+                    wav_b = None
+                if not wav_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(wav_b)
+                return
+
+            if path.startswith("/api/skill_fx/live_video/"):
+                rest = unquote(path[len("/api/skill_fx/live_video/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2 or not segs[0].isdigit():
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid live_video path")
+                    return
+                try:
+                    mp4_b = sfx.extract_installed_pet_video_mp4(ctrl.game_root, segs[0], segs[1])
+                except Exception:
+                    mp4_b = None
+                if not mp4_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                total = len(mp4_b)
+                rng = self.headers.get("Range", "").strip()
+                start, end, partial = 0, total - 1, False
+                if rng.startswith("bytes="):
+                    try:
+                        s_part, e_part = rng[6:].split("-", 1)
+                        if s_part:
+                            start = int(s_part)
+                        if e_part:
+                            end = min(total - 1, int(e_part))
+                        if start <= end < total:
+                            partial = True
+                    except Exception:
+                        partial = False
+                chunk = mp4_b[start : end + 1] if partial else mp4_b
+                self.send_response(HTTPStatus.PARTIAL_CONTENT if partial else HTTPStatus.OK)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(chunk)))
+                if partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+                return
+
+            if path == "/api/skill_fx/local_video":
+                qs = parse_qs(urlparse(self.path).query)
+                vp_raw = (qs.get("path") or [""])[0].strip()
+                if not vp_raw:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Missing path")
+                    return
+                vp_abs = os.path.abspath(vp_raw)
+                vp_low = vp_abs.lower()
+                sp_dir_abs = os.path.abspath(spv.seerplan_cache_dir(ctrl.engine.data_root)).lower()
+                sfx_cache_abs = os.path.abspath(sfx.skill_fx_cache_dir(ctrl.engine.data_root)).lower()
+                allowed = (
+                    vp_low.startswith(sp_dir_abs + os.sep)
+                    or vp_low.startswith(sfx_cache_abs + os.sep)
+                    or vp_low in ctrl._allowed_preview_video
+                )
+                if not allowed or not os.path.isfile(vp_abs):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                total = os.path.getsize(vp_abs)
+                rng = self.headers.get("Range", "").strip()
+                start, end, partial = 0, total - 1, False
+                if rng.startswith("bytes="):
+                    try:
+                        s_part, e_part = rng[6:].split("-", 1)
+                        if s_part:
+                            start = int(s_part)
+                        if e_part:
+                            end = min(total - 1, int(e_part))
+                        if start <= end < total:
+                            partial = True
+                    except Exception:
+                        partial = False
+                length = (end - start + 1) if partial else total
+                with open(vp_abs, "rb") as f:
+                    if partial:
+                        f.seek(start)
+                        chunk = f.read(length)
+                    else:
+                        chunk = f.read()
+                self.send_response(HTTPStatus.PARTIAL_CONTENT if partial else HTTPStatus.OK)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(chunk)))
+                if partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
                 return
 
             if path.startswith("/api/skill_fx/signboard_audio/"):
@@ -3939,6 +4213,8 @@ def start_local_server(
                 swfc.SwfCompilerError,
                 cswf.CommunitySwfError,
                 sfx.SkillFxError,
+                spv.SeerPlanVideoError,
+                app_upd.UpdaterError,
             ) as e:
                 ctrl.log(f"[错误] {e}")
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": str(e)})
