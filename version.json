@@ -1,19 +1,20 @@
 {
-  "pc_version": "1.6.4",
+  "pc_version": "1.6.5",
   "android_version": "1.6.4",
-  "tag": "v1.6.4",
+  "tag": "v1.6.5",
   "released_at": "2026-12-24",
   "pc_exe_name": "SeerSkinStudio.exe",
-  "pc_exe_size": 31667518,
-  "pc_exe_sha256": "cdc17a967e00477872fd3e6f7ef531210cca42fbd813cd515cf00310035d0499",
+  "pc_exe_size": 31802676,
+  "pc_exe_sha256": "4c5172e29aa8d08cb8adec739d156ec81c0ffef2120f3c388c7399717501c341",
   "android_apk_name": "SeerSkinStudio-Android-v1.6.4.apk",
   "android_apk_size": 27348967,
   "android_apk_sha256": "28da8a3008723a3aacf7a019399b56d3e39050a566022b877b81ee3cfb847ccb",
-  "release_url": "https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/tag/v1.6.4",
+  "release_url": "https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/tag/v1.6.5",
   "highlights": [
-    "彻底修复经典皮肤与模型复用皮肤（如 #1400847 艾丽娅复用 #3403、#1400840 星际领航员·艾欧丽娅复用 #1400812 等无独立 ppets_* 包的皮肤）绑定大招视频、登场语音与实机预览报错问题，自动沿 RealId 穿透挂载并零冗余注册多路径视频别名",
-    "选源模型（如 #1400812 / #3403）亦自动合并列出所有共用该模型的真实精灵技能（带 [复用·精灵名] 标注），不管选皮肤还是源模型都能一步绑对大招且与本体大招互不覆盖",
-    "打通自由换肤与自制 SWF 装入本体/皮肤时按真实目标精灵动态绑定最新第五技能，并支持共享模型包单条外科手术式还原与 100% 字节级复原"
+    "新增「🔮 刻印贴图 & 品质」工坊：覆盖 3,848 枚刻印（自定义贴图/官方互换、可视化 6 档品质选择弹窗、同名多 ID 自动同步、7 档品质底框自定义）",
+    "新增「🎵 首页 · 大厅 & BGM」工坊：支持 3 套主页动态背景（默认背景 / 悦动星辰 / 古堡晚宴）自定义 16:9 高清壁纸、官方背景互换及专属 BGM（MSS_BGM_1/2/3）与全游戏 970 首 BGM 试听替换，另含登录动态 MP4、LOGO 与加载动画定制",
+    "新增「⚔️ 对战界面换肤」工坊：支持实机生效的 Scene_SC_PVE 对战背景 2D 高清壁纸/3D 天空盒替换、常用战斗 UI 快捷替换，并内置 214 个精灵专属头像框（204 个关联具体精灵）、346 个专属印记 Buff 与 157 个通用战斗特效图标自定义",
+    "新增四层智能缓存引擎（清单缓存 + 内存 LRU + 磁盘按包哈希持久化 + 浏览器长缓存），翻页秒开且周更出新素材自动刷新；重构 PC 在线更新为同级目录直下 + wscript.exe 零黑窗安全自替换，公告页新增滚动条与水友 QQ 群号 815984663"
   ],
   "android_highlights": [
     "彻底修复经典/复用皮肤（如 #1400847、#1400840 等无独立 ppets_* 包的皮肤）绑定大招报错，自动沿 RealId 穿透挂载并零冗余注册多路径视频别名",

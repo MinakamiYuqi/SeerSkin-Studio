@@ -105,6 +105,7 @@ def main() -> None:
     _set_win_app_id()
     parser = argparse.ArgumentParser(description="SeerSkin Studio - 免费开源赛尔号换肤与自制皮肤工作台")
     parser.add_argument("--browser", action="store_true", help="使用系统默认浏览器打开界面")
+    parser.add_argument("--headless", action="store_true", help="仅启动本地 HTTP 服务，不打开桌面窗口或浏览器（用于自动化验收）")
     parser.add_argument("--port", type=int, default=0, help="指定本地监听端口（默认随机空闲端口）")
     parser.add_argument("--game", type=str, default="", help="指定游戏根目录（如测试用副本目录）")
     parser.add_argument("--data", type=str, default="", help="指定备份与数据目录")
@@ -113,6 +114,15 @@ def main() -> None:
 
     if not args.keep_console and not args.browser:
         _hide_console_if_owned()
+
+    # Clean up any leftover `.exe.old` from a previous silent self-update
+    if getattr(sys, "frozen", False):
+        old_bak = os.path.abspath(sys.executable) + ".old"
+        if os.path.isfile(old_bak):
+            try:
+                os.remove(old_bak)
+            except OSError:
+                pass
 
     ctrl = StudioController(
         data_root=args.data or None,
@@ -132,6 +142,12 @@ def main() -> None:
         use_browser = True
 
     try:
+        if args.headless:
+            ctrl.browser_mode = True
+            while not ctrl.shutdown_event.is_set():
+                time.sleep(0.2)
+            return
+
         if not use_browser:
             try:
                 import webview

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import struct
+import threading
 import zlib
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
@@ -275,12 +276,36 @@ def locate_current_manifest(game_root: str, package: str) -> Tuple[str, str, str
     return version, mp, hp
 
 
+_MANIFEST_CACHE_LOCK = threading.Lock()
+_MANIFEST_CACHE: Dict[Tuple[str, int, int, str], Tuple[str, str, str, bytes, ParsedManifest]] = {}
+
+
 def load_package_manifest(game_root: str, package: str) -> Tuple[str, str, str, bytes, ParsedManifest]:
     version, mp, hp = locate_current_manifest(game_root, package)
+    st = os.stat(mp)
+    hp_sig = ""
+    if os.path.isfile(hp):
+        try:
+            with open(hp, "rb") as hf:
+                hp_sig = hf.read(64).decode("ascii", errors="ignore").strip()
+        except OSError:
+            pass
+    ckey = (os.path.abspath(mp), st.st_mtime_ns, st.st_size, hp_sig)
+    with _MANIFEST_CACHE_LOCK:
+        hit = _MANIFEST_CACHE.get(ckey)
+        if hit is not None:
+            return hit
     with open(mp, "rb") as f:
         raw = f.read()
     manifest = parse_manifest_bytes(raw)
-    return version, mp, hp, raw, manifest
+    res = (version, mp, hp, raw, manifest)
+    with _MANIFEST_CACHE_LOCK:
+        # Evict any older cached entries for the same manifest path
+        stale_keys = [k for k in _MANIFEST_CACHE.keys() if k[0] == ckey[0] and k != ckey]
+        for sk in stale_keys:
+            _MANIFEST_CACHE.pop(sk, None)
+        _MANIFEST_CACHE[ckey] = res
+    return res
 
 
 def bundle_cache_paths(cache_dir: str, fhash: str) -> Tuple[str, str, str]:

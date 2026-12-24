@@ -24,6 +24,8 @@ from core import builtin_skins as bskins
 from core import community_swf as cswf
 from core import game_env as ge
 from core import littlehero_studio as lhs
+from core import media_ui_studio as mus
+from core import mintmark_studio as mms
 from core import modes_catalog as mc
 from core import modes_engine as me
 from core import seerplan_videos as spv
@@ -212,6 +214,8 @@ class StudioController:
             "active_record_count": len(active_swaps),
             "extra_swaps": extra_swaps,
             "skill_fx_entries": skill_fx_entries,
+            "mintmark_entries": mms.load_mintmark_state(self.engine.data_root).get("entries") or [],
+            "media_ui_entries": mus.load_media_ui_state(self.engine.data_root).get("entries") or [],
             "battle_video_audio": vid_audio,
             "inactive_count": inactive_count,
             "auto_reapply_on_startup": bool(self._config.get("auto_reapply_on_startup", True)),
@@ -1063,6 +1067,14 @@ class StudioController:
 
     def api_restore_all(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         def _do():
+            r_mm = None
+            if mms.load_mintmark_state(self.engine.data_root).get("entries"):
+                r_mm = mms.restore_mintmark_entry(self.game_root, self.engine.data_root, entry_id=None, log=self.log)
+            r_media = None
+            if mus.load_media_ui_state(self.engine.data_root).get("entries"):
+                r_media = mus.restore_media_ui_entry(
+                    self.game_root, self.engine.data_root, entry_id=None, preserve_battle_audio=False, log=self.log
+                )
             r_sfx = None
             sfx_st = sfx.load_skill_fx_state(self.engine.data_root)
             if (sfx_st.get("entries") or []) or sfx_st.get("battle_video_audio"):
@@ -1070,7 +1082,7 @@ class StudioController:
             r_extra = self.modes.restore_all(self.game_root, log=self.log)
             r_pet = self.engine.restore(self.game_root, log=self.log)
             return {
-                "result": {"pet": r_pet, "extra": r_extra, "skill_fx": r_sfx},
+                "result": {"pet": r_pet, "extra": r_extra, "skill_fx": r_sfx, "mintmark": r_mm, "media_ui": r_media},
                 "state": self.get_state(),
             }
 
@@ -3171,7 +3183,7 @@ class StudioController:
                 return {"opened": saved}
             except Exception:
                 pass
-        d = app_upd.updates_dir(self.engine.data_root)
+        d = app_upd.resolve_download_dir(self.engine.data_root)
         os.startfile(d)
         return {"opened": d}
 
@@ -3203,6 +3215,402 @@ class StudioController:
 
         threading.Thread(target=_exit_soon, daemon=True).start()
         return res
+
+    # ------------------------------------------------------------------
+    # Mintmark Studio (Icons, Quality/Rarity Tiers & Quality Frames)
+    # ------------------------------------------------------------------
+    def api_mm_list(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        rar = payload.get("rarity")
+        tcode = payload.get("type_code")
+        return mms.list_mintmarks(
+            self.game_root,
+            self.engine.data_root,
+            query=str(payload.get("query") or ""),
+            rarity=int(rar) if (rar is not None and str(rar) != "") else None,
+            type_code=int(tcode) if (tcode is not None and str(tcode) != "") else None,
+            only_modified=bool(payload.get("only_modified", False)),
+            limit=int(payload.get("limit") or 80),
+            offset=int(payload.get("offset") or 0),
+        )
+
+    def api_mm_replace_icon(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        t_id = int(payload.get("target_mark_id") or 0)
+        s_id = int(payload.get("source_mark_id") or 0)
+        raw_extra = payload.get("extra_mark_ids") or []
+        extra_ids = [int(x) for x in raw_extra if str(x).strip().isdigit()] if isinstance(raw_extra, list) else []
+        img_path = str(payload.get("image_path") or "").strip()
+        png_bytes = None
+        label = str(payload.get("label") or "").strip()
+        if img_path:
+            if not os.path.isfile(img_path):
+                raise mms.MintmarkError(f"图片文件不存在: {img_path}")
+            with open(img_path, "rb") as f:
+                png_bytes = f.read()
+            if not label:
+                label = os.path.basename(img_path)
+        return self._run_exclusive(
+            lambda: {
+                "result": mms.replace_mintmark_icon(
+                    self.game_root,
+                    self.engine.data_root,
+                    t_id,
+                    png_bytes=png_bytes,
+                    source_mark_id=s_id if s_id > 0 else None,
+                    extra_mark_ids=extra_ids or None,
+                    label=label,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_mm_export_icon(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        mid = int(payload.get("mark_id") or 0)
+        png_b = mms.extract_mintmark_icon_png(self.game_root, mid)
+        out_dir = os.path.join(self.engine.data_root, "exports", "mintmark_icons")
+        os.makedirs(out_dir, exist_ok=True)
+        out_p = os.path.join(out_dir, f"mintmark_{mid}.png")
+        ge.atomic_write_bytes(out_p, png_b)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(out_p)])
+        except Exception:
+            pass
+        self.log(f"[刻印导出] 已导出刻印 #{mid} 原图 -> {out_p}")
+        return {"path": out_p}
+
+    def api_mm_set_rarity(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw_ids = payload.get("mark_ids") or []
+        if not isinstance(raw_ids, list):
+            raw_ids = [raw_ids]
+        ids = [int(x) for x in raw_ids if str(x).strip().isdigit()]
+        new_r = int(payload.get("new_rarity", 5))
+        return self._run_exclusive(
+            lambda: {
+                "result": mms.set_mintmark_rarity(
+                    self.game_root, self.engine.data_root, ids, new_r, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_mm_replace_frame(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        sname = str(payload.get("sprite") or "").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        if not img_path or not os.path.isfile(img_path):
+            raise mms.MintmarkError("请选择有效的品质底框图片文件")
+        with open(img_path, "rb") as f:
+            png_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": mms.replace_quality_frame(
+                    self.game_root,
+                    self.engine.data_root,
+                    sname,
+                    png_b,
+                    label=os.path.basename(img_path),
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_mm_export_frame(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        sname = str(payload.get("sprite") or "").strip()
+        png_b = mms.extract_quality_frame_png(self.game_root, sname)
+        out_dir = os.path.join(self.engine.data_root, "exports", "mintmark_frames")
+        os.makedirs(out_dir, exist_ok=True)
+        out_p = os.path.join(out_dir, f"{sname}.png")
+        ge.atomic_write_bytes(out_p, png_b)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(out_p)])
+        except Exception:
+            pass
+        self.log(f"[底框导出] 已导出品质底框 {sname} -> {out_p}")
+        return {"path": out_p}
+
+    def api_mm_restore(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        eid = payload.get("entry_id")
+        eid = str(eid).strip() if eid else None
+        return self._run_exclusive(
+            lambda: {
+                "result": mms.restore_mintmark_entry(
+                    self.game_root, self.engine.data_root, entry_id=eid, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # Media, Startup/Login, BGM & Battle/Lobby UI Studio
+    # ------------------------------------------------------------------
+    def api_media_startup_overview(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return mus.get_startup_overview(self.game_root, self.engine.data_root)
+
+    def api_media_replace_startup_video(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        slots = payload.get("slot_ids") or ["login_v25", "login_startup", "login_def1"]
+        mp4_path = str(payload.get("mp4_path") or "").strip()
+        enable_audio = bool(payload.get("enable_audio", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.replace_startup_video(
+                    self.game_root,
+                    self.engine.data_root,
+                    slots,
+                    mp4_path,
+                    enable_audio=enable_audio,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_media_replace_startup_image(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        slot_id = str(payload.get("slot_id") or "").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        if not img_path or not os.path.isfile(img_path):
+            raise mus.MediaUiError("请选择有效的 PNG/JPG 图片文件")
+        with open(img_path, "rb") as f:
+            png_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.replace_startup_image(
+                    self.game_root,
+                    self.engine.data_root,
+                    slot_id,
+                    png_b,
+                    label=os.path.basename(img_path),
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_media_export_startup_image(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        slot_id = str(payload.get("slot_id") or "").strip()
+        png_b = mus.extract_startup_image_png(self.game_root, slot_id)
+        out_dir = os.path.join(self.engine.data_root, "exports", "startup_ui")
+        os.makedirs(out_dir, exist_ok=True)
+        out_p = os.path.join(out_dir, f"{slot_id}.png")
+        ge.atomic_write_bytes(out_p, png_b)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(out_p)])
+        except Exception:
+            pass
+        self.log(f"[启动图导出] 已导出 {slot_id} 原图 -> {out_p}")
+        return {"path": out_p}
+
+    def api_media_bgm_list(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return mus.list_game_bgms(
+            self.game_root,
+            self.engine.data_root,
+            query=str(payload.get("query") or ""),
+            only_featured=bool(payload.get("only_featured", False)),
+            only_modified=bool(payload.get("only_modified", False)),
+            limit=int(payload.get("limit") or 100),
+        )
+
+    def api_media_replace_bgm(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bundles = payload.get("bundles") or []
+        if isinstance(bundles, str):
+            bundles = [bundles]
+        audio_path = str(payload.get("audio_path") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.replace_bgm_audio(
+                    self.game_root, self.engine.data_root, bundles, audio_path, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_media_ui_inspect(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pack_id = str(payload.get("pack_id") or "battle").strip()
+        return mus.inspect_ui_pack(
+            self.game_root,
+            self.engine.data_root,
+            pack_id,
+            query=str(payload.get("query") or ""),
+            group=str(payload.get("group") or ""),
+        )
+
+    def api_media_ui_replace(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pack_id = str(payload.get("pack_id") or "battle").strip()
+        item_name = str(payload.get("item") or "").strip()
+        extra_items = payload.get("extra_items") or []
+        if not isinstance(extra_items, list):
+            extra_items = []
+        fit_mode = str(payload.get("fit_mode") or "stretch").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        if not img_path or not os.path.isfile(img_path):
+            raise mus.MediaUiError("请选择有效的替换图片文件")
+        with open(img_path, "rb") as f:
+            png_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.replace_ui_pack_item(
+                    self.game_root,
+                    self.engine.data_root,
+                    pack_id,
+                    item_name,
+                    png_b,
+                    extra_items=[str(x) for x in extra_items if x],
+                    fit_mode=fit_mode,
+                    label=os.path.basename(img_path),
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_media_battle_effects_inspect(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pack_id = str(payload.get("pack_id") or "headframe").strip()
+        pet_name_map: Dict[int, str] = {}
+        try:
+            for c in self.engine.get_monster_catalog(self.game_root):
+                cid = str(c.get("id") or "")
+                if cid.isdigit():
+                    pet_name_map[int(cid)] = str(c.get("name") or "")
+        except Exception:
+            pass
+        return mus.inspect_battle_effects_pack(
+            self.game_root,
+            self.engine.data_root,
+            pack_id,
+            pet_name_map=pet_name_map,
+            query=str(payload.get("query") or ""),
+            only_with_pet=bool(payload.get("only_with_pet", False)),
+            only_modified=bool(payload.get("only_modified", False)),
+            limit=int(payload.get("limit") or 80),
+            offset=int(payload.get("offset") or 0),
+        )
+
+    def api_media_ui_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pack_id = str(payload.get("pack_id") or "battle").strip()
+        item_name = str(payload.get("item") or "").strip()
+        png_b = mus.extract_ui_pack_item_png(self.game_root, pack_id, item_name)
+        out_dir = os.path.join(self.engine.data_root, "exports", f"ui_{pack_id}")
+        os.makedirs(out_dir, exist_ok=True)
+        safe_nm = "".join(c if (c.isalnum() or c in "._-") else "_" for c in item_name)
+        out_p = os.path.join(out_dir, f"{safe_nm}.png")
+        ge.atomic_write_bytes(out_p, png_b)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(out_p)])
+        except Exception:
+            pass
+        self.log(f"[界面部件导出] 已导出 {pack_id}/{item_name} -> {out_p}")
+        return {"path": out_p}
+
+    def api_media_battle_scene_status(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return mus.get_battle_scene_bg_status(self.game_root, self.engine.data_root)
+
+    def api_media_battle_scene_replace(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        mode = str(payload.get("mode") or "wallpaper_2d").strip()
+        fit_mode = str(payload.get("fit_mode") or "cover").strip()
+        tex_name = str(payload.get("tex_name") or "beijing_02").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        if not img_path or not os.path.isfile(img_path):
+            raise mus.MediaUiError("请选择有效的 PNG/JPG 图片文件")
+        with open(img_path, "rb") as f:
+            img_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.replace_battle_scene_bg(
+                    self.game_root,
+                    self.engine.data_root,
+                    img_b,
+                    mode=mode,
+                    fit_mode=fit_mode,
+                    tex_name=tex_name,
+                    label=os.path.basename(img_path),
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_media_battle_scene_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        tex_name = str(payload.get("tex_name") or "beijing_02").strip()
+        png_b = mus.extract_battle_scene_tex_png(self.game_root, tex_name=tex_name)
+        out_dir = os.path.join(self.engine.data_root, "exports", "battle_scene_bg")
+        os.makedirs(out_dir, exist_ok=True)
+        out_p = os.path.join(out_dir, f"{tex_name}.png")
+        ge.atomic_write_bytes(out_p, png_b)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(out_p)])
+        except Exception:
+            pass
+        self.log(f"[对战背景导出] 已导出 {tex_name} 原图 -> {out_p}")
+        return {"path": out_p}
+
+    def api_media_lobby_bgs_overview(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return mus.get_lobby_bgs_overview(self.game_root, self.engine.data_root)
+
+    def api_media_lobby_bg_replace_custom(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        slot_id = str(payload.get("slot_id") or "bg1").strip()
+        fit_mode = str(payload.get("fit_mode") or "pc_16_9").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        if not img_path or not os.path.isfile(img_path):
+            raise mus.MediaUiError("请选择有效的 PNG/JPG 图片文件")
+        with open(img_path, "rb") as f:
+            img_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.replace_lobby_bg_custom(
+                    self.game_root,
+                    self.engine.data_root,
+                    slot_id,
+                    img_b,
+                    fit_mode=fit_mode,
+                    label=os.path.basename(img_path),
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_media_lobby_bg_swap(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_slot = str(payload.get("target_slot") or "bg1").strip()
+        source_slot = str(payload.get("source_slot") or "bg2").strip()
+        sync_bgm = bool(payload.get("sync_bgm", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.swap_lobby_bg_official(
+                    self.game_root,
+                    self.engine.data_root,
+                    target_slot,
+                    source_slot,
+                    sync_bgm=sync_bgm,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_media_lobby_bg_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        slot_id = str(payload.get("slot_id") or "bg1").strip()
+        png_b = mus.extract_lobby_bg_preview_png(self.game_root, slot_id, data_root=self.engine.data_root)
+        out_dir = os.path.join(self.engine.data_root, "exports", "lobby_bg")
+        os.makedirs(out_dir, exist_ok=True)
+        out_p = os.path.join(out_dir, f"lobby_{slot_id}.png")
+        ge.atomic_write_bytes(out_p, png_b)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(out_p)])
+        except Exception:
+            pass
+        self.log(f"[主页背景导出] 已导出 {slot_id} -> {out_p}")
+        return {"path": out_p}
+
+    def api_media_restore(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        eid = payload.get("entry_id")
+        eid = str(eid).strip() if eid else None
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.restore_media_ui_entry(
+                    self.game_root, self.engine.data_root, entry_id=eid, preserve_battle_audio=True, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
 
     def dispatch(self, method: str, payload: Dict[str, Any]) -> Any:
         fn = getattr(self, f"api_{method}", None)
@@ -3265,6 +3673,7 @@ def start_local_server(
                 "/static/swf_studio.js",
                 "/static/battle_sim_preview.js",
                 "/static/skill_fx_studio.js",
+                "/static/ext_studios.js",
                 "/static/pet_anim_hd.js",
                 "/static/pet_picker.js",
                 "/static/avatar_cropper.js",
@@ -3295,6 +3704,10 @@ def start_local_server(
                     ),
                     "/static/skill_fx_studio.js": (
                         "skill_fx_studio.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/ext_studios.js": (
+                        "ext_studios.js",
                         "application/javascript; charset=utf-8",
                     ),
                     "/static/pet_anim_hd.js": (
@@ -3539,6 +3952,182 @@ def start_local_server(
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(wav_b)
+                return
+
+            if path.startswith("/api/mm/icon/"):
+                mid_s = unquote(path[len("/api/mm/icon/") :]).strip("/")
+                if not mid_s.isdigit():
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid mark id")
+                    return
+                try:
+                    png_b = mms.extract_mintmark_icon_png(
+                        ctrl.game_root, int(mid_s), data_root=ctrl.engine.data_root
+                    )
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/mm/frame/"):
+                sname = unquote(path[len("/api/mm/frame/") :]).strip("/")
+                try:
+                    png_b = mms.extract_quality_frame_png(
+                        ctrl.game_root, sname, data_root=ctrl.engine.data_root
+                    )
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/media/startup_image/"):
+                slot_id = unquote(path[len("/api/media/startup_image/") :]).strip("/")
+                try:
+                    png_b = mus.extract_startup_image_png(
+                        ctrl.game_root, slot_id, data_root=ctrl.engine.data_root
+                    )
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/media/startup_video/"):
+                slot_id = unquote(path[len("/api/media/startup_video/") :]).strip("/")
+                try:
+                    mp4_b = mus.extract_startup_video_mp4(ctrl.game_root, slot_id)
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                total = len(mp4_b)
+                rng = self.headers.get("Range", "").strip()
+                start, end, partial = 0, total - 1, False
+                if rng.startswith("bytes="):
+                    try:
+                        s_part, e_part = rng[6:].split("-", 1)
+                        if s_part:
+                            start = int(s_part)
+                        if e_part:
+                            end = min(total - 1, int(e_part))
+                        if start <= end < total:
+                            partial = True
+                    except Exception:
+                        partial = False
+                chunk = mp4_b[start : end + 1] if partial else mp4_b
+                self.send_response(HTTPStatus.PARTIAL_CONTENT if partial else HTTPStatus.OK)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(chunk)))
+                if partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+                return
+
+            if path.startswith("/api/media/bgm_audio/"):
+                bn = unquote(path[len("/api/media/bgm_audio/") :]).strip("/")
+                try:
+                    wav_b = mus.extract_bgm_wav(ctrl.game_root, bn)
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(wav_b)
+                return
+
+            if path.startswith("/api/media/lobby_bg_preview/"):
+                slot_id = unquote(path[len("/api/media/lobby_bg_preview/") :]).strip("/")
+                try:
+                    png_b = mus.extract_lobby_bg_preview_png(
+                        ctrl.game_root, slot_id, data_root=ctrl.engine.data_root
+                    )
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/media/battle_scene_tex/"):
+                tex_name = unquote(path[len("/api/media/battle_scene_tex/") :]).strip("/")
+                try:
+                    png_b = mus.extract_battle_scene_tex_png(
+                        ctrl.game_root, tex_name=tex_name, data_root=ctrl.engine.data_root
+                    )
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/media/ui_item/"):
+                rest = unquote(path[len("/api/media/ui_item/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid ui_item path")
+                    return
+                try:
+                    png_b = mus.extract_ui_pack_item_png(
+                        ctrl.game_root, segs[0], segs[1], data_root=ctrl.engine.data_root
+                    )
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
                 return
 
             if path.startswith("/api/skill_fx/live_skill_audio/"):
@@ -4244,6 +4833,8 @@ def start_local_server(
                 sfx.SkillFxError,
                 spv.SeerPlanVideoError,
                 app_upd.UpdaterError,
+                mms.MintmarkError,
+                mus.MediaUiError,
             ) as e:
                 ctrl.log(f"[错误] {e}")
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": str(e)})

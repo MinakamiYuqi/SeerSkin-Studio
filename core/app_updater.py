@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import game_env as ge
 
-APP_VERSION = "1.6.4"
+APP_VERSION = "1.6.5"
 DEFAULT_REPO = "MinakamiYuqi/SeerSkin-Studio"
 DEFAULT_BRANCH = "main"
 DEFAULT_EXE_NAME = "SeerSkinStudio.exe"
@@ -62,6 +62,22 @@ def updates_dir(data_root: str) -> str:
     d = os.path.join(data_root, "updates")
     os.makedirs(d, exist_ok=True)
     return d
+
+
+def resolve_download_dir(data_root: str) -> str:
+    """Prefer the running EXE's own directory (same volume, easy to spot & atomic rename);
+    fall back to `userdata/updates` when running from source or if EXE directory is read-only."""
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        try:
+            probe = os.path.join(exe_dir, f".seerskin_write_probe_{os.getpid()}.tmp")
+            with open(probe, "wb") as f:
+                f.write(b"ok")
+            os.remove(probe)
+            return exe_dir
+        except OSError:
+            pass
+    return updates_dir(data_root)
 
 
 def _build_opener(use_system_proxy: bool) -> urllib.request.OpenerDirector:
@@ -302,9 +318,11 @@ class UpdateDownloadManager:
         mirrors: List[Dict[str, Any]],
         expected_sha256: str,
     ) -> None:
-        dst_dir = updates_dir(self.data_root)
+        dst_dir = resolve_download_dir(self.data_root)
         safe_tag = re.sub(r"[^A-Za-z0-9._\-]", "_", tag or ver or "latest")
         out_path = os.path.join(dst_dir, f"SeerSkinStudio-{safe_tag}.exe")
+        if getattr(sys, "frozen", False) and os.path.abspath(out_path).lower() == os.path.abspath(sys.executable).lower():
+            out_path = os.path.join(dst_dir, f"SeerSkinStudio-{safe_tag}-new.exe")
         part_path = out_path + ".part"
         last_err: Optional[Exception] = None
 
@@ -400,8 +418,75 @@ class UpdateDownloadManager:
         self.log(f"[在线更新失败] {last_err}")
 
 
+def _vbs_quote(s: str) -> str:
+    return '"' + str(s).replace('"', '""') + '"'
+
+
+def build_silent_swap_vbs(src_exe: str, cur_exe: str, *, relaunch: bool = True) -> str:
+    """Build a UTF-16LE VBScript for zero-console-window, Unicode-safe EXE self-replacement.
+
+    Why VBScript (`wscript.exe`) instead of `.bat` (`cmd.exe`):
+    1. `wscript.exe` is a true WINDOWS_GUI subsystem binary -> 0 black console windows ever flash.
+    2. UTF-16LE with BOM handles arbitrary Chinese/Unicode paths (`G:\\Gemini\\换肤软件\\...`) natively.
+    3. PyInstaller `--onefile` spawns a parent bootloader process that holds the file lock on `cur_exe`
+       even after the Python child (`os.getpid()`) exits; retrying `MoveFile curExe -> curExe.old`
+       automatically waits until BOTH parent & child fully release the handle before swapping atomically.
+    """
+    src_q = _vbs_quote(os.path.abspath(src_exe))
+    cur_q = _vbs_quote(os.path.abspath(cur_exe))
+    bak_q = _vbs_quote(os.path.abspath(cur_exe) + ".old")
+    relaunch_line = (
+        '  sh.Run """" & curExe & """", 1, False\r\n'
+        if relaunch
+        else ""
+    )
+    return (
+        "Option Explicit\r\n"
+        'Dim fso, sh, srcExe, curExe, bakExe, i, swapped\r\n'
+        'Set fso = CreateObject("Scripting.FileSystemObject")\r\n'
+        'Set sh = CreateObject("WScript.Shell")\r\n'
+        f"srcExe = {src_q}\r\n"
+        f"curExe = {cur_q}\r\n"
+        f"bakExe = {bak_q}\r\n"
+        "swapped = False\r\n"
+        "WScript.Sleep 600\r\n"
+        "For i = 1 To 60\r\n"
+        "  On Error Resume Next\r\n"
+        "  Err.Clear\r\n"
+        "  If fso.FileExists(bakExe) Then fso.DeleteFile bakExe, True\r\n"
+        "  Err.Clear\r\n"
+        "  If fso.FileExists(curExe) Then\r\n"
+        "    fso.MoveFile curExe, bakExe\r\n"
+        "  End If\r\n"
+        "  If Err.Number = 0 Then\r\n"
+        "    Err.Clear\r\n"
+        "    fso.MoveFile srcExe, curExe\r\n"
+        "    If Err.Number = 0 Then\r\n"
+        "      swapped = True\r\n"
+        "      If fso.FileExists(bakExe) Then fso.DeleteFile bakExe, True\r\n"
+        "      Exit For\r\n"
+        "    Else\r\n"
+        "      Err.Clear\r\n"
+        "      If fso.FileExists(bakExe) And Not fso.FileExists(curExe) Then fso.MoveFile bakExe, curExe\r\n"
+        "    End If\r\n"
+        "  End If\r\n"
+        "  On Error GoTo 0\r\n"
+        "  WScript.Sleep 300\r\n"
+        "Next\r\n"
+        "If swapped Then\r\n"
+        f"{relaunch_line}"
+        "Else\r\n"
+        "  On Error Resume Next\r\n"
+        '  If fso.FileExists(srcExe) Then sh.Run """" & srcExe & """", 1, False\r\n'
+        "  On Error GoTo 0\r\n"
+        "End If\r\n"
+        "On Error Resume Next\r\n"
+        "fso.DeleteFile WScript.ScriptFullName, True\r\n"
+    )
+
+
 def apply_downloaded_exe_and_restart(new_exe_path: str) -> Dict[str, Any]:
-    """When running as a frozen single-file EXE, spawn a tiny detached helper to swap & relaunch."""
+    """When running as a frozen single-file EXE, spawn a silent `wscript.exe` helper to swap & relaunch."""
     if not getattr(sys, "frozen", False):
         raise UpdaterError("当前为源码运行模式，请直接到下载目录查看或运行新版 EXE")
     src = os.path.abspath(str(new_exe_path or ""))
@@ -411,23 +496,16 @@ def apply_downloaded_exe_and_restart(new_exe_path: str) -> Dict[str, Any]:
         if f.read(2) != b"MZ":
             raise UpdaterError("下载的文件不是有效的 Windows EXE")
     cur_exe = os.path.abspath(sys.executable)
+    if src.lower() == cur_exe.lower():
+        raise UpdaterError("新版文件与当前运行文件相同，无需重复替换")
     pid = os.getpid()
-    bat_path = os.path.join(tempfile.gettempdir(), f"seerskin_update_{pid}.bat")
-    bat = (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        ":waitloop\r\n"
-        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul\r\n'
-        "if not errorlevel 1 (\r\n"
-        "  ping -n 2 127.0.0.1 >nul\r\n"
-        "  goto waitloop\r\n"
-        ")\r\n"
-        f'move /Y "{src}" "{cur_exe}" >nul\r\n'
-        f'start "" "{cur_exe}"\r\n'
-        'del "%~f0" >nul 2>&1\r\n'
-    )
-    with open(bat_path, "wb") as f:
-        f.write(bat.encode("utf-8"))
-    creation = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
-    subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=creation, close_fds=True)
-    return {"scheduled": True, "target_exe": cur_exe}
+    vbs_path = os.path.join(tempfile.gettempdir(), f"seerskin_update_{pid}.vbs")
+    vbs_code = build_silent_swap_vbs(src, cur_exe, relaunch=True)
+    # UTF-16LE with BOM guarantees wscript.exe reads Chinese/Unicode paths identically on all Windows locales
+    with open(vbs_path, "wb") as f:
+        f.write(b"\xff\xfe" + vbs_code.encode("utf-16-le"))
+    wscript = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "wscript.exe")
+    if not os.path.isfile(wscript):
+        wscript = "wscript.exe"
+    subprocess.Popen([wscript, "//B", "//Nologo", vbs_path], close_fds=True)
+    return {"scheduled": True, "target_exe": cur_exe, "source_exe": src}
