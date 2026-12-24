@@ -1127,6 +1127,157 @@ class AndroidSkinEngine(
         )
     }
 
+    private fun fetchOfficialManifest(pkg: String, version: String): YooManifest.ParsedManifest? {
+        val url = "$ANDROID_CDN_ROOT/$pkg/PackageManifest_${pkg}_$version.bytes"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 15000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "UnityPlayer/2022.3")
+            setRequestProperty("Connection", "close")
+        }
+        return try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
+            val bytes = conn.inputStream.use { it.readBytes() }
+            YooManifest.parse(bytes)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchPristineHeadBundleBytes(
+        headLm: LoadedManifest,
+        bundleName: String,
+        fallbackBakFile: File? = null,
+        officialManifest: YooManifest.ParsedManifest? = null,
+    ): ByteArray? {
+        val offM = officialManifest ?: fetchOfficialManifest(HEAD_PKG, headLm.version)
+        val offB = offM?.bundleByName?.get(bundleName)
+        if (offB != null) {
+            val bakF = File(backupDir, "${HEAD_PKG}_${offB.fhash}.bundle")
+            if (bakF.isFile && bakF.length() == offB.fsize) {
+                val b = bakF.readBytes()
+                if (YooManifest.computeMd5(b) == offB.fhash) return b
+            }
+            val cached = readBundleBytesOrApk(HEAD_PKG, offB.fhash)
+            if (cached != null && YooManifest.computeMd5(cached) == offB.fhash) {
+                if (!bakF.isFile) bakF.writeBytes(cached)
+                return cached
+            }
+            val dl = try {
+                downloadRawCdnBundleBytes(HEAD_PKG, offB)
+            } catch (_: Throwable) {
+                null
+            }
+            if (dl != null) {
+                if (!bakF.isFile) bakF.writeBytes(dl)
+                return dl
+            }
+        }
+        if (fallbackBakFile != null && fallbackBakFile.isFile) return fallbackBakFile.readBytes()
+        return null
+    }
+
+    fun restoreOfficialHeadFromCdn(
+        targetPid: String,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        if (bridge.isGameRunning()) {
+            log("[进程] 检测到赛尔号正在运行，正在自动安全停止游戏...")
+            bridge.forceStopGame()
+            Thread.sleep(400)
+        }
+        val pidS = cleanPid(targetPid)
+        val headLm = loadManifest(HEAD_PKG)
+        val hit = headLm.parsed.findAsset(HEAD_ASSET_FMT.format(pidS))
+            ?: throw IllegalStateException("DefaultPackage 清单中未找到精灵 #$pidS 的头像槽位")
+        val curBundle = hit.second
+        val offM = fetchOfficialManifest(HEAD_PKG, headLm.version)
+            ?: throw IllegalStateException("联网获取官服 DefaultPackage 清单失败，请检查网络连接")
+        val offB = offM.bundleByName[curBundle.name]
+            ?: throw IllegalStateException("官服清单中未找到头像包 ${curBundle.name}")
+
+        val origBytes = fetchPristineHeadBundleBytes(headLm, curBundle.name, officialManifest = offM)
+            ?: throw IllegalStateException("从官服拉取原版头像包 ${curBundle.name} 失败")
+
+        val records = loadActiveSwaps()
+        val otherSame = records.filter {
+            it.pkg == HEAD_PKG && it.bundleName == curBundle.name && it.targetPid != pidS
+        }
+        val (nfh, nfc, nfs) = if (otherSame.isEmpty()) {
+            bridge.writeBytes(remoteBundleDataPath(HEAD_PKG, offB.fhash), origBytes)
+            bridge.writeBytes(remoteBundleInfoPath(HEAD_PKG, offB.fhash), YooManifest.buildCacheInfoBytes(offB.fcrc, offB.fsize))
+            Triple(offB.fhash, offB.fcrc, offB.fsize)
+        } else {
+            val curBytes = readBundleBytesOrApk(HEAD_PKG, curBundle.fhash)
+                ?: throw IllegalStateException("读取当前头像合包 ${curBundle.name} 失败")
+            val origU = UnityFsBundle.unpack(origBytes)
+            val origSf = UnityFsBundle.parseSerializedFile(origU.mainSerializedNode().data)
+            val origTex = UnityFsBundle.listTexture2Ds(origSf).firstOrNull {
+                it.name == pidS || it.name.equals(pidS, ignoreCase = true)
+            } ?: throw IllegalStateException("官服原版头像包中未找到 #$pidS 纹理")
+            val origBmp = UnityFsBundle.decodeTexture2D(origU, origTex)
+            val curU = UnityFsBundle.unpack(curBytes)
+            try {
+                UnityFsBundle.patchTexture2D(curU, pidS, origBmp, astcQuality = 20.0f)
+            } finally {
+                origBmp.recycle()
+            }
+            val packed = UnityFsBundle.pack(curU)
+            val t = writePatchedCacheBundle(HEAD_PKG, packed)
+            for (i in records.indices) {
+                val r = records[i]
+                if (r.pkg == HEAD_PKG && r.bundleName == curBundle.name && r.targetPid != pidS) {
+                    records[i] = r.copy(newFhash = t.first, origFhash = offB.fhash, origFcrc = offB.fcrc, origFsize = offB.fsize)
+                }
+            }
+            t
+        }
+
+        commitManifestUpdates(headLm, listOf(YooManifest.PatchUpdate(curBundle, nfh, nfc, nfs)))
+        records.removeAll { it.pkg == HEAD_PKG && it.bundleName == curBundle.name && it.targetPid == pidS }
+        saveActiveSwaps(records)
+        clearHeadCacheForPid(pidS)
+        log("[头像救援] 已从官服拉取纯净原版并将 #$pidS (${getPetName(pidS)}) 恢复为官方头像！")
+        "已将 #$pidS (${getPetName(pidS)}) 恢复为官服原版头像，重开游戏生效！"
+    }
+
+    fun repairAllHeadBundlesFromCdn(log: (String) -> Unit = {}): String = synchronized(lock) {
+        if (bridge.isGameRunning()) {
+            log("[进程] 检测到赛尔号正在运行，正在自动安全停止游戏...")
+            bridge.forceStopGame()
+            Thread.sleep(400)
+        }
+        val headLm = loadManifest(HEAD_PKG)
+        val offM = fetchOfficialManifest(HEAD_PKG, headLm.version)
+            ?: throw IllegalStateException("联网获取官服 DefaultPackage 清单失败，请检查网络连接")
+        val updates = ArrayList<YooManifest.PatchUpdate>()
+        for (b in headLm.parsed.bundles) {
+            if ("pet_head" !in b.name.lowercase()) continue
+            val offB = offM.bundleByName[b.name] ?: continue
+            if (b.fhash == offB.fhash) continue
+            val origBytes = fetchPristineHeadBundleBytes(headLm, b.name, officialManifest = offM) ?: continue
+            bridge.writeBytes(remoteBundleDataPath(HEAD_PKG, offB.fhash), origBytes)
+            bridge.writeBytes(remoteBundleInfoPath(HEAD_PKG, offB.fhash), YooManifest.buildCacheInfoBytes(offB.fcrc, offB.fsize))
+            updates.add(YooManifest.PatchUpdate(b, offB.fhash, offB.fcrc, offB.fsize))
+            log("[头像包修复] ${b.name} 已恢复为官服原版 (${offB.fhash.take(10)}...)")
+        }
+        if (updates.isNotEmpty()) {
+            commitManifestUpdates(headLm, updates)
+        }
+        val records = loadActiveSwaps()
+        val before = records.size
+        records.removeAll { it.pkg == HEAD_PKG && "pet_head" in it.bundleName.lowercase() }
+        if (records.size != before) saveActiveSwaps(records)
+        avatarMemCache.evictAll()
+        headCacheDir.listFiles()?.forEach { it.delete() }
+        if (updates.isEmpty()) "🟢 所有头像合包当前均已是官服原版，无需修复"
+        else "已强制恢复 ${updates.size} 个偏离官方的头像合包，重开游戏生效！"
+    }
+
     private fun downloadRawCdnBundleBytes(
         pkg: String,
         bundle: YooManifest.BundleRecord,
@@ -3665,12 +3816,18 @@ class AndroidSkinEngine(
                 log("[还原] $pkg / ${rec.bundleName} -> 官方原版 (${rec.origFhash.take(10)}...)")
             }
 
+            val officialHeadManifest = if (pkg == HEAD_PKG) fetchOfficialManifest(HEAD_PKG, lm.version) else null
             // Surgically revert individual pet heads inside shared DefaultPackage head bundles
             for ((bname, revertRecs) in partialHeadReverts) {
                 val curBundle = lm.parsed.bundleByName[bname] ?: continue
                 val sampleRec = revertRecs.first()
                 val bakFile = File(sampleRec.backupPath)
-                val origBundleBytes = (if (bakFile.isFile) bakFile.readBytes() else null)
+                val origBundleBytes = fetchPristineHeadBundleBytes(
+                    lm,
+                    bname,
+                    fallbackBakFile = bakFile,
+                    officialManifest = officialHeadManifest,
+                )
                     ?: readBundleBytesOrApk(HEAD_PKG, sampleRec.origFhash)
                     ?: try {
                         downloadRawCdnBundleBytes(
@@ -3686,7 +3843,7 @@ class AndroidSkinEngine(
                     }
                 val curBundleBytes = readBundleBytesOrApk(HEAD_PKG, curBundle.fhash)
                 if (origBundleBytes == null || curBundleBytes == null) {
-                    log("[还原] 共享头像包 $bname 缺少原包或当前包，无法局部还原头像（请点「一键全部还原」）")
+                    log("[还原] 共享头像包 $bname 缺少原包或当前包，无法局部还原头像（请点「一键恢复全部官方头像包」）")
                     continue
                 }
                 try {
@@ -3723,6 +3880,21 @@ class AndroidSkinEngine(
                     }
                 } catch (e: Throwable) {
                     log("[还原] 局部还原共享头像包 $bname 失败：${e.message}")
+                }
+            }
+
+            // During full restore, also sweep any drifted/orphaned pet_head_* bundles back to official CDN state
+            if (onlyPid == null && pkg == HEAD_PKG && officialHeadManifest != null) {
+                for (b in lm.parsed.bundles) {
+                    if ("pet_head" !in b.name.lowercase() || b.name in bundleUpdates) continue
+                    val offB = officialHeadManifest.bundleByName[b.name] ?: continue
+                    if (b.fhash == offB.fhash) continue
+                    val origBytes = fetchPristineHeadBundleBytes(lm, b.name, officialManifest = officialHeadManifest) ?: continue
+                    bridge.writeBytes(remoteBundleDataPath(HEAD_PKG, offB.fhash), origBytes)
+                    bridge.writeBytes(remoteBundleInfoPath(HEAD_PKG, offB.fhash), YooManifest.buildCacheInfoBytes(offB.fcrc, offB.fsize))
+                    bundleUpdates[b.name] = Triple(offB.fhash, offB.fcrc, offB.fsize)
+                    restoredBundles++
+                    log("[还原] 已自动清理历史残留头像包 ${b.name} -> 官方原版 (${offB.fhash.take(10)}...)")
                 }
             }
 

@@ -543,7 +543,7 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                         lineHeight = 18.sp,
                     )
                     Text(
-                        "• v1.6.2 赛计大招影院双端云端上线：新增独立素材库按需直连下载的「🎬 赛计大招 (99)」高清影院，支持国内 5 路免梯高速拉取、SHA-256 校验、原生试看与多选精灵/皮肤一键绑定最新第五技能；同步国内免梯在线自动更新与 39 款玩家自制 SWF 展厅！",
+                        "• v1.6.3 残留头像急救 + 赛计 99 支大招影院：修复共享 300 头像合包单只还原与历史残留问题，在「管理 → 已生效」新增「🩺 残留头像急救箱」（单只或一键联网从官服恢复原版头像）；「工坊 → 🎬 赛计大招 (99)」支持国内 5 路免梯按需下载、原生试看与多选精灵/皮肤一键绑定最新第五技能！",
                         fontSize = 12.5.sp,
                         color = Color(0xFF7DD3FC),
                         lineHeight = 18.sp,
@@ -2776,12 +2776,56 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
         grouped.count { (k, _) -> vm.liveStatusMap[k]?.live == false }
     }
     var editAvatarPid by remember { mutableStateOf<String?>(null) }
+    var rescueHeadPid by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, AccentTeal),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("🩺 残留头像急救箱（联网拉取官服纯净原版）", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = TextPrimary)
+                    Text(
+                        "专治旧版本/重装软件后某只精灵“模型已还原但头像换不回来”。支持单只精准恢复（保留其他精灵换肤头像）或一键重置全部偏离官方的头像合包。",
+                        fontSize = 11.5.sp,
+                        color = TextSec,
+                        lineHeight = 16.sp,
+                    )
+                    PetPickerField(
+                        value = rescueHeadPid,
+                        onValueChange = { rescueHeadPid = it },
+                        label = "要恢复官方头像的精灵 / 皮肤",
+                        placeholder = "搜中文名或序号，如 圣瞳缪斯 / 3465 / 1400487",
+                        vm = vm,
+                        multiSelect = false,
+                        pickerTitle = "选择要恢复官服原版头像的精灵或皮肤",
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { vm.restoreOfficialHead(rescueHeadPid.trim()) },
+                            enabled = vm.gameValid && !vm.isBusy && rescueHeadPid.trim().isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("↩️ 恢复该只头像", fontSize = 12.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { vm.repairAllHeadBundles() },
+                            enabled = vm.gameValid && !vm.isBusy,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("🧹 恢复全部头像包", fontSize = 12.sp, color = AccentDanger, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("当前已生效修改（${grouped.size} 项）", fontWeight = FontWeight.Bold, fontSize = 15.sp)

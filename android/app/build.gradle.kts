@@ -13,8 +13,8 @@ android {
         applicationId = "com.minakami.seerskin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.6.2"
+        versionCode = 22
+        versionName = "1.6.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

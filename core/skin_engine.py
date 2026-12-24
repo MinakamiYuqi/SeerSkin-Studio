@@ -1370,13 +1370,15 @@ class SkinEngine:
                                             ),
                                             None,
                                         )
-                                        if prev_src_head_rec and prev_src_head_rec.get("kind") == "swap":
+                                        used_clean_bak = False
+                                        if prev_src_head_rec:
                                             hbak_rel = prev_src_head_rec.get("orig_bundle") or ""
                                             hbak_abs = os.path.join(self.data_root, "backup", hbak_rel) if hbak_rel else ""
                                             if hbak_abs and os.path.isfile(hbak_abs):
                                                 with open(hbak_abs, "rb") as f:
                                                     sh_bytes = f.read()
-                                        if sh_bundle.name == th_bundle.name:
+                                                used_clean_bak = True
+                                        if not used_clean_bak and sh_bundle.name == th_bundle.name:
                                             sh_bytes = head_live_bytes[th_bundle.name]
                                         updated_head = hs.swap_heads_in_bundle(
                                             head_live_bytes[th_bundle.name],
@@ -2531,15 +2533,22 @@ class SkinEngine:
                         (r for r in records if r.get("package") == HEAD_PKG and str(r.get("target_pid")) == cand),
                         None,
                     )
-                    if src_rec and src_rec.get("kind") == "swap":
+                    if src_rec:
                         hbak_rel = src_rec.get("orig_bundle") or ""
                         hbak_abs = os.path.join(self.data_root, "backup", hbak_rel) if hbak_rel else ""
                         if hbak_abs and os.path.isfile(hbak_abs):
                             with open(hbak_abs, "rb") as f:
                                 raw_b = f.read()
                     if raw_b is None:
-                        with open(dp, "rb") as f:
-                            raw_b = f.read()
+                        # Check if local head bundle was orphaned/modified without a swap record; if so, prefer true official CDN head
+                        try:
+                            head_ver, _, _, _, _ = ym.load_package_manifest(norm, HEAD_PKG)
+                            raw_b = self._fetch_pristine_head_bundle_bytes(
+                                norm, head_ver, hb.name, current_fhash=hb.fhash, fallback_path=dp, log=log
+                            )
+                        except Exception:
+                            with open(dp, "rb") as f:
+                                raw_b = f.read()
                     env = UnityPy.load(raw_b)
                     for obj in env.objects:
                         if obj.type.name == "Texture2D":
@@ -3170,6 +3179,180 @@ class SkinEngine:
         raw = self._http_get_official_bytes(url, timeout=timeout)
         return ym.parse_manifest_bytes(raw)
 
+    def _fetch_pristine_head_bundle_bytes(
+        self,
+        norm: str,
+        head_ver: str,
+        bundle_name: str,
+        *,
+        current_fhash: str = "",
+        fallback_path: str = "",
+        official_manifest: Optional[ym.ParsedManifest] = None,
+        log: LogFn = print,
+    ) -> bytes:
+        """Obtain guaranteed official pristine bytes for a DefaultPackage pet_head_* bundle (backup/cache/official CDN)."""
+        _, head_cdir = ym.package_dirs(norm, HEAD_PKG)
+        off_m = official_manifest
+        if off_m is None:
+            try:
+                off_m = self._fetch_official_manifest(HEAD_PKG, head_ver, timeout=6.0)
+            except Exception:
+                off_m = None
+        off_b = off_m.bundle_by_name.get(bundle_name) if off_m else None
+        if off_b is not None:
+            # 1) Already matches official hash locally
+            if current_fhash and current_fhash == off_b.fhash and fallback_path and os.path.isfile(fallback_path):
+                with open(fallback_path, "rb") as f:
+                    return f.read()
+            # 2) Pristine backup matching official hash
+            bak_p = ge.original_bundle_backup_path(self.data_root, HEAD_PKG, off_b.fhash)
+            if os.path.isfile(bak_p) and os.path.getsize(bak_p) == off_b.fsize:
+                with open(bak_p, "rb") as f:
+                    b = f.read()
+                if ym.compute_md5(b) == off_b.fhash:
+                    return b
+            # 3) Official hash already in game cache
+            _, off_dp, _ = ym.bundle_cache_paths(head_cdir, off_b.fhash)
+            if os.path.isfile(off_dp) and os.path.getsize(off_dp) == off_b.fsize:
+                with open(off_dp, "rb") as f:
+                    b = f.read()
+                if ym.compute_md5(b) == off_b.fhash:
+                    ge.preserve_original_bundle(self.data_root, HEAD_PKG, off_b.fhash, off_dp)
+                    return b
+            # 4) Pull genuine official bundle from server CDN
+            dl_dp = self._download_official_bundle(norm, HEAD_PKG, off_b, log=log)
+            ge.preserve_original_bundle(self.data_root, HEAD_PKG, off_b.fhash, dl_dp)
+            with open(dl_dp, "rb") as f:
+                return f.read()
+        if fallback_path and os.path.isfile(fallback_path):
+            with open(fallback_path, "rb") as f:
+                return f.read()
+        raise SkinEngineError(f"无法获取官服原版头像包 {bundle_name}")
+
+    def restore_official_head_from_cdn(
+        self,
+        game_root: str,
+        target_pid: str,
+        *,
+        log: LogFn = print,
+    ) -> Dict[str, Any]:
+        """Surgically restore ANY single pet's 200x200 head to true official CDN state (works even for orphaned heads)."""
+        with self._lock:
+            norm = self._ensure_game_writable(game_root)
+            pid_s = _clean_pid(target_pid, "目标精灵序号")
+            head_ver, head_mp, head_hp, head_raw, head_m = ym.load_package_manifest(norm, HEAD_PKG)
+            _, head_cdir = ym.package_dirs(norm, HEAD_PKG)
+            hit = head_m.find_asset(hs.HEAD_ASSET_FMT % pid_s)
+            if not hit:
+                raise SkinEngineError(f"DefaultPackage 清单中未找到精灵 #{pid_s} 的头像槽位")
+            _, cur_bundle = hit
+
+            off_m = self._fetch_official_manifest(HEAD_PKG, head_ver, timeout=8.0)
+            if off_m is None or cur_bundle.name not in off_m.bundle_by_name:
+                raise SkinEngineError(f"联网获取官服 DefaultPackage v{head_ver} 清单失败，请检查网络")
+            off_b = off_m.bundle_by_name[cur_bundle.name]
+
+            records = self.load_active_swaps()
+            # Check if any OTHER active pet shares this 300-head bundle
+            other_same_bundle = [
+                r
+                for r in records
+                if r.get("package") == HEAD_PKG
+                and r.get("bundle_name") == cur_bundle.name
+                and str(r.get("target_pid")) != pid_s
+            ]
+
+            orig_bytes = self._fetch_pristine_head_bundle_bytes(
+                norm, head_ver, cur_bundle.name, current_fhash=cur_bundle.fhash, official_manifest=off_m, log=log
+            )
+
+            if not other_same_bundle:
+                # No other active head mods in this bundle -> restore the entire bundle cleanly to exact official hash!
+                bdir, dpath, ipath = ym.bundle_cache_paths(head_cdir, off_b.fhash)
+                os.makedirs(bdir, exist_ok=True)
+                ge.atomic_write_bytes(dpath, orig_bytes)
+                ge.atomic_write_bytes(ipath, ym.build_cache_info_bytes(off_b.fcrc, off_b.fsize))
+                new_fhash, new_fcrc, new_fsize = off_b.fhash, off_b.fcrc, off_b.fsize
+            else:
+                # Surgically overwrite ONLY pid_s back to official 200x200 head while preserving other modded pets!
+                cur_dp = self._ensure_bundle_cached(norm, HEAD_PKG, cur_bundle, log=log)
+                with open(cur_dp, "rb") as f:
+                    cur_bytes = f.read()
+                patched = hs.swap_heads_in_bundle(cur_bytes, {pid_s: (orig_bytes, pid_s)})
+                new_fhash, new_fcrc, new_fsize, _ = self._write_cache_bundle(head_cdir, patched)
+                for r in other_same_bundle:
+                    r["new_fhash"] = new_fhash
+                    r["orig_fhash"] = off_b.fhash
+                    r["orig_fcrc"] = off_b.fcrc
+                    r["orig_fsize"] = int(off_b.fsize)
+
+            self._snapshot_manifest(f"restore_official_head_{pid_s}", head_mp, head_hp)
+            new_raw = ym.patch_manifest_bytes(head_raw, [(cur_bundle, new_fhash, new_fcrc, new_fsize)])
+            ge.atomic_write_bytes(head_mp, new_raw)
+            ge.atomic_write_bytes(head_hp, ym.compute_md5(new_raw).encode("ascii"))
+
+            records = [
+                r
+                for r in records
+                if not (r.get("package") == HEAD_PKG and r.get("bundle_name") == cur_bundle.name and str(r.get("target_pid")) == pid_s)
+            ]
+            self.save_active_swaps(records)
+            log(f"[头像救援] 已从官服拉取纯净原版并将 #{pid_s} 精准还原为官方头像（保留其余换肤记录）！")
+            return {"target_pid": pid_s, "bundle_name": cur_bundle.name, "new_fhash": new_fhash}
+
+    def repair_all_head_bundles_from_cdn(
+        self,
+        game_root: str,
+        *,
+        log: LogFn = print,
+    ) -> Dict[str, Any]:
+        """Scan every DefaultPackage pet_head_* bundle against official CDN manifest & restore all drifted/orphaned ones."""
+        with self._lock:
+            norm = self._ensure_game_writable(game_root)
+            head_ver, head_mp, head_hp, head_raw, head_m = ym.load_package_manifest(norm, HEAD_PKG)
+            _, head_cdir = ym.package_dirs(norm, HEAD_PKG)
+            off_m = self._fetch_official_manifest(HEAD_PKG, head_ver, timeout=8.0)
+            if off_m is None:
+                raise SkinEngineError(f"联网获取官服 DefaultPackage v{head_ver} 清单失败，请检查网络")
+
+            updates: List[Tuple[ym.BundleRecord, str, str, int]] = []
+            repaired_names: List[str] = []
+            for b in head_m.bundles:
+                if "pet_head" not in b.name.lower():
+                    continue
+                off_b = off_m.bundle_by_name.get(b.name)
+                if not off_b or b.fhash == off_b.fhash:
+                    continue
+                orig_bytes = self._fetch_pristine_head_bundle_bytes(
+                    norm, head_ver, b.name, current_fhash=b.fhash, official_manifest=off_m, log=log
+                )
+                bdir, dpath, ipath = ym.bundle_cache_paths(head_cdir, off_b.fhash)
+                os.makedirs(bdir, exist_ok=True)
+                ge.atomic_write_bytes(dpath, orig_bytes)
+                ge.atomic_write_bytes(ipath, ym.build_cache_info_bytes(off_b.fcrc, off_b.fsize))
+                updates.append((b, off_b.fhash, off_b.fcrc, off_b.fsize))
+                repaired_names.append(b.name)
+                log(f"[头像包修复] {b.name} 已强制恢复至官服原版 ({off_b.fhash[:12]})")
+
+            if updates:
+                self._snapshot_manifest("repair_all_heads", head_mp, head_hp)
+                new_raw = ym.patch_manifest_bytes(head_raw, updates)
+                ge.atomic_write_bytes(head_mp, new_raw)
+                ge.atomic_write_bytes(head_hp, ym.compute_md5(new_raw).encode("ascii"))
+
+            # Remove stale HEAD_PKG pet_head_* records since all pet head bundles are now official
+            records = self.load_active_swaps()
+            kept = [
+                r
+                for r in records
+                if not (r.get("package") == HEAD_PKG and "pet_head" in str(r.get("bundle_name") or "").lower())
+            ]
+            if len(kept) != len(records):
+                self.save_active_swaps(kept)
+
+            log(f"[头像包修复] 完成！共修复 {len(repaired_names)} 个偏离官方的头像合包。")
+            return {"repaired_count": len(repaired_names), "repaired_bundles": repaired_names}
+
     def restore(
         self,
         game_root: str,
@@ -3290,12 +3473,19 @@ class SkinEngine:
                     if not os.path.isfile(bak_abs):
                         bak_abs = ge.original_bundle_backup_path(self.data_root, pkg, orig_fhash)
                     _, cur_dpath, _ = ym.bundle_cache_paths(cdir, cur_bundle.fhash)
-                    if not os.path.isfile(bak_abs) or not os.path.isfile(cur_dpath):
-                        log(f"[{pkg}] 共享头像包 {bname} 缺少备份或当前包，无法局部还原头像（请点「一键全部还原」）")
+                    if not os.path.isfile(cur_dpath):
+                        log(f"[{pkg}] 共享头像包 {bname} 缺少当前缓存，无法局部还原头像（请点「联网修复头像」）")
                         continue
                     try:
-                        with open(bak_abs, "rb") as f:
-                            orig_bytes = f.read()
+                        orig_bytes = self._fetch_pristine_head_bundle_bytes(
+                            norm,
+                            ver,
+                            bname,
+                            current_fhash="",
+                            fallback_path=bak_abs,
+                            official_manifest=official_manifest,
+                            log=log,
+                        )
                         with open(cur_dpath, "rb") as f:
                             cur_bytes = f.read()
                         head_map = {str(rr["target_pid"]): (orig_bytes, str(rr["target_pid"])) for rr in rev_recs}
@@ -3310,6 +3500,27 @@ class SkinEngine:
                             log(f"[{pkg}] 已将共享头像包 {bname} 中 #{rr['target_pid']} 精准还原为官方原版头像")
                     except Exception as hexc:
                         log(f"[{pkg}] 局部还原共享头像包 {bname} 失败：{hexc}")
+
+                # During full restore, also sweep any drifted/orphaned pet_head_* bundles back to official CDN state!
+                if only_s is None and pkg == HEAD_PKG and official_manifest is not None:
+                    for b in manifest.bundles:
+                        if "pet_head" not in b.name.lower() or b.name in updates:
+                            continue
+                        off_b = official_manifest.bundle_by_name.get(b.name)
+                        if not off_b or b.fhash == off_b.fhash:
+                            continue
+                        try:
+                            orig_bytes = self._fetch_pristine_head_bundle_bytes(
+                                norm, ver, b.name, current_fhash=b.fhash, official_manifest=official_manifest, log=log
+                            )
+                            bdir, dpath, ipath = ym.bundle_cache_paths(cdir, off_b.fhash)
+                            os.makedirs(bdir, exist_ok=True)
+                            ge.atomic_write_bytes(dpath, orig_bytes)
+                            ge.atomic_write_bytes(ipath, ym.build_cache_info_bytes(off_b.fcrc, off_b.fsize))
+                            updates[b.name] = (b, off_b.fhash, off_b.fcrc, off_b.fsize)
+                            log(f"[{pkg}] 已自动清理历史残留头像包 {b.name} -> 官方原版 ({off_b.fhash[:12]})")
+                        except Exception as oexc:
+                            log(f"[{pkg}] 清理残留头像包 {b.name} 跳过：{oexc}")
 
                 if rm_asset_paths_lower:
                     new_raw = ym.rebuild_manifest_bytes(

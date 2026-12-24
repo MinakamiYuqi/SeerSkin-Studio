@@ -3,7 +3,7 @@
 ![SeerSkin Studio Banner](web/static/notice_banner.jpg)
 
 > 联合制作：**Minakami佑栖** × **哈基米（Gemini）** ｜ 开源协议：MIT  
-> 当前版本：**PC `v1.6.2`** ｜ **Android `v1.6.2`**  
+> 当前版本：**PC `v1.6.3`** ｜ **Android `v1.6.3`**  
 > 成品下载：**[前往 Releases 下载 PC 单文件 EXE 与 Android 原生 APK](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)**
 
 独立开发的 **PC（Windows）+ 手机（Android）** 双端本地换肤与自制皮肤工作台。全程本地离线运行，仅读写本地 YooAsset 资源文件，不读写游戏内存、不触碰网络协议。

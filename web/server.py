@@ -3101,6 +3101,25 @@ class StudioController:
         res = spv.extract_swf_video_to_mp4(swf_path, self.engine.data_root, output_name=out_name, log=self.log)
         return {"cancelled": False, "result": res}
 
+    def api_restore_official_head(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("target_pid", "") or "").strip()
+        if not pid:
+            raise se.SkinEngineError("请输入需要恢复官方原版头像的精灵或皮肤序号")
+        return self._run_exclusive(
+            lambda: {
+                "result": self.engine.restore_official_head_from_cdn(self.game_root, pid, log=self.log),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_repair_all_heads(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self._run_exclusive(
+            lambda: {
+                "result": self.engine.repair_all_head_bundles_from_cdn(self.game_root, log=self.log),
+                "state": self.get_state(),
+            }
+        )
+
     def api_set_auto_check_update(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         self._config["auto_check_update"] = bool(payload.get("enabled", True))
         self._save_config()

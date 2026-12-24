@@ -1658,6 +1658,22 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun restoreOfficialHead(targetPid: String) {
+        runTask("正在从官服拉取纯净原版恢复 #$targetPid 头像...") {
+            val msg = engine.restoreOfficialHeadFromCdn(targetPid) { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
+    fun repairAllHeadBundles() {
+        runTask("正在联网比对并修复全部偏离官方的头像合包...") {
+            val msg = engine.repairAllHeadBundlesFromCdn { appendLog(it) }
+            refreshLiveStateLocked()
+            msg
+        }
+    }
+
     fun setAutoCheckUpdateEnabled(enabled: Boolean) {
         autoCheckUpdate = enabled
         prefs.edit().putBoolean("auto_check_update", enabled).apply()

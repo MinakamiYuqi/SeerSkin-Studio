@@ -1,23 +1,23 @@
 {
-  "pc_version": "1.6.2",
-  "android_version": "1.6.2",
-  "tag": "v1.6.2",
+  "pc_version": "1.6.3",
+  "android_version": "1.6.3",
+  "tag": "v1.6.3",
   "released_at": "2026-12-24",
   "pc_exe_name": "SeerSkinStudio.exe",
-  "pc_exe_size": 31653577,
-  "pc_exe_sha256": "176de184c559e91a2f40403c358571ef8b8753f3df7d256fe2e9d71303892168",
-  "android_apk_name": "SeerSkinStudio-Android-v1.6.2.apk",
-  "android_apk_size": 27332583,
-  "android_apk_sha256": "04b870da2b27519a79802145af8b0d3db3afaef466ac839ff824d1cf817841f5",
-  "release_url": "https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/tag/v1.6.2",
+  "pc_exe_size": 31659417,
+  "pc_exe_sha256": "9ba1064579e0e895f691b062440db5267cf45f105b141f0aefcbd35664fad1f4",
+  "android_apk_name": "SeerSkinStudio-Android-v1.6.3.apk",
+  "android_apk_size": 27348971,
+  "android_apk_sha256": "1afd6308a040ae55fb9a4639cb6f2a03ca6911a37fdf04691fc2189db78534a3",
+  "release_url": "https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/tag/v1.6.3",
   "highlights": [
-    "全部 99 支赛尔计划高清大招动画 + 6 条附带登场语音已托管至独立素材库 SeerSkin-Assets，无需自备压缩包，点击任意卡片即可国内 5 路免梯按需秒下、校验 SHA-256 并直接试看装入",
-    "内置国内免梯直连在线更新检测与高速下载（启动静默检测、仅在公告与设置页温和提醒、绝不强制更新）",
-    "独立全屏「⚔️ 技能实机预览台」支持免写游戏试演大招视频/衔接收招/追击动作/语音与官方原版对比"
+    "修复共享 300 头像合包单只还原与同包换肤/改头像读取漏洞：单只局部还原缺备份时自动从官服 CDN 拉取纯净原版回填，彻底杜绝头像变成孤儿换不回来",
+    "在「📦 已生效 & 还原」新增「🩺 残留头像急救箱」：支持单只精准从官服恢复原版头像（保留其他换肤头像）或一键恢复全部偏离官方的头像合包；一键全部还原亦会自动清扫历史残留头像包",
+    "修复 PC 端左侧导航栏在窗口缩放/小屏下溢出遮挡底部的 Bug，新增独立细滚动条并固定底部状态与一键还原区"
   ],
   "android_highlights": [
-    "安卓端重磅上线「🎬 赛计大招 (99)」高清影院：内置 1 MB 缩略图，点开任意角色即可通过国内 5 路免梯镜像从独立素材库按需秒下 2–6 MB 高清 MP4、校验 SHA-256、原生播放器试看并多选精灵/皮肤一键绑定最新第五技能",
-    "同步国内免梯在线版本检测与 APK 高速下载（SHA-256 校验 + 一键安装，绝不强制更新）",
-    "同步 39 款玩家自制 SWF 展厅（含 6 款台服未和谐 + 超大位图防爆保护）与战斗视频直出声音开关"
+    "修复共享 300 头像合包局部还原与历史残留问题，在「管理 → 已生效」新增「🩺 残留头像急救箱」（支持单只从官服恢复原版头像或一键恢复全部偏离官方的头像合包）",
+    "一键全部还原自动联网清扫历史残留的孤儿头像合包",
+    "保留「🎬 赛计大招 (99)」国内免梯按需影院、39 款 SWF 展厅与国内免梯在线更新"
   ]
 }
