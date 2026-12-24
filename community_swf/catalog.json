@@ -1,8 +1,8 @@
 {
-  "version": 4,
+  "version": 5,
   "repo": "MinakamiYuqi/SeerSkin-Studio",
   "branch": "main",
-  "updated_at": "2026-12-23",
+  "updated_at": "2026-12-24",
   "categories": [
     {
       "id": "taiwan",
@@ -2290,6 +2290,63 @@
       ],
       "summary": "匠心主题鳗鳗军团魔改皮肤，792 KB 轻量化纯矢量，26 FPS 408 帧全动作支持。",
       "author": "小米饭"
+    },
+    {
+      "id": "mengjun_suolunsen",
+      "title": "萌君索伦森",
+      "original_filename": "萌君索伦森【哈雷斯&小米饭】.swf",
+      "filename": "mengjun_suolunsen.swf",
+      "preview": "mengjun_suolunsen.jpg",
+      "author": "哈雷斯 & 小米饭",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 306136,
+      "sha256": "973372a8a73c2fd3476f231bd771a4e1d3f19027673b69e48d2867c174c1c00e",
+      "target_pid": "3414",
+      "target_name": "混沌魔君索伦森",
+      "recommended_zoom": 1.5,
+      "total_frames": 356,
+      "fps": 25.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 16
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 135
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 97
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 100
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 8
+        }
+      ],
+      "shape_count": 177,
+      "morph_count": 4,
+      "bitmap_count": 20,
+      "sound_count": 0,
+      "filter_hits": 2705,
+      "is_bitmap_heavy": false,
+      "tags": [
+        "玩家自制",
+        "萌君",
+        "索伦森",
+        "纯矢量"
+      ],
+      "summary": "群友 哈雷斯 & 小米饭 联合打造的 Q 版萌君索伦森！299 KB 轻量纯矢量（含 2705 处炫光滤镜），356 帧 5 动作全齐，推荐 1.5x 部件超清引擎直出 8K 满血锐度。"
     }
   ]
 }
