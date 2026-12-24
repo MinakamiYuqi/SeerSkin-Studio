@@ -246,15 +246,33 @@ def _locate_pet_bundle(game_root: str, pid: str) -> Tuple[str, ym.BundleRecord, 
     pid_s = str(int(str(pid).strip()))
     _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
     _, pet_cdir = ym.package_dirs(norm, PET_PKG)
-    hit = pet_m.find_asset(PET_PREFAB_FMT % pid_s)
+    eff_pid = pid_s
+    hit = pet_m.find_asset(PET_PREFAB_FMT % eff_pid)
     if hit:
         _, bundle = hit
     else:
-        bundle = pet_m.bundle_by_name.get(f"pskilltimeline_spines_{pid_s}")
+        bundle = pet_m.bundle_by_name.get(f"pskilltimeline_spines_{eff_pid}")
+    if not bundle:
+        # Auto-follow monsters.bytes real_id for classic/reused skins (e.g. #1400847 -> #3403, #1400840 -> #1400812)
+        try:
+            from . import skill_fx_studio as _sfx
+
+            model_pid = _sfx._resolve_pet_model_pid(norm, pid_s, pet_m)
+            if model_pid and model_pid != pid_s:
+                eff_pid = model_pid
+                hit2 = pet_m.find_asset(PET_PREFAB_FMT % eff_pid)
+                if hit2:
+                    _, bundle = hit2
+                else:
+                    bundle = pet_m.bundle_by_name.get(f"pskilltimeline_spines_{eff_pid}")
+        except Exception:
+            pass
     if not bundle:
         raise RuntimeError(f"PetAnimPackage 中未找到精灵 #{pid_s}")
     _, dp, _ = ym.bundle_cache_paths(pet_cdir, bundle.fhash)
     if not os.path.isfile(dp):
+        if eff_pid != pid_s:
+            raise RuntimeError(f"本地未缓存精灵 #{pid_s}（复用模型 #{eff_pid}）的模型包，请先在游戏图鉴查看一次")
         raise RuntimeError(f"本地未缓存精灵 #{pid_s} 的模型包，请先在游戏图鉴查看一次")
     return dp, bundle, pet_m, pet_cdir
 
@@ -324,7 +342,9 @@ def extract_pet_animation_data(
             from . import skill_fx_studio as _sfx
 
             st = _sfx.load_skill_fx_state(data_root)
-            orig = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:ppets_{pid_s}")
+            orig = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:{bundle.name}") or (
+                st.get("orig_bundles") or {}
+            ).get(f"{PET_PKG}:ppets_{pid_s}")
             if orig and orig.get("orig_fhash"):
                 _, orig_dp, _ = ym.bundle_cache_paths(pet_cdir, orig["orig_fhash"])
                 if os.path.isfile(orig_dp):

@@ -2294,6 +2294,17 @@ class SkinEngine:
                 target_bundle_name=t_bundle.name,
                 source_prefab_path=None,
             )
+            # Dynamically bind any carried `moves_*` / `sa5` exclusive ultimate sequence onto the ACTUAL target
+            # pet (or owning monster when target is a skin/transformed skin) at install time!
+            try:
+                sk_info = sfx.list_pet_skills(norm, pid_s)
+                fifth_ids = sk_info.get("fifth_skill_ids") or []
+                if fifth_ids:
+                    new_bytes, inherited = sfx.rewrite_pet_bundle_inherit_moves(new_bytes, int(fifth_ids[0]))
+                    if inherited:
+                        log(f"[专属大招动态绑定] 已根据目标 #{pid_s} 真实第五技能自动绑定: {', '.join(inherited)}")
+            except Exception:
+                pass
             fhash, fcrc, fsize, _ = self._write_cache_bundle(pet_cdir, new_bytes)
 
             self._snapshot_manifest(f"custom_bundle_{pid_s}", pet_mp, pet_hp)

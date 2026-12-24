@@ -689,10 +689,17 @@ object SkillTimelinePatcher {
         return Triple(fps, frameCnt, audCh to audSr)
     }
 
+    data class VirtualVideoBundleResult(
+        val bundleBytes: ByteArray,
+        val bundleName: String,
+        val primaryAssetPath: String,
+        val allAssetPaths: List<String>,
+    )
+
     /**
      * Package any MP4 into a standalone UnityFS VideoClip bundle matching official pgame_videos_* layout,
      * renaming internal CAB-* & .resource to avoid Unity duplicate-CAB collisions.
-     * Returns (bundleBytes, bundleName, assetPath).
+     * Registers all unique `Assets/Game/Videos/<pid>/<videoName>.mp4` aliases in m_Container (zero extra bytes).
      */
     @Suppress("UNCHECKED_CAST")
     fun buildVirtualVideoClipBundle(
@@ -700,14 +707,20 @@ object SkillTimelinePatcher {
         petId: String,
         videoName: String,
         mp4Bytes: ByteArray,
-    ): Triple<ByteArray, String, String> {
+        extraAliasPids: List<String> = emptyList(),
+    ): VirtualVideoBundleResult {
         require(Mp4SpeedPatcher.isValidMp4(mp4Bytes)) { "所选文件不是有效的 MP4 视频（缺少 ftyp 头）" }
         val bundle = UnityFsBundle.unpack(templateBundleBytes)
         val mainNode = bundle.mainSerializedNode()
         val resNode = bundle.findNodeBySuffix(".resource")
             ?: throw IllegalStateException("模板视频包缺少 .resource 流文件")
 
-        val assetPath = "Assets/Game/Videos/$petId/$videoName.mp4"
+        val aliasPids = (listOf(petId) + extraAliasPids)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it.all { ch -> ch.isDigit() } && it != "0" }
+            .distinct()
+        val allAssetPaths = aliasPids.map { "Assets/Game/Videos/$it/$videoName.mp4" }
+        val assetPath = allAssetPaths.first()
         val bundleName = "seerskin_vid_${petId}_${videoName}".lowercase()
         val newCab = "CAB-" + YooManifest.computeMd5("${bundleName}_${mp4Bytes.size}".toByteArray(Charsets.UTF_8))
         val newResName = "$newCab.resource"
@@ -750,8 +763,8 @@ object SkillTimelinePatcher {
         mainNode.name = newCab
         resNode.name = newResName
         resNode.data = mp4Bytes
-        UnityFsBundle.rewriteAssetBundleContainerPath(bundle, assetPath.lowercase(), bundleName)
-        return Triple(UnityFsBundle.pack(bundle), bundleName, assetPath)
+        UnityFsBundle.rewriteAssetBundleContainerPaths(bundle, allAssetPaths.map { it.lowercase() }, bundleName)
+        return VirtualVideoBundleResult(UnityFsBundle.pack(bundle), bundleName, assetPath, allAssetPaths)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -892,5 +905,104 @@ object SkillTimelinePatcher {
         require(replacements.isNotEmpty()) { "精灵模型包中未找到 SwfClipAsset.Sequences，暂不支持绑定该模型" }
         mainNode.data = UnityFsBundle.rebuildSerializedFile(sf, replacements)
         return UnityFsBundle.pack(bundle) to chosenBaseName
+    }
+
+    /**
+     * Clone any existing `moves_*` / `sa5` exclusive ultimate sequence inside a skin/SWF bundle
+     * onto `moves_<targetFifthSkillId>` at install time (mirrors PC `rewrite_pet_bundle_inherit_moves`).
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun rewritePetBundleInheritMoves(
+        petBundleBytes: ByteArray,
+        targetFifthSkillId: Int,
+    ): Pair<ByteArray, List<String>> {
+        if (targetFifthSkillId <= 0) return petBundleBytes to emptyList()
+        val bundle = UnityFsBundle.unpack(petBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = UnityFsBundle.parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val targetName = "moves_$targetFifthSkillId"
+        val movesPat = Regex("^moves_\\d+(_\\d+)?$")
+        val added = ArrayList<String>()
+        val replacements = LinkedHashMap<Long, ByteArray>()
+
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_MONO_BEHAVIOUR) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            if (!root.children.any { it.name == "Sequences" }) continue
+            val tt = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            val seqs = (tt["Sequences"] as? MutableList<Any?>) ?: continue
+            val existingNames = seqs.mapNotNull { (it as? Map<*, *>)?.get("Name")?.toString() }.toHashSet()
+            if (targetName in existingNames) break
+            var srcMoves = seqs.mapNotNull { it as? Map<String, Any?> }.filter {
+                movesPat.matches(it["Name"]?.toString().orEmpty())
+            }
+            if (srcMoves.isEmpty()) {
+                srcMoves = seqs.mapNotNull { it as? Map<String, Any?> }.filter {
+                    it["Name"]?.toString() == "sa5"
+                }
+            }
+            if (srcMoves.isEmpty()) break
+            if (srcMoves.size == 1) {
+                val cloned = deepCopyTree(srcMoves[0]) as MutableMap<String, Any?>
+                val srcNm = srcMoves[0]["Name"]?.toString().orEmpty()
+                cloned["Name"] = targetName
+                seqs.add(cloned)
+                added.add("$srcNm -> $targetName")
+            } else {
+                for ((idx, sm) in srcMoves.withIndex()) {
+                    val nm = if (idx == 0) targetName else "${targetName}_$idx"
+                    if (nm in existingNames) continue
+                    val cloned = deepCopyTree(sm) as MutableMap<String, Any?>
+                    val srcNm = sm["Name"]?.toString().orEmpty()
+                    cloned["Name"] = nm
+                    seqs.add(cloned)
+                    added.add("$srcNm -> $nm")
+                }
+            }
+            if (added.isNotEmpty()) {
+                tt["Sequences"] = seqs
+                replacements[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+            }
+            break
+        }
+        if (replacements.isEmpty()) return petBundleBytes to emptyList()
+        mainNode.data = UnityFsBundle.rebuildSerializedFile(sf, replacements)
+        return UnityFsBundle.pack(bundle) to added
+    }
+
+    /**
+     * Surgically remove injected `moves_<skillId>` sequence(s) from a shared `ppets_*` bundle
+     * (used when reverting a single reused-skin video while another active record shares the same model bundle).
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun removeSkillVideoSequences(
+        petBundleBytes: ByteArray,
+        skillIds: Set<Int>,
+    ): ByteArray? {
+        if (skillIds.isEmpty()) return null
+        val bundle = UnityFsBundle.unpack(petBundleBytes)
+        val mainNode = bundle.mainSerializedNode()
+        val sf = UnityFsBundle.parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val targetNames = skillIds.map { "moves_$it" }.toSet()
+        val replacements = LinkedHashMap<Long, ByteArray>()
+
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_MONO_BEHAVIOUR) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            if (!root.children.any { it.name == "Sequences" }) continue
+            val tt = UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            val seqs = (tt["Sequences"] as? MutableList<Any?>) ?: continue
+            val removed = seqs.removeAll { (it as? Map<*, *>)?.get("Name")?.toString() in targetNames }
+            if (removed) {
+                tt["Sequences"] = seqs
+                replacements[obj.pathId] = UnityTypeTree.writeObject(root, tt)
+            }
+            break
+        }
+        if (replacements.isEmpty()) return null
+        mainNode.data = UnityFsBundle.rebuildSerializedFile(sf, replacements)
+        return UnityFsBundle.pack(bundle)
     }
 }

@@ -1300,12 +1300,48 @@ def _load_skills_db(game_root: str) -> Dict[str, Any]:
         except Exception:
             pass
 
+    # Reverse index: model_pid -> list of classic/reused skins that render using `ppets_<model_pid>`
+    # e.g. 3403 -> [{skin_pid: 1400847, owner_mon_id: 4911, ...}], 1400812 -> [{skin_pid: 1400840, owner_mon_id: 4911, ...}]
+    reused_by: Dict[int, List[Dict[str, Any]]] = {}
+    for m_id, m_ent in monsters_moves.items():
+        rid = int(m_ent.get("real_id") or 0)
+        if rid <= 0:
+            continue
+        # Follow real_id up to 3 hops to the ultimate source model ID
+        cur = rid
+        visited = {m_id, cur}
+        for _ in range(2):
+            nxt_m = monsters_moves.get(cur)
+            nxt_r = int(nxt_m.get("real_id") or 0) if nxt_m else 0
+            if nxt_r <= 0 or nxt_r in visited:
+                break
+            visited.add(nxt_r)
+            cur = nxt_r
+        own_id = int(skin_to_mon.get(m_id) or m_id)
+        root_own_id = int(skin_to_mon.get(cur) or cur)
+        if own_id <= 0 or own_id == root_own_id:
+            continue
+        own_m = monsters_moves.get(own_id)
+        if not own_m and not hide_moves.get(own_id):
+            continue
+        own_name = (own_m.get("name") if own_m else "") or f"#{own_id}"
+        sk_name = skin_names.get(m_id) or m_ent.get("name") or f"#{m_id}"
+        reused_by.setdefault(cur, []).append(
+            {
+                "skin_pid": int(m_id),
+                "skin_name": sk_name,
+                "owner_mon_id": own_id,
+                "owner_mon_name": own_name,
+            }
+        )
+
     db = {
         "moves": moves,
         "hide_moves": hide_moves,
         "monsters": monsters_moves,
         "skin_to_mon": skin_to_mon,
         "skin_names": skin_names,
+        "reused_by": reused_by,
     }
     # Precompute how many monsters own each move ID so we can identify pet-exclusive moves safely
     owner_cnt: Dict[int, int] = {}
@@ -1320,6 +1356,39 @@ def _load_skills_db(game_root: str) -> Dict[str, Any]:
         _SKILLS_CACHE.clear()
         _SKILLS_CACHE[key] = db
     return db
+
+
+def _resolve_pet_model_pid(
+    norm: str, pid_s: str, pm: Optional[ym.ParsedManifest] = None
+) -> str:
+    """Resolve the actual PetAnimPackage `ppets_<model_pid>` bundle owner for a pet or reused/classic skin.
+
+    If `ppets_<pid_s>` exists directly in PetAnimPackage, return `pid_s`.
+    Otherwise follow `monsters.bytes` `real_id` (up to 3 hops, e.g. #1400847 -> #3403, #1400840 -> #1400812)
+    until an existing `ppets_<cur>` bundle is found.
+    """
+    if pm is None:
+        _, _, _, _, pm = ym.load_package_manifest(norm, PET_PKG)
+    if f"ppets_{pid_s}" in pm.bundle_by_name:
+        return pid_s
+    try:
+        mon_map = _load_skills_db(norm).get("monsters") or {}
+        cur = int(pid_s)
+        visited = {cur}
+        for _ in range(3):
+            m = mon_map.get(cur)
+            if not m:
+                break
+            rid = int(m.get("real_id") or 0)
+            if rid <= 0 or rid in visited:
+                break
+            visited.add(rid)
+            if f"ppets_{rid}" in pm.bundle_by_name:
+                return str(rid)
+            cur = rid
+    except Exception:
+        pass
+    return pid_s
 
 
 def list_pet_skills(game_root: str, pet_id: str) -> Dict[str, Any]:
@@ -1355,12 +1424,13 @@ def list_pet_skills(game_root: str, pet_id: str) -> Dict[str, Any]:
     extra_ids = list(mon["extra_ids"]) if mon else []
     learn_ids = list(mon["learn_ids"]) if mon else []
 
-    # Inspect current ppets_<pid> sequences & embedded AudioSource
+    # Inspect current ppets_<model_pid> sequences & embedded AudioSource (follows real_id for classic/reused skins)
     _, _, _, _, pm = ym.load_package_manifest(norm, PET_PKG)
     _, pc = ym.package_dirs(norm, PET_PKG)
+    model_pid = _resolve_pet_model_pid(norm, pid_s, pm)
     sequences: List[Dict[str, Any]] = []
     has_appear_voice = False
-    b = pm.bundle_by_name.get(f"ppets_{pid_s}")
+    b = pm.bundle_by_name.get(f"ppets_{model_pid}")
     if b:
         _, dp, _ = ym.bundle_cache_paths(pc, b.fhash)
         if os.path.isfile(dp):
@@ -1390,27 +1460,41 @@ def list_pet_skills(game_root: str, pet_id: str) -> Dict[str, Any]:
     seen: set[int] = set()
     skills: List[Dict[str, Any]] = []
 
-    def _add_skill(sid: int, is_fifth: bool = False, is_extra: bool = False):
+    def _add_skill(
+        sid: int,
+        is_fifth: bool = False,
+        is_extra: bool = False,
+        *,
+        reused_owner_id: int = 0,
+        reused_owner_name: str = "",
+        reused_skin_id: int = 0,
+    ):
         if sid <= 0 or sid in seen:
             return
         seen.add(sid)
         m = moves.get(sid)
         if not m:
             return
-        skills.append(
-            {
-                "id": sid,
-                "name": m["name"],
-                "category": m["category"],
-                "category_label": m["category_label"],
-                "power": m["power"],
-                "ordinary": m["ordinary"],
-                "owners": db.get("move_owners", {}).get(sid, 99),
-                "is_fifth": is_fifth,
-                "is_extra": is_extra,
-                "has_moves_seq": f"moves_{sid}" in seq_names,
-            }
-        )
+        nm = m["name"]
+        if reused_owner_id > 0 and reused_owner_name:
+            nm = f"{nm} [复用·{reused_owner_name}]"
+        entry: Dict[str, Any] = {
+            "id": sid,
+            "name": nm,
+            "category": m["category"],
+            "category_label": m["category_label"],
+            "power": m["power"],
+            "ordinary": m["ordinary"],
+            "owners": db.get("move_owners", {}).get(sid, 99),
+            "is_fifth": is_fifth,
+            "is_extra": is_extra,
+            "has_moves_seq": f"moves_{sid}" in seq_names,
+        }
+        if reused_owner_id > 0:
+            entry["reused_owner_id"] = reused_owner_id
+            entry["reused_owner_name"] = reused_owner_name
+            entry["reused_skin_id"] = reused_skin_id
+        skills.append(entry)
 
     for sid in fifth_ids:
         _add_skill(sid, is_fifth=True)
@@ -1419,12 +1503,35 @@ def list_pet_skills(game_root: str, pet_id: str) -> Dict[str, Any]:
     for sid in reversed(learn_ids):
         _add_skill(sid)
 
+    # Also surface skills of other monsters whose classic/reused skins share `ppets_<model_pid>`
+    # (e.g. picking #1400812 or #3403 directly still lets players pick #4911's fifth #38419!)
+    reused_list = (db.get("reused_by") or {}).get(int(model_pid), []) if model_pid.isdigit() else []
+    reused_owners_seen: set[int] = {skill_owner_id}
+    for rref in reused_list:
+        r_own = int(rref.get("owner_mon_id") or 0)
+        if r_own <= 0 or r_own in reused_owners_seen:
+            continue
+        reused_owners_seen.add(r_own)
+        r_mon = mon_map.get(r_own)
+        r_name = str(rref.get("owner_mon_name") or (r_mon["name"] if r_mon else f"#{r_own}"))
+        r_skin = int(rref.get("skin_pid") or 0)
+        for sid in sorted(dict.fromkeys(hide_moves.get(r_own, [])), reverse=True):
+            _add_skill(sid, is_fifth=True, reused_owner_id=r_own, reused_owner_name=r_name, reused_skin_id=r_skin)
+        if r_mon:
+            for sid in reversed(list(r_mon.get("extra_ids") or [])):
+                _add_skill(sid, is_extra=True, reused_owner_id=r_own, reused_owner_name=r_name, reused_skin_id=r_skin)
+            for sid in reversed(list(r_mon.get("learn_ids") or [])):
+                _add_skill(sid, reused_owner_id=r_own, reused_owner_name=r_name, reused_skin_id=r_skin)
+
     display_name = skin_names.get(pid_i) or (mon["name"] if mon and skill_owner_id == pid_i else f"#{pid_s}")
     return {
         "pet_id": pid_s,
         "pet_name": display_name,
         "base_pet_id": str(skill_owner_id),
         "base_pet_name": mon["name"] if mon else "",
+        "model_pid": model_pid,
+        "is_reused_model": model_pid != pid_s,
+        "reused_by": reused_list,
         "fifth_skill_ids": fifth_ids,
         "skills": skills,
         "sequences": sequences,
@@ -1471,7 +1578,11 @@ def _list_native_moves_from_backup(game_root: str, data_root: str, pid_s: str) -
     out: set[str] = set()
     try:
         st = load_skill_fx_state(data_root)
-        orig = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:ppets_{pid_s}")
+        orig_map = st.get("orig_bundles") or {}
+        orig = orig_map.get(f"{PET_PKG}:ppets_{pid_s}")
+        if not orig:
+            model_pid = _resolve_pet_model_pid(game_root, pid_s)
+            orig = orig_map.get(f"{PET_PKG}:ppets_{model_pid}")
         if not orig or not orig.get("orig_fhash"):
             return out
         _, pc = ym.package_dirs(game_root, PET_PKG)
@@ -1508,7 +1619,11 @@ def _load_native_moves_seq_from_backup(
     """Look up an unmodified official `moves_<sid>` sequence from orig_bundles backup if available."""
     try:
         st = load_skill_fx_state(data_root)
-        orig = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:ppets_{pid_s}")
+        orig_map = st.get("orig_bundles") or {}
+        orig = orig_map.get(f"{PET_PKG}:ppets_{pid_s}")
+        if not orig:
+            model_pid = _resolve_pet_model_pid(game_root, pid_s)
+            orig = orig_map.get(f"{PET_PKG}:ppets_{model_pid}")
         if not orig or not orig.get("orig_fhash"):
             return None
         _, pc = ym.package_dirs(game_root, PET_PKG)
@@ -1762,8 +1877,15 @@ def _build_virtual_videoclip_bundle(
     pet_id: str,
     video_name: str,
     mp4_bytes: bytes,
-) -> Tuple[bytes, str, str]:
-    """Package an arbitrary MP4 into a standalone UnityFS VideoClip bundle matching official pgame_videos_* layout."""
+    *,
+    extra_alias_pids: Optional[Sequence[str]] = None,
+) -> Tuple[bytes, str, str, List[str]]:
+    """Package an arbitrary MP4 into a standalone UnityFS VideoClip bundle matching official pgame_videos_* layout.
+
+    When `extra_alias_pids` is provided (e.g. reused skin's `model_pid` and owning `base_pet_id`),
+    registers all unique `Assets/Game/Videos/<pid>/<video_name>.mp4` aliases in `AssetBundle.m_Container`
+    pointing to the exact same embedded VideoClip (zero extra MP4 bytes).
+    """
     # Load an official pgame_videos_* bundle as template
     _, _, _, _, pm = ym.load_package_manifest(game_root, PET_PKG)
     _, pc = ym.package_dirs(game_root, PET_PKG)
@@ -1829,7 +1951,13 @@ def _build_virtual_videoclip_bundle(
     except Exception:
         pass
 
-    asset_path = f"Assets/Game/Videos/{pet_id}/{video_name}.mp4"
+    alias_pids: List[str] = []
+    for cand_p in [str(pet_id)] + [str(x) for x in (extra_alias_pids or [])]:
+        cs = cand_p.strip()
+        if cs and cs.isdigit() and int(cs) > 0 and cs not in alias_pids:
+            alias_pids.append(cs)
+    all_asset_paths = [f"Assets/Game/Videos/{p}/{video_name}.mp4" for p in alias_pids]
+    asset_path = all_asset_paths[0]
     bundle_name = f"seerskin_vid_{pet_id}_{video_name}".lower()
     new_cab = "CAB-" + hashlib.md5(f"{bundle_name}_{len(mp4_bytes)}".encode()).hexdigest()
     new_res_name = f"{new_cab}.resource"
@@ -1862,13 +1990,16 @@ def _build_virtual_videoclip_bundle(
             tr = o.read_typetree()
             tr["m_Name"] = bundle_name
             tr["m_AssetBundleName"] = bundle_name
+            orig_cont = tr.get("m_Container", [])
             new_cont = []
-            for _, info in tr.get("m_Container", []):
-                new_cont.append((asset_path.lower(), info))
+            if orig_cont:
+                first_info = orig_cont[0][1]
+                for ap in all_asset_paths:
+                    new_cont.append((ap.lower(), copy.deepcopy(first_info)))
             tr["m_Container"] = new_cont
             o.save_typetree(tr)
 
-    return bytes(env.file.save(packer="lz4")), bundle_name, asset_path
+    return bytes(env.file.save(packer="lz4")), bundle_name, asset_path, all_asset_paths
 
 
 def _build_virtual_skill_voice_bundle(
@@ -2003,12 +2134,13 @@ def _apply_pet_bundle_patch(
     extra_bundles: Optional[List[Tuple[str, str, str, int]]] = None,
     extra_assets: Optional[List[Tuple[str, str]]] = None,
 ) -> Dict[str, Any]:
-    """Patch ppets_<pid_s> in PetAnimPackage (preserving original backup) & optional extra virtual bundles/assets."""
+    """Patch ppets_<model_pid> in PetAnimPackage (auto-following real_id for classic/reused skins)."""
     ver, mp, hp, raw, pm = ym.load_package_manifest(norm, PET_PKG)
     _, pc = ym.package_dirs(norm, PET_PKG)
-    b = pm.bundle_by_name.get(f"ppets_{pid_s}")
+    model_pid = _resolve_pet_model_pid(norm, pid_s, pm)
+    b = pm.bundle_by_name.get(f"ppets_{model_pid}")
     if not b:
-        raise SkillFxError(f"PetAnimPackage 中未找到精灵 #{pid_s} 的模型包 ppets_{pid_s}")
+        raise SkillFxError(f"PetAnimPackage 中未找到精灵 #{pid_s} 的模型包 ppets_{model_pid}")
     _, dp, _ = ym.bundle_cache_paths(pc, b.fhash)
     if not os.path.isfile(dp):
         dp = _ensure_cached_bundle_path(norm, PET_PKG, b.name)
@@ -2080,6 +2212,7 @@ def _apply_pet_bundle_patch(
     return {
         "version": ver,
         "bundle_name": b.name,
+        "model_pid": model_pid,
         "orig_fhash": b.fhash,
         "orig_fcrc": b.fcrc,
         "orig_fsize": int(b.fsize),
@@ -2186,8 +2319,13 @@ def install_pet_skill_video(
 
         # Resolve preferred base sequence matching the skill's actual category (物攻->attack, 特攻->sa, 属性->cp)
         pref_seq_by_cat = "sa"
+        skill_owner_id = int(pid_s)
+        reused_refs: List[Dict[str, Any]] = []
+        model_pid = _resolve_pet_model_pid(norm, pid_s)
+        is_cross_owner_skill = False
         try:
-            mv = (_load_skills_db(norm).get("moves") or {}).get(sid)
+            db_s = _load_skills_db(norm)
+            mv = (db_s.get("moves") or {}).get(sid)
             if mv:
                 cat = int(mv.get("category", 0) or 0)
                 if cat == 1:
@@ -2196,12 +2334,36 @@ def install_pet_skill_video(
                     pref_seq_by_cat = "sa"
                 elif cat == 4:
                     pref_seq_by_cat = "cp"
+            mapped_mon = (db_s.get("skin_to_mon") or {}).get(int(pid_s))
+            if mapped_mon:
+                skill_owner_id = int(mapped_mon)
+            if model_pid.isdigit():
+                reused_refs = list((db_s.get("reused_by") or {}).get(int(model_pid), []))
+            # Check if `sid` belongs to one of the monsters reusing this model rather than `skill_owner_id`
+            own_hide = set((db_s.get("hide_moves") or {}).get(skill_owner_id, []))
+            own_m = (db_s.get("monsters") or {}).get(skill_owner_id) or {}
+            own_all = own_hide | set(own_m.get("learn_ids") or []) | set(own_m.get("extra_ids") or [])
+            if sid not in own_all and reused_refs:
+                is_cross_owner_skill = True
         except Exception:
             pass
 
-        video_name = f"s{sid}"
+        # Reused/classic skins (e.g. #1400847 -> ppets_3403, #1400840 -> ppets_1400812) or cross-owner bindings on
+        # a shared source model use a skin-scoped video_name (`s<sid>_k<pid_s>`) + multi-alias AssetPaths covering
+        # {pid_s, model_pid, owner_mon_id, all reusing skin/owner IDs} so they hit 100% and never overwrite base pet!
+        video_name = f"s{sid}" if (model_pid == pid_s and not is_cross_owner_skill) else f"s{sid}_k{pid_s}"
+        alias_cands = [model_pid, str(skill_owner_id)]
+        for rref in reused_refs:
+            alias_cands.append(str(rref.get("skin_pid") or ""))
+            alias_cands.append(str(rref.get("owner_mon_id") or ""))
+        alias_pids: List[str] = []
+        for c in alias_cands:
+            if c and c.isdigit() and int(c) > 0 and c != pid_s and c not in alias_pids:
+                alias_pids.append(c)
         mp4_cached = _cache_skill_fx_media(data_root, mp4_path, f"vid_{pid_s}_{sid}")
-        v_bytes, v_bname, v_apath = _build_virtual_videoclip_bundle(norm, pid_s, video_name, mp4_bytes)
+        v_bytes, v_bname, v_apath, v_all_apaths = _build_virtual_videoclip_bundle(
+            norm, pid_s, video_name, mp4_bytes, extra_alias_pids=alias_pids
+        )
         _, pc = ym.package_dirs(norm, PET_PKG)
         vfh, vfc, vfs = _write_cache_bundle(pc, v_bytes)
 
@@ -2320,7 +2482,7 @@ def install_pet_skill_video(
             pid_s,
             _mut,
             extra_bundles=[(v_bname, vfh, vfc, vfs)],
-            extra_assets=[(v_apath, v_bname)],
+            extra_assets=[(ap, v_bname) for ap in v_all_apaths],
         )
 
         audio_enabled = False
@@ -2340,6 +2502,7 @@ def install_pet_skill_video(
                 "id": eid,
                 "kind": "skill_video",
                 "pet_id": pid_s,
+                "model_pid": model_pid,
                 "skill_id": sid,
                 "source_seq": req_seq,
                 "trigger_frame": int(trigger_frame),
@@ -2349,18 +2512,22 @@ def install_pet_skill_video(
                 "video_name": video_name,
                 "video_bundle": v_bname,
                 "video_asset": v_apath,
+                "video_assets": v_all_apaths,
                 "video_fhash": vfh,
                 "pet_patch": res,
                 "updated_at": _now_str(),
             }
         )
         save_skill_fx_state(data_root, st)
-        log(f"[视频大招] 已为 #{pid_s} 技能 #{sid} 绑定视频 {os.path.basename(mp4_path)}（衔接模式: {req_seq}，{vfs:,} B）")
+        reuse_note = f"，穿透复用模型 ppets_{model_pid}" if model_pid != pid_s else ""
+        log(f"[视频大招] 已为 #{pid_s} 技能 #{sid} 绑定视频 {os.path.basename(mp4_path)}（衔接模式: {req_seq}{reuse_note}，{vfs:,} B）")
         return {
             "id": eid,
             "pet_id": pid_s,
+            "model_pid": model_pid,
             "skill_id": sid,
             "video_asset": v_apath,
+            "video_assets": v_all_apaths,
             "video_bundle": v_bname,
             "battle_audio_enabled": audio_enabled,
         }
@@ -2434,6 +2601,7 @@ def _patch_skill_replace_config(
     return {
         "version": ver,
         "bundle_name": b.name,
+        "model_pid": model_pid,
         "orig_fhash": b.fhash,
         "orig_fcrc": b.fcrc,
         "orig_fsize": int(b.fsize),
@@ -2545,7 +2713,7 @@ def install_pet_voice_pack(
                     battle_only_gate=battle_only_appear,
                 ),
             )
-            log(f"[出场语音] 已将原生 AudioSource 注入 ppets_{pid_s}（{'仅战斗触发' if battle_only_appear else '全场景触发'}）")
+            log(f"[出场语音] 已将原生 AudioSource 注入 {pet_patch['bundle_name']}（{'仅战斗触发' if battle_only_appear else '全场景触发'}）")
 
         skill_voice_info = None
         cfg_patch = None
@@ -2708,7 +2876,7 @@ def install_pet_multi_skill_voices(
                     battle_only_gate=battle_only_appear,
                 ),
             )
-            log(f"[出场语音] 已将原生出场语音 ({dur:.2f}s, {'仅战斗触发' if battle_only_appear else '全场景触发'}) 注入 ppets_{pid_s}")
+            log(f"[出场语音] 已将原生出场语音 ({dur:.2f}s, {'仅战斗触发' if battle_only_appear else '全场景触发'}) 注入 {pet_patch['bundle_name']}")
 
         sk_info = list_pet_skills(norm, pid_s)
         all_skills = sk_info.get("skills") or []
@@ -2933,27 +3101,41 @@ def restore_skill_fx_entry(
         pet_rm_bundles: set[str] = set()
         pet_rm_assets: set[str] = set()
         pet_restore_bundles: Dict[str, Tuple[str, str, int]] = {}
+        pet_shared_rm_seqs: Dict[str, set[int]] = {}
         keep_pet_bundles = {
             (e.get("pet_patch") or {}).get("bundle_name")
             for e in keep
             if e.get("pet_patch")
         }
+        keep_bundle_skills = {
+            ((e.get("pet_patch") or {}).get("bundle_name"), int(e.get("skill_id") or 0))
+            for e in keep
+            if e.get("pet_patch") and e.get("skill_id")
+        }
         for e in targets:
             if e.get("video_bundle"):
                 pet_rm_bundles.add(e["video_bundle"])
             if e.get("video_asset"):
-                pet_rm_assets.add(e["video_asset"].lower())
+                pet_rm_assets.add(str(e["video_asset"]).lower())
+            for ap in e.get("video_assets") or []:
+                if ap:
+                    pet_rm_assets.add(str(ap).lower())
             pp = e.get("pet_patch")
-            if pp and pp.get("bundle_name") and pp["bundle_name"] not in keep_pet_bundles:
+            if pp and pp.get("bundle_name"):
                 bn = pp["bundle_name"]
-                orig_info = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:{bn}") or pp
-                pet_restore_bundles[bn] = (
-                    orig_info["orig_fhash"],
-                    orig_info["orig_fcrc"],
-                    int(orig_info["orig_fsize"]),
-                )
+                if bn not in keep_pet_bundles:
+                    orig_info = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:{bn}") or pp
+                    pet_restore_bundles[bn] = (
+                        orig_info["orig_fhash"],
+                        orig_info["orig_fcrc"],
+                        int(orig_info["orig_fsize"]),
+                    )
+                elif e.get("kind") in ("skill_video", "skill_action") and e.get("skill_id"):
+                    sid_i = int(e["skill_id"])
+                    if (bn, sid_i) not in keep_bundle_skills:
+                        pet_shared_rm_seqs.setdefault(bn, set()).add(sid_i)
 
-        if pet_rm_bundles or pet_rm_assets or pet_restore_bundles:
+        if pet_rm_bundles or pet_rm_assets or pet_restore_bundles or pet_shared_rm_seqs:
             _, pmp, php, _, pm = ym.load_package_manifest(norm, PET_PKG)
             _, pc = ym.package_dirs(norm, PET_PKG)
             b_updates: Dict[str, Tuple[str, str, int]] = {}
@@ -2966,6 +3148,60 @@ def restore_skill_fx_entry(
                         ge.atomic_copy_file(bak, dp)
                         ge.atomic_write_bytes(ip, ym.build_cache_info_bytes(ofc, ofs))
                     b_updates[bn] = (ofh, ofc, ofs)
+            # Surgically remove reverted moves_<sid> sequences from shared ppets_* bundles (e.g. reused skins)
+            for bn, rm_sids in pet_shared_rm_seqs.items():
+                if bn in b_updates or bn not in pm.bundle_by_name:
+                    continue
+                cur_b = pm.bundle_by_name[bn]
+                _, cur_dp, _ = ym.bundle_cache_paths(pc, cur_b.fhash)
+                if not os.path.isfile(cur_dp):
+                    continue
+                try:
+                    with open(cur_dp, "rb") as f:
+                        env_cur = UnityPy.load(f.read())
+                    # Load official backup sequences if present so native moves_<sid> can be restored verbatim
+                    bak_native: Dict[str, Any] = {}
+                    orig_rec_b = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:{bn}")
+                    if orig_rec_b and orig_rec_b.get("orig_fhash"):
+                        bak_p = ge.original_bundle_backup_path(data_root, PET_PKG, orig_rec_b["orig_fhash"])
+                        if os.path.isfile(bak_p):
+                            with open(bak_p, "rb") as bf:
+                                env_bak = UnityPy.load(bf.read())
+                            for bo in env_bak.objects:
+                                if bo.type.name == "MonoBehaviour":
+                                    btr = bo.read_typetree()
+                                    if "Sequences" in btr:
+                                        for sq in btr.get("Sequences") or []:
+                                            bak_native[str(sq.get("Name") or "")] = sq
+                                        break
+                    changed_seq = False
+                    for o in env_cur.objects:
+                        if o.type.name != "MonoBehaviour":
+                            continue
+                        tr = o.read_typetree()
+                        if "Sequences" not in tr:
+                            continue
+                        seqs = tr.get("Sequences") or []
+                        pats = [re.compile(rf"^moves_{sid_i}(_\d+)?$") for sid_i in rm_sids]
+                        new_seqs = [sq for sq in seqs if not any(p.match(str(sq.get("Name") or "")) for p in pats)]
+                        for sid_i in rm_sids:
+                            nat_nm = f"moves_{sid_i}"
+                            if nat_nm in bak_native:
+                                new_seqs.append(copy.deepcopy(bak_native[nat_nm]))
+                        if len(new_seqs) != len(seqs) or any(f"moves_{sid_i}" in bak_native for sid_i in rm_sids):
+                            tr["Sequences"] = new_seqs
+                            o.save_typetree(tr)
+                            changed_seq = True
+                        break
+                    if changed_seq:
+                        nfh, nfc, nfs = _write_cache_bundle(pc, bytes(env_cur.file.save(packer="lz4")))
+                        b_updates[bn] = (nfh, nfc, nfs)
+                        for ke in keep:
+                            kpp = ke.get("pet_patch")
+                            if kpp and kpp.get("bundle_name") == bn:
+                                kpp["new_fhash"] = nfh
+                except Exception:
+                    pass
             new_pm_raw = ym.rebuild_manifest_bytes(
                 pm,
                 bundle_updates=b_updates,
@@ -3860,9 +4096,14 @@ def inspect_skill_fx_live_status(game_root: str, data_root: str) -> Dict[str, An
         eid = str(e.get("id") or "")
         ok = True
         reasons: List[str] = []
-        if e.get("video_asset") and not dm.find_asset(e["video_asset"]) and not pm.find_asset(e["video_asset"]):
-            ok = False
-            reasons.append("虚拟视频未注册")
+        vid_paths = [str(ap) for ap in (e.get("video_assets") or []) if ap]
+        if not vid_paths and e.get("video_asset"):
+            vid_paths = [str(e["video_asset"])]
+        for vap in vid_paths:
+            if not dm.find_asset(vap) and not pm.find_asset(vap):
+                ok = False
+                reasons.append("虚拟视频未注册")
+                break
         pp = e.get("pet_patch")
         if pp and pp.get("bundle_name") and pp.get("new_fhash"):
             cur = pm.bundle_by_name.get(pp["bundle_name"])
@@ -4058,6 +4299,10 @@ def extract_installed_pet_video_mp4(game_root: str, pet_id: str, video_name: str
     apath = f"Assets/Game/Videos/{pid_s}/{vname}.mp4"
     hit = pm.find_asset(apath)
     if not hit:
+        model_pid = _resolve_pet_model_pid(norm, pid_s, pm)
+        if model_pid != pid_s:
+            hit = pm.find_asset(f"Assets/Game/Videos/{model_pid}/{vname}.mp4")
+    if not hit:
         return None
     _, b = hit
     _, dp, _ = ym.bundle_cache_paths(pc, b.fhash)
@@ -4088,7 +4333,8 @@ def extract_installed_pet_appear_wav(game_root: str, pet_id: str) -> Optional[by
     pid_s = _clean_pid(pet_id)
     _, _, _, _, pm = ym.load_package_manifest(norm, PET_PKG)
     _, pc = ym.package_dirs(norm, PET_PKG)
-    b = pm.bundle_by_name.get(f"ppets_{pid_s}")
+    model_pid = _resolve_pet_model_pid(norm, pid_s, pm)
+    b = pm.bundle_by_name.get(f"ppets_{model_pid}")
     if not b:
         return None
     _, dp, _ = ym.bundle_cache_paths(pc, b.fhash)
@@ -4204,7 +4450,9 @@ def get_pet_preview_profile(game_root: str, data_root: str, pet_id: str) -> Dict
                         installed_voices["by_skill"][sid_s] = installed_voices["by_action"][act]
 
     has_official_backup = False
-    orig_rec = (st.get("orig_bundles") or {}).get(f"{PET_PKG}:ppets_{pid_s}")
+    model_pid = str(sk_info.get("model_pid") or pid_s)
+    orig_map = st.get("orig_bundles") or {}
+    orig_rec = orig_map.get(f"{PET_PKG}:ppets_{model_pid}") or orig_map.get(f"{PET_PKG}:ppets_{pid_s}")
     if orig_rec and orig_rec.get("orig_fhash"):
         _, pc_chk = ym.package_dirs(norm, PET_PKG)
         _, orig_dp_chk, _ = ym.bundle_cache_paths(pc_chk, orig_rec["orig_fhash"])

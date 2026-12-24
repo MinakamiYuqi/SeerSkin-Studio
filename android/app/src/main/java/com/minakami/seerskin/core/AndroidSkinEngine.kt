@@ -529,6 +529,13 @@ class AndroidSkinEngine(
         val skills: List<PetSkillItem>,
     )
 
+    private data class ReusedSkinRef(
+        val skinPid: Int,
+        val skinName: String,
+        val ownerMonId: Int,
+        val ownerMonName: String,
+    )
+
     private data class CachedSkillsDb(
         val cfgHash: String,
         val moves: Map<Int, ConfigTables.MoveInfo>,
@@ -536,6 +543,7 @@ class AndroidSkinEngine(
         val monsters: Map<Int, ConfigTables.MonsterEntry>,
         val skinToMon: Map<Int, Int>,
         val skinNames: Map<Int, String>,
+        val reusedBy: Map<Int, List<ReusedSkinRef>>,
     )
 
     private val dataRoot: File by lazy { File(context.filesDir, "userdata").apply { mkdirs() } }
@@ -1745,7 +1753,19 @@ class AndroidSkinEngine(
             newAssetPathLower = tPath,
             newBundleName = tBundle.name,
         )
-        val packed = UnityFsBundle.pack(bundle)
+        var packed = UnityFsBundle.pack(bundle)
+        // Dynamically bind carried `moves_*` / `sa5` exclusive sequences onto actual target pet/skin's fifth skill
+        try {
+            val fifthId = listPetSkills(tPid).fifthSkillIds.firstOrNull() ?: 0
+            if (fifthId > 0) {
+                val (rewritten, inherited) = SkillTimelinePatcher.rewritePetBundleInheritMoves(packed, fifthId)
+                if (inherited.isNotEmpty()) {
+                    packed = rewritten
+                    log("[专属大招动态绑定] 已根据目标 #$tPid 真实第五技能自动绑定: ${inherited.joinToString(", ")}")
+                }
+            }
+        } catch (_: Throwable) {
+        }
         val (newHash, newCrc, newSize) = writePatchedCacheBundle(PET_PKG, packed)
         commitManifestUpdates(petLm, listOf(YooManifest.PatchUpdate(tBundle, newHash, newCrc, newSize)))
 
@@ -2111,7 +2131,20 @@ class AndroidSkinEngine(
                 newAssetPathLower = tPath,
                 newBundleName = tBundle.name,
             )
-            val newBytes = UnityFsBundle.pack(bundle)
+            var newBytes = UnityFsBundle.pack(bundle)
+            if (tPid != effSkinPid) {
+                try {
+                    val fifthId = listPetSkills(tPid).fifthSkillIds.firstOrNull() ?: 0
+                    if (fifthId > 0) {
+                        val (rewritten, inherited) = SkillTimelinePatcher.rewritePetBundleInheritMoves(newBytes, fifthId)
+                        if (inherited.isNotEmpty()) {
+                            newBytes = rewritten
+                            log("[专属大招动态绑定] 已根据目标 #$tPid 真实第五技能自动继承: ${inherited.joinToString(", ")}")
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
             val (newHash, newCrc, newSize) = writePatchedCacheBundle(PET_PKG, newBytes)
             petUpdates[tBundle.index] = YooManifest.PatchUpdate(tBundle, newHash, newCrc, newSize)
             val swapExtra = JSONObject().apply { put("skinPid", sPid) }.toString()
@@ -3179,7 +3212,29 @@ class AndroidSkinEngine(
             }
         }
 
-        val db = CachedSkillsDb(cfgBundle.fhash, moves, hideMoves, monsters, skinToMon, skinNames)
+        // Reverse index: modelPid -> classic/reused skins that render using `ppets_<modelPid>`
+        val reusedBy = HashMap<Int, MutableList<ReusedSkinRef>>()
+        for ((mId, mEnt) in monsters) {
+            val rid = mEnt.realId
+            if (rid <= 0) continue
+            var cur = rid
+            val visited = hashSetOf(mId, cur)
+            for (hop in 0 until 2) {
+                val nxt = monsters[cur]?.realId ?: 0
+                if (nxt <= 0 || !visited.add(nxt)) break
+                cur = nxt
+            }
+            val ownId = skinToMon[mId] ?: mId
+            val rootOwnId = skinToMon[cur] ?: cur
+            if (ownId <= 0 || ownId == rootOwnId) continue
+            val ownM = monsters[ownId]
+            if (ownM == null && hideMoves[ownId].isNullOrEmpty()) continue
+            val ownName = ownM?.name?.ifBlank { null } ?: "#$ownId"
+            val skName = skinNames[mId] ?: mEnt.name.ifBlank { "#$mId" }
+            reusedBy.getOrPut(cur) { ArrayList() }.add(ReusedSkinRef(mId, skName, ownId, ownName))
+        }
+
+        val db = CachedSkillsDb(cfgBundle.fhash, moves, hideMoves, monsters, skinToMon, skinNames, reusedBy)
         cachedSkillsDb = db
         return db
     }
@@ -3198,13 +3253,15 @@ class AndroidSkinEngine(
         val seen = HashSet<Int>()
         val items = ArrayList<PetSkillItem>()
 
-        fun addId(sid: Int, isFifth: Boolean) {
+        fun addId(sid: Int, isFifth: Boolean, reusedOwnerName: String = "") {
             if (sid <= 0 || !seen.add(sid)) return
             val mv = db.moves[sid]
+            val baseName = mv?.name?.ifBlank { "技能 #$sid" } ?: "技能 #$sid"
+            val fullName = if (reusedOwnerName.isNotEmpty()) "$baseName [复用·$reusedOwnerName]" else baseName
             items.add(
                 PetSkillItem(
                     id = sid,
-                    name = mv?.name?.ifBlank { "技能 #$sid" } ?: "技能 #$sid",
+                    name = fullName,
                     category = mv?.category ?: 2,
                     categoryLabel = mv?.categoryLabel ?: "特攻",
                     power = mv?.power ?: 0,
@@ -3216,6 +3273,34 @@ class AndroidSkinEngine(
         if (mon != null) {
             for (sid in mon.extraMoves.reversed()) addId(sid, false)
             for (sid in mon.learnMoves.reversed()) addId(sid, false)
+        }
+        // Also surface skills of other monsters whose classic/reused skins share this model (e.g. #1400812 / #3403 -> #4911)
+        var modelPidInt = pidI
+        val petLmOpt = try { loadManifest(PET_PKG) } catch (_: Throwable) { null }
+        if (petLmOpt != null && petLmOpt.parsed.bundleByName["ppets_$modelPidInt"] == null) {
+            var cur = pidI
+            val visited = hashSetOf(cur)
+            for (hop in 0 until 3) {
+                val rid = db.monsters[cur]?.realId ?: 0
+                if (rid <= 0 || !visited.add(rid)) break
+                if (petLmOpt.parsed.bundleByName["ppets_$rid"] != null) {
+                    modelPidInt = rid
+                    break
+                }
+                cur = rid
+            }
+        }
+        val reusedOwnersSeen = hashSetOf(ownerId)
+        for (rref in db.reusedBy[modelPidInt].orEmpty()) {
+            if (!reusedOwnersSeen.add(rref.ownerMonId)) continue
+            val rMon = db.monsters[rref.ownerMonId]
+            for (sid in db.hideMoves[rref.ownerMonId].orEmpty().distinct().sortedDescending()) {
+                addId(sid, true, rref.ownerMonName)
+            }
+            if (rMon != null) {
+                for (sid in rMon.extraMoves.reversed()) addId(sid, false, rref.ownerMonName)
+                for (sid in rMon.learnMoves.reversed()) addId(sid, false, rref.ownerMonName)
+            }
         }
         val petName = db.skinNames[pidI] ?: monSelf?.name?.ifBlank { null } ?: mon?.name ?: cachedNameMap[pidS] ?: "#$pidS"
         PetSkillProfile(
@@ -3307,13 +3392,31 @@ class AndroidSkinEngine(
         val skillCat = skillInfo?.category ?: 2
 
         val petLm = loadManifest(PET_PKG)
-        val petBundleName = "ppets_$pidS"
+        val db = loadSkillsDb()
+        var modelPid = pidS
+        if (petLm.parsed.bundleByName["ppets_$modelPid"] == null) {
+            var cur = pidS.toIntOrNull() ?: 0
+            val visited = HashSet<Int>().apply { add(cur) }
+            for (hop in 0 until 3) {
+                val rid = db.monsters[cur]?.realId ?: 0
+                if (rid <= 0 || !visited.add(rid)) break
+                if (petLm.parsed.bundleByName["ppets_$rid"] != null) {
+                    modelPid = rid.toString()
+                    break
+                }
+                cur = rid
+            }
+        }
+        val petBundleName = "ppets_$modelPid"
         val petBundle = petLm.parsed.bundleByName[petBundleName]
-            ?: throw IllegalStateException("PetAnimPackage 中未找到精灵模型包 $petBundleName")
+            ?: throw IllegalStateException("PetAnimPackage 中未找到精灵 #$pidS 的模型包 $petBundleName")
+        if (modelPid != pidS) {
+            log("[技能大招] 精灵 #$pidS (${profile.petName}) 复用模型包 $petBundleName，已自动穿透挂载")
+        }
 
         val petBytes = readBundleBytesOrApk(PET_PKG, petBundle.fhash)
             ?: run {
-                log("[技能大招] 精灵 #$pidS 模型未缓存，正在从官服 CDN 拉取...")
+                log("[技能大招] 模型 $petBundleName 未缓存，正在从官服 CDN 拉取...")
                 downloadRawCdnBundleBytes(PET_PKG, petBundle)
             }
         val petRemote = remoteBundleDataPath(PET_PKG, petBundle.fhash)
@@ -3337,13 +3440,24 @@ class AndroidSkinEngine(
             }
 
         val videoName = "seerskin_${pidS}_${effSkillId}"
-        val (virtVidBytes, virtBundleName, virtAssetPath) = SkillTimelinePatcher.buildVirtualVideoClipBundle(
+        val reusedRefs = modelPid.toIntOrNull()?.let { db.reusedBy[it] }.orEmpty()
+        val extraAliasPids = buildList {
+            add(modelPid)
+            add(profile.ownerMonId.toString())
+            for (rref in reusedRefs) {
+                add(rref.skinPid.toString())
+                add(rref.ownerMonId.toString())
+            }
+        }.filter { it.isNotBlank() && it != "0" && it != pidS }.distinct()
+        val virtVid = SkillTimelinePatcher.buildVirtualVideoClipBundle(
             templateBundleBytes = tplBytes,
             petId = pidS,
             videoName = videoName,
             mp4Bytes = mp4Bytes,
+            extraAliasPids = extraAliasPids,
         )
-        val (vh, vc, vsz) = writePatchedCacheBundle(PET_PKG, virtVidBytes)
+        val virtBundleName = virtVid.bundleName
+        val (vh, vc, vsz) = writePatchedCacheBundle(PET_PKG, virtVid.bundleBytes)
 
         val (patchedPetBytes, usedBaseSeq) = SkillTimelinePatcher.injectSkillVideoSequence(
             petBundleBytes = petBytes,
@@ -3355,7 +3469,7 @@ class AndroidSkinEngine(
         )
         val (ph, pc, psz) = writePatchedCacheBundle(PET_PKG, patchedPetBytes)
 
-        // Append virtual bundle & asset into PetAnimPackage manifest atomically
+        // Append virtual bundle & all alias asset paths into PetAnimPackage manifest atomically
         val existingVirtIdx = petLm.parsed.bundles.indexOfFirst { it.name.equals(virtBundleName, ignoreCase = true) }
         val virtBundleId = if (existingVirtIdx >= 0) existingVirtIdx else petLm.parsed.bundles.size
         val virtRec = YooManifest.BundleRecord(
@@ -3374,30 +3488,35 @@ class AndroidSkinEngine(
             fcrcOff = 0,
             fsizeOff = 0,
         )
-        val virtAsset = YooManifest.AssetRecord(
-            address = "",
-            assetPath = virtAssetPath,
-            assetGuid = "",
-            bundleId = virtBundleId,
-            dependIds = IntArray(0),
-        )
+        val virtAssets = virtVid.allAssetPaths.map { ap ->
+            YooManifest.AssetRecord(
+                address = "",
+                assetPath = ap,
+                assetGuid = "",
+                bundleId = virtBundleId,
+                dependIds = IntArray(0),
+            )
+        }
         commitManifestRebuilt(
             lm = petLm,
             bundleUpdates = mapOf(
                 petBundle.name to Triple(ph, pc, psz),
                 virtBundleName to Triple(vh, vc, vsz),
             ),
-            extraAssets = listOf(virtAsset),
+            extraAssets = virtAssets,
             extraBundles = listOf(virtRec),
         )
 
         val records = loadActiveSwaps()
+        val aliasJsonArr = JSONArray()
+        for (ap in virtVid.allAssetPaths) aliasJsonArr.put(ap)
         val extra = JSONObject().apply {
             put("skillId", effSkillId)
             put("skillName", skillInfo?.name ?: "#$effSkillId")
+            put("modelPid", modelPid)
             put("videoName", videoName)
             put("virtualBundleName", virtBundleName)
-            put("aliasAssetPaths", JSONArray().put(virtAssetPath))
+            put("aliasAssetPaths", aliasJsonArr)
             put("sourceSeq", usedBaseSeq)
         }
         val labelTxt = "大招 #${effSkillId} ${skillInfo?.name ?: ""} ← $sourceLabel"
@@ -3411,8 +3530,9 @@ class AndroidSkinEngine(
                 log("[战斗视频声音] 自动开启跳过：${e.message}")
             }
         }
-        log("[技能大招] 已为 #$pidS ${profile.petName} 的技能 #$effSkillId (${skillInfo?.name ?: ""}) 绑定高清 MP4 大招（收招底板：$usedBaseSeq，${mp4Bytes.size / 1024} KB）")
-        "已为 #$pidS ${profile.petName} 的 #${effSkillId} ${skillInfo?.name ?: ""} 绑定高清 MP4 大招，重启游戏生效！"
+        val reuseNote = if (modelPid != pidS) "，复用模型 $petBundleName" else ""
+        log("[技能大招] 已为 #$pidS ${profile.petName} 的技能 #$effSkillId (${skillInfo?.name ?: ""}) 绑定高清 MP4 大招（收招底板：$usedBaseSeq$reuseNote，${mp4Bytes.size / 1024} KB）")
+        "已为 #$pidS ${profile.petName} 的 #${effSkillId} ${skillInfo?.name ?: ""} 绑定高清 MP4 大招$reuseNote，重启游戏生效！"
     }
 
     // ------------------------------------------------------------------
@@ -3766,6 +3886,13 @@ class AndroidSkinEngine(
             val rmBundleNames = HashSet<String>()
             val seenBundles = HashSet<String>()
             val partialHeadReverts = LinkedHashMap<String, MutableList<ActiveSwapRecord>>()
+            val partialSkillSeqReverts = LinkedHashMap<String, MutableSet<Int>>()
+            val keepBundleSkills = keepRecords.mapNotNull { kr ->
+                if (kr.pkg == PET_PKG && kr.kind == "skill_video") {
+                    val s = parseExtraJson(kr.extraJson).optInt("skillId", 0)
+                    if (s > 0) (kr.bundleName to s) else null
+                } else null
+            }.toSet()
 
             for (rec in list) {
                 if (pkg == HEAD_PKG) restoredHeadPids.add(rec.targetPid)
@@ -3784,6 +3911,11 @@ class AndroidSkinEngine(
                     // 200x200 head from the pristine backup into the live shared bundle while preserving other active pets!
                     if (pkg == HEAD_PKG && "pet_head" in rec.bundleName.lowercase()) {
                         partialHeadReverts.getOrPut(rec.bundleName) { ArrayList() }.add(rec)
+                    } else if (pkg == PET_PKG && rec.kind == "skill_video") {
+                        val sid = extObj.optInt("skillId", 0)
+                        if (sid > 0 && (rec.bundleName to sid) !in keepBundleSkills) {
+                            partialSkillSeqReverts.getOrPut(rec.bundleName) { HashSet() }.add(sid)
+                        }
                     } else {
                         log("[还原] 跳过共享包 $pkg / ${rec.bundleName}（其余活跃记录仍在引用，全部还原可彻底恢复）")
                     }
@@ -3814,6 +3946,30 @@ class AndroidSkinEngine(
                 bundleUpdates[rec.bundleName] = Triple(rec.origFhash, rec.origFcrc, rec.origFsize)
                 restoredBundles++
                 log("[还原] $pkg / ${rec.bundleName} -> 官方原版 (${rec.origFhash.take(10)}...)")
+            }
+
+            // Surgically remove reverted moves_<sid> sequences from shared ppets_* bundles (reused skins)
+            for ((bname, rmSids) in partialSkillSeqReverts) {
+                if (bname in bundleUpdates) continue
+                val curBundle = lm.parsed.bundleByName[bname] ?: continue
+                val curBytes = readBundleBytesOrApk(PET_PKG, curBundle.fhash) ?: continue
+                try {
+                    val patched = SkillTimelinePatcher.removeSkillVideoSequences(curBytes, rmSids)
+                    if (patched != null) {
+                        val (nh, nc, ns) = writePatchedCacheBundle(PET_PKG, patched)
+                        bundleUpdates[bname] = Triple(nh, nc, ns)
+                        restoredBundles++
+                        for (i in keepRecords.indices) {
+                            val kr = keepRecords[i]
+                            if (kr.pkg == PET_PKG && kr.bundleName == bname) {
+                                keepRecords[i] = kr.copy(newFhash = nh)
+                            }
+                        }
+                        log("[还原] 已从共享模型包 $bname 精准移除已还原技能序列 (${rmSids.joinToString()})")
+                    }
+                } catch (e: Throwable) {
+                    log("[还原] 局部清理共享模型包 $bname 失败：${e.message}")
+                }
             }
 
             val officialHeadManifest = if (pkg == HEAD_PKG) fetchOfficialManifest(HEAD_PKG, lm.version) else null
@@ -3952,7 +4108,7 @@ class AndroidSkinEngine(
                 if (b == null) {
                     allLive = false; reason = "清单缺少资源包"; break
                 }
-                if (r.pkg == PET_PKG) {
+                if (r.pkg == PET_PKG && r.kind != "skill_video") {
                     if (b.fhash != r.newFhash) {
                         allLive = false; reason = "清单已被覆写（可能已周更）"; break
                     }

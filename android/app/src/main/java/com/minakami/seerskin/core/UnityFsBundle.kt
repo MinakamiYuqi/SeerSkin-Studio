@@ -1878,6 +1878,62 @@ object UnityFsBundle {
     }
 
     /**
+     * Rewrite single-asset AssetBundle.m_Container (e.g. virtual VideoClip bundle) so ALL distinct paths
+     * in `newAssetPathsLower` point to the exact same embedded asset (zero extra bytes).
+     */
+    fun rewriteAssetBundleContainerPaths(
+        bundle: Bundle,
+        newAssetPathsLower: List<String>,
+        newBundleName: String? = null,
+    ) {
+        val paths = newAssetPathsLower.map { it.lowercase() }.filter { it.isNotBlank() }.distinct()
+        require(paths.isNotEmpty()) { "至少需要一个容器资源路径" }
+        if (paths.size == 1) {
+            rewriteAssetBundleContainerPath(bundle, paths[0], newBundleName)
+            return
+        }
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val abObj = sf.objects.firstOrNull { it.classId == CLASS_ASSET_BUNDLE }
+            ?: throw IllegalStateException("模型包中未找到 AssetBundle 主对象")
+        val ob = sf.objectBytes(abObj)
+        val le = ByteBuffer.wrap(ob).order(ByteOrder.LITTLE_ENDIAN)
+
+        val (origName, p1) = readAlignedString(ob, 0)
+        val preloadCnt = le.getInt(p1)
+        val preloadEnd = p1 + 4 + preloadCnt * 12
+        val contCnt = le.getInt(preloadEnd)
+        require(contCnt > 0) { "AssetBundle.m_Container 为空" }
+        var pos = preloadEnd + 4
+        var firstInfo: ByteArray? = null
+        for (i in 0 until contCnt) {
+            val (_, afterKey) = readAlignedString(ob, pos)
+            if (firstInfo == null) firstInfo = ob.copyOfRange(afterKey, afterKey + 20)
+            pos = afterKey + 20
+        }
+        val infoBytes = firstInfo!!
+
+        val out = ByteArrayOutputStream(ob.size + paths.size * 80)
+        writeAlignedString(out, newBundleName ?: origName)
+        out.write(ob, p1, preloadEnd - p1)
+        writeIntLE(out, paths.size)
+        for (p in paths) {
+            writeAlignedString(out, p)
+            out.write(infoBytes)
+        }
+        if (newBundleName != null && pos + 28 <= ob.size) {
+            out.write(ob, pos, 24)
+            val (_, afterAbName) = readAlignedString(ob, pos + 24)
+            writeAlignedString(out, newBundleName)
+            if (afterAbName < ob.size) out.write(ob, afterAbName, ob.size - afterAbName)
+        } else if (pos < ob.size) {
+            out.write(ob, pos, ob.size - pos)
+        }
+        mainNode.data = rebuildSerializedFile(sf, mapOf(abObj.pathId to out.toByteArray()))
+        renameCabArchive(bundle, salt = "${newBundleName ?: origName}:${paths.joinToString("|")}")
+    }
+
+    /**
      * Add AssetBundle.m_Container aliases from `assets/skilltimeline/effects/{srcPid}/...`
      * to `assets/skilltimeline/effects/{targetPid}/...` (idempotent; preserves all original entries & trailer).
      * Returns the number of newly added alias entries.
