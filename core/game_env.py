@@ -146,6 +146,8 @@ def detect_running_game_process() -> Optional[str]:
 
 
 def atomic_write_bytes(path: str, data: bytes) -> None:
+    import time as _time
+
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=os.path.dirname(os.path.abspath(path)))
     try:
@@ -153,7 +155,30 @@ def atomic_write_bytes(path: str, data: bytes) -> None:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        last_err: Optional[Exception] = None
+        for attempt in range(6):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as exc:
+                last_err = exc
+                _time.sleep(0.05 * (attempt + 1))
+        # Final fallback on Windows when AV / thumbnailer momentarily blocks os.replace
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        try:
+            with open(path, "wb") as f2:
+                f2.write(data)
+                f2.flush()
+                os.fsync(f2.fileno())
+            return
+        except Exception:
+            if last_err is not None:
+                raise last_err
+            raise
     except Exception:
         if os.path.exists(tmp):
             try:

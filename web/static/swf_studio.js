@@ -129,8 +129,10 @@
   async function pickSwf() {
     try {
       const cur = (el("swf-file-path") && el("swf-file-path").value.trim()) || "";
-      const res = await api("browse_file", { kind: "swf", initial_dir: cur });
-      if (res.cancelled || !res.path) return;
+      const res = window.StudioUpload
+        ? await window.StudioUpload.pickFile({ kind: "swf", title: "⚡ 选择玩家自制 Flash SWF 文件", initialDir: cur })
+        : await api("browse_file", { kind: "swf", initial_dir: cur });
+      if (!res || res.cancelled || !res.path) return;
       state.officialMeta = null;
       setAlignOfficialOption(false);
       el("swf-file-path").value = res.path;

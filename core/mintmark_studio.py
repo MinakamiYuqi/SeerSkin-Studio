@@ -121,6 +121,15 @@ def _ensure_game_writable(game_root: str) -> str:
     return norm
 
 
+def _cache_mintmark_png(data_root: str, key: str, png_bytes: bytes) -> str:
+    cdir = os.path.join(data_root, "backup", "mintmark_cache")
+    os.makedirs(cdir, exist_ok=True)
+    safe = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in str(key))
+    fp = os.path.join(cdir, f"{safe}.png")
+    ge.atomic_write_bytes(fp, png_bytes)
+    return fp
+
+
 def _write_cache_bundle(cache_dir: str, data: bytes) -> Tuple[str, str, int]:
     fhash = ym.compute_md5(data)
     fcrc = ym.compute_crc32_hex(data)
@@ -227,17 +236,10 @@ def _load_mintmark_db(game_root: str) -> Dict[str, Any]:
         if key in _MM_CACHE:
             return _MM_CACHE[key]
 
-    with open(cdp, "rb") as f:
-        cenv = UnityPy.load(f.read())
-    mm_raw: Optional[bytes] = None
-    for o in cenv.objects:
-        if o.type.name == "TextAsset":
-            d = o.read()
-            if getattr(d, "m_Name", "") == "mintmark":
-                _, _, mm_raw = sfx._extract_textasset_script(o.get_raw_data())
-                break
-    if mm_raw is None:
+    raw_mm_ta = ym.load_config_textasset_raw(norm, "mintmark")
+    if raw_mm_ta is None:
         raise MintmarkError("ConfigPackage 中未找到 mintmark.bytes")
+    _, _, mm_raw = sfx._extract_textasset_script(raw_mm_ta)
 
     items = parse_mintmark_bytes(mm_raw)
     by_id: Dict[int, Dict[str, Any]] = {it["id"]: it for it in items}
@@ -480,6 +482,7 @@ def replace_mintmark_icon(
                 minfo = db["by_id"].get(mid)
                 mname = minfo["name"] if minfo else f"刻印#{mid}"
                 eid = f"mm_icon_{mid}"
+                cached_png = _cache_mintmark_png(data_root, eid, use_png)
                 st["entries"] = [e for e in st["entries"] if e.get("id") != eid]
                 st["entries"].append(
                     {
@@ -488,6 +491,7 @@ def replace_mintmark_icon(
                         "mark_id": mid,
                         "mark_name": mname,
                         "source_desc": src_desc,
+                        "cache_path": cached_png,
                         "bundle_name": b.name,
                         "orig_fhash": orig_rec["orig_fhash"],
                         "new_fhash": nfh,
@@ -696,6 +700,7 @@ def replace_quality_frame(
         ge.atomic_write_bytes(dhp, ym.compute_md5(new_dm_raw).encode("ascii"))
 
         eid = f"mm_frame_{sname}"
+        cached_png = _cache_mintmark_png(data_root, eid, png_bytes)
         st["entries"] = [e for e in st["entries"] if e.get("id") != eid]
         st["entries"].append(
             {
@@ -704,6 +709,7 @@ def replace_quality_frame(
                 "sprite": sname,
                 "frame_label": fmeta["label"],
                 "source_desc": label.strip() or "自定义底框PNG",
+                "cache_path": cached_png,
                 "bundle_name": b.name,
                 "orig_fhash": orig_rec["orig_fhash"],
                 "new_fhash": nfh,
@@ -874,3 +880,148 @@ def restore_mintmark_entry(
         save_mintmark_state(data_root, st)
         log(f"[刻印工坊] 已还原 {len(targets)} 项修改（剩余 {len(keep)} 项）")
         return {"restored": len(targets), "remaining": len(keep)}
+
+
+def inspect_mintmark_live_status(game_root: str, data_root: str) -> Dict[str, Any]:
+    """Inspect whether mintmark rarity/icon/frame edits are live in current manifests."""
+    st = load_mintmark_state(data_root)
+    entries = list(st.get("entries") or [])
+    if not entries:
+        return {"active_count": 0, "inactive_count": 0, "inactive_ids": []}
+    norm = ge.normalize_game_root(game_root)
+    if not norm:
+        return {"active_count": 0, "inactive_count": len(entries), "inactive_ids": [e.get("id") for e in entries]}
+    pkg_maps: Dict[str, Tuple[ym.ParsedManifest, str]] = {}
+    for pkg in (DEF_PKG, CFG_PKG):
+        try:
+            _, _, _, _, m = ym.load_package_manifest(norm, pkg)
+            _, c = ym.package_dirs(norm, pkg)
+            pkg_maps[pkg] = (m, c)
+        except Exception:
+            pass
+    active_n = 0
+    inactive_ids: List[str] = []
+    for e in entries:
+        k = e.get("kind")
+        pkg = CFG_PKG if k == "mintmark_rarity" else DEF_PKG
+        pm_pair = pkg_maps.get(pkg)
+        bn = str(e.get("bundle_name") or "")
+        live = False
+        if pm_pair and bn:
+            m, c = pm_pair
+            b = m.bundles[0] if pkg == CFG_PKG and m.bundles else m.bundle_by_name.get(bn)
+            nfh = str(e.get("new_fhash") or "")
+            if b and nfh and b.fhash == nfh:
+                _, dp, _ = ym.bundle_cache_paths(c, b.fhash)
+                live = os.path.isfile(dp)
+            elif pkg == CFG_PKG and b and b.fhash != e.get("orig_fhash"):
+                # Shared ConfigPackage may have been patched by another module on top of our rarity patch; verify 4-byte value!
+                _, dp, _ = ym.bundle_cache_paths(c, b.fhash)
+                if os.path.isfile(dp):
+                    try:
+                        db = _load_mintmark_db(norm)
+                        it = db["by_id"].get(int(e.get("mark_id") or 0))
+                        live = bool(it and int(it["rarity"]) == int(e.get("new_rarity", -1)))
+                    except Exception:
+                        live = False
+        if live:
+            active_n += 1
+        else:
+            inactive_ids.append(str(e.get("id") or ""))
+    return {"active_count": active_n, "inactive_count": len(inactive_ids), "inactive_ids": inactive_ids}
+
+
+def reload_inactive_mintmarks(
+    game_root: str,
+    data_root: str,
+    *,
+    force: bool = False,
+    log: LogFn = print,
+) -> Dict[str, Any]:
+    """Reapply inactive mintmark rarity/icon/frame edits after a weekly update."""
+    st = load_mintmark_state(data_root)
+    entries = list(st.get("entries") or [])
+    if not entries:
+        return {"reloaded": 0, "failed": []}
+    live_info = inspect_mintmark_live_status(game_root, data_root)
+    inactive_set = set(live_info.get("inactive_ids") or [])
+    targets = entries if force else [e for e in entries if str(e.get("id") or "") in inactive_set]
+    if not targets:
+        return {"reloaded": 0, "failed": []}
+
+    norm = _ensure_game_writable(game_root)
+    # Refresh stale orig_bundles if weekly update changed official bundle hashes
+    orig_map = st.setdefault("orig_bundles", {})
+    for pkg in (DEF_PKG, CFG_PKG):
+        try:
+            _, _, _, _, m = ym.load_package_manifest(norm, pkg)
+            for ob_key in list(orig_map.keys()):
+                if not ob_key.startswith(pkg + ":"):
+                    continue
+                bn = ob_key.split(":", 1)[1]
+                cur_b = m.bundles[0] if pkg == CFG_PKG and m.bundles else m.bundle_by_name.get(bn)
+                if not cur_b:
+                    continue
+                ob = orig_map[ob_key]
+                known_new = {str(e.get("new_fhash") or "") for e in entries if e.get("bundle_name") == bn}
+                if cur_b.fhash != ob.get("orig_fhash") and cur_b.fhash not in known_new:
+                    orig_map.pop(ob_key, None)
+        except Exception:
+            pass
+    save_mintmark_state(data_root, st)
+
+    reloaded = 0
+    failed: List[str] = []
+    # 1) Batch rarity edits by new_rarity
+    by_rarity: Dict[int, List[int]] = {}
+    for e in targets:
+        if e.get("kind") == "mintmark_rarity" and e.get("mark_id"):
+            by_rarity.setdefault(int(e["new_rarity"]), []).append(int(e["mark_id"]))
+    for rv, mids in by_rarity.items():
+        try:
+            set_mintmark_rarity(norm, data_root, mids, rv, log=log)
+            reloaded += len(mids)
+        except Exception as exc:
+            failed.append(f"刻印品质({rv}): {exc}")
+
+    # 2) Icons & frames from cached PNG
+    for e in targets:
+        k = e.get("kind")
+        cp = str(e.get("cache_path") or "").strip()
+        if k == "mintmark_icon" and e.get("mark_id"):
+            if cp and os.path.isfile(cp):
+                try:
+                    with open(cp, "rb") as _f:
+                        replace_mintmark_icon(
+                            norm,
+                            data_root,
+                            int(e["mark_id"]),
+                            png_bytes=_f.read(),
+                            label=str(e.get("source_desc") or ""),
+                            sync_same_name=False,
+                            log=log,
+                        )
+                    reloaded += 1
+                except Exception as exc:
+                    failed.append(f"刻印贴图#{e['mark_id']}: {exc}")
+            else:
+                failed.append(f"刻印贴图#{e['mark_id']}: 缺少缓存原图，请重新替换一次")
+        elif k == "mintmark_frame" and e.get("sprite"):
+            if cp and os.path.isfile(cp):
+                try:
+                    with open(cp, "rb") as _f:
+                        replace_quality_frame(
+                            norm,
+                            data_root,
+                            str(e["sprite"]),
+                            _f.read(),
+                            label=str(e.get("source_desc") or ""),
+                            log=log,
+                        )
+                    reloaded += 1
+                except Exception as exc:
+                    failed.append(f"刻印底框({e['sprite']}): {exc}")
+            else:
+                failed.append(f"刻印底框({e['sprite']}): 缺少缓存原图，请重新替换一次")
+
+    return {"reloaded": reloaded, "failed": failed}

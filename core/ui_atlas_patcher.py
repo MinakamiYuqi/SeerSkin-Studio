@@ -370,6 +370,14 @@ def _fit_rgba_to_box(png_bytes: bytes, target_w: int, target_h: int, *, mode: st
     im = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
     if im.size == (target_w, target_h):
         return im
+    if mode == "cover":
+        sc = max(target_w / max(1, im.width), target_h / max(1, im.height))
+        nw = max(target_w, int(round(im.width * sc)))
+        nh = max(target_h, int(round(im.height * sc)))
+        resized = im.resize((nw, nh), Image.LANCZOS)
+        ox = max(0, (nw - target_w) // 2)
+        oy = max(0, (nh - target_h) // 2)
+        return resized.crop((ox, oy, ox + target_w, oy + target_h))
     if mode == "contain":
         canvas = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
         im_copy = im.copy()

@@ -680,12 +680,30 @@ class SkinEngine:
                 r.get("version") == version
                 and r.get("package") == package
                 and r.get("bundle_name") == bundle.name
+                and r.get("orig_fhash")
+                and r.get("orig_fhash") != r.get("new_fhash")
             ):
                 orig_fhash = r["orig_fhash"]
                 orig_fcrc = r["orig_fcrc"]
                 orig_fsize = r["orig_fsize"]
                 orig_rel = r["orig_bundle"]
                 break
+        else:
+            # Guard against idempotent re-patch onto an already-patched bundle (e.g. after a partial reload error):
+            # never overwrite true official orig_fhash with our own patched new_fhash!
+            if new_fhash and bundle.fhash == new_fhash:
+                for r in records:
+                    if (
+                        r.get("package") == package
+                        and r.get("bundle_name") == bundle.name
+                        and r.get("orig_fhash")
+                        and r.get("orig_fhash") != new_fhash
+                    ):
+                        orig_fhash = r["orig_fhash"]
+                        orig_fcrc = r["orig_fcrc"]
+                        orig_fsize = r["orig_fsize"]
+                        orig_rel = r["orig_bundle"]
+                        break
 
         now = _now_str()
         new_rec: Dict[str, Any] = {
@@ -2416,6 +2434,30 @@ class SkinEngine:
         out.save(buf, format="PNG")
         return buf.getvalue()
 
+    def _save_custom_head_png(self, pid_s: str, png_bytes: bytes) -> str:
+        """Persist 200x200 custom head PNG so weekly Friday updates can auto-reload it cleanly."""
+        hdir = os.path.join(self.data_root, "backup", "custom_heads")
+        os.makedirs(hdir, exist_ok=True)
+        fp = os.path.join(hdir, f"head_{pid_s}.png")
+        if os.path.isfile(fp):
+            try:
+                with open(fp, "rb") as _rf:
+                    if _rf.read() == png_bytes:
+                        return fp
+            except OSError:
+                pass
+        ge.atomic_write_bytes(fp, png_bytes)
+        return fp
+
+    def _find_saved_custom_head_png(self, pid_s: str, head_rec: Optional[Dict[str, Any]] = None) -> Optional[str]:
+        cand = str(((head_rec or {}).get("extra") or {}).get("custom_head_png") or "").strip()
+        if cand and os.path.isfile(cand):
+            return cand
+        fallback = os.path.join(self.data_root, "backup", "custom_heads", f"head_{pid_s}.png")
+        if os.path.isfile(fallback):
+            return fallback
+        return None
+
     def update_pet_head_only(
         self,
         game_root: str,
@@ -2458,6 +2500,7 @@ class SkinEngine:
             )
             keep_kind = str(existing.get("kind") or "custom_head") if existing else "custom_head"
             keep_skin = str(existing.get("skin_pid") or "custom_png_head") if existing else "custom_png_head"
+            head_png_fp = self._save_custom_head_png(pid_s, png_bytes)
             self._upsert_swap_record(
                 records,
                 version=head_ver,
@@ -2468,6 +2511,7 @@ class SkinEngine:
                 orig_backup_path=orig_bak,
                 kind=keep_kind,
                 new_fhash=fhash,
+                extra={"custom_head_png": head_png_fp},
             )
             self.save_active_swaps(records)
             log(f"[改头像] 已原地更新 #{pid_s} 头像（保留当前模型不变，{fsize:,} B）")
@@ -2669,6 +2713,7 @@ class SkinEngine:
             ge.atomic_write_bytes(head_mp, new_head_raw)
             ge.atomic_write_bytes(head_hp, ym.compute_md5(new_head_raw).encode("ascii"))
 
+            head_png_fp = self._save_custom_head_png(pid_s, png_bytes)
             records = self.load_active_swaps()
             self._upsert_swap_record(
                 records,
@@ -2680,6 +2725,7 @@ class SkinEngine:
                 orig_backup_path=orig_bak,
                 kind="custom_head",
                 new_fhash=fhash,
+                extra={"custom_head_png": head_png_fp},
             )
             self.save_active_swaps(records)
             log(f"[头像注入] 精灵 #{pid_s} 自定义 200x200 头像已写入 ({fsize:,} B)")
@@ -3625,7 +3671,7 @@ class SkinEngine:
                         reason = "已恢复官方原包"
                         break
                 else:
-                    if b.fhash == rec_orig:
+                    if b.fhash == rec_orig and (not rec_new or rec_orig != rec_new):
                         all_live = False
                         reason = f"{pkg} 已恢复官方原包"
                         break
@@ -3643,12 +3689,18 @@ class SkinEngine:
         return out
 
     def reload_active_pet(self, game_root: str, target_pid: str, log: LogFn = print) -> Dict[str, Any]:
-        """Force-reload one active pet swap (handles normal swap, builtin Nailong, custom bundle, recolor & special call)."""
+        """Force-reload one active pet swap (handles normal swap, builtin Nailong, custom bundle, custom head, recolor, special call & pet_video)."""
         from . import builtin_skins as bskins
 
         norm = self._ensure_game_writable(game_root)
-        pid_s = _clean_pid(target_pid, "目标精灵序号")
-        records = [r for r in self.load_active_swaps() if str(r.get("target_pid")) == pid_s]
+        raw_key = str(target_pid or "").strip()
+        is_video_only = raw_key.endswith("::video")
+        pid_s = _clean_pid(raw_key[:-7] if is_video_only else raw_key, "目标精灵序号")
+        all_pid_records = [r for r in self.load_active_swaps() if str(r.get("target_pid")) == pid_s]
+        if is_video_only:
+            records = [r for r in all_pid_records if r.get("kind") == "pet_video"]
+        else:
+            records = [r for r in all_pid_records if r.get("kind") != "pet_video"] or all_pid_records
         if not records:
             raise SkinEngineError(f"未在已生效列表中找到精灵 #{pid_s}")
 
@@ -3656,7 +3708,53 @@ class SkinEngine:
         primary = next((r for r in records if r.get("package") in (PET_PKG, CONFIG_PKG)), records[0])
         kind = primary.get("kind", "swap")
         extra = primary.get("extra") or {}
-        has_head = any(r.get("package") == HEAD_PKG for r in records)
+        head_rec = next((r for r in records if r.get("package") == HEAD_PKG), None)
+        has_head = head_rec is not None
+
+        def _reapply_custom_head_if_needed(auto_render_fallback: bool = False) -> None:
+            if not head_rec:
+                return
+            saved_png = self._find_saved_custom_head_png(pid_s, head_rec)
+            if saved_png:
+                try:
+                    with open(saved_png, "rb") as _hf:
+                        self.update_pet_head_only(norm, pid_s, _hf.read(), log=log)
+                    return
+                except Exception as _he:
+                    log(f"[头像重载跳过] #{pid_s} 自定义头像重施失败：{_he}")
+                    return
+            if auto_render_fallback:
+                try:
+                    from . import anim_preview as _ap
+
+                    thumb_png = _ap.render_pet_thumbnail_png(norm, pid_s, size=200)
+                    if thumb_png:
+                        self.update_pet_head_only(norm, pid_s, thumb_png, log=log)
+                        log(f"[头像自动补齐] #{pid_s} 已从自制模型自动生成 200x200 头像并持久化")
+                        return
+                except Exception as _ae:
+                    log(f"[头像自动补齐跳过] #{pid_s}：{_ae}")
+                # Remove stale legacy head record only if target has no head slot in current manifest
+                try:
+                    _, _, _, _, hm = ym.load_package_manifest(norm, HEAD_PKG)
+                    if hm.find_asset(hs.HEAD_ASSET_FMT % pid_s) is None:
+                        cur_recs = [
+                            r
+                            for r in self.load_active_swaps()
+                            if not (str(r.get("target_pid")) == pid_s and r.get("package") == HEAD_PKG)
+                        ]
+                        self.save_active_swaps(cur_recs)
+                except Exception:
+                    pass
+
+        # 0) Head-only custom avatar record
+        if kind == "custom_head" and primary.get("package") == HEAD_PKG:
+            saved_png = self._find_saved_custom_head_png(pid_s, head_rec)
+            if not saved_png:
+                raise SkinEngineError(f"精灵 #{pid_s} 的自定义头像原图未备份，请重新点「改头像」上传一次（之后周更会自动重载）")
+            with open(saved_png, "rb") as _hf:
+                res = self.install_custom_head(norm, pid_s, _hf.read(), log=log)
+            return {"target_pid": pid_s, "mode": "custom_head", "detail": res}
 
         # 1) Author built-in skin (explicit or auto-matched for legacy Nailong records)
         builtin_id = extra.get("builtin_skin_id")
@@ -3667,6 +3765,8 @@ class SkinEngine:
                     break
         if builtin_id:
             res = bskins.apply_builtin_skin(self, norm, str(builtin_id), sync_head=bool(extra.get("sync_head", True)), log=log)
+            if head_rec and self._find_saved_custom_head_png(pid_s, head_rec):
+                _reapply_custom_head_if_needed(auto_render_fallback=False)
             return {"target_pid": pid_s, "mode": "builtin_skin", "detail": res}
 
         # 2) Normal swap
@@ -3680,14 +3780,17 @@ class SkinEngine:
                 record_plan=False,
                 log=log,
             )
+            if head_rec and self._find_saved_custom_head_png(pid_s, head_rec):
+                _reapply_custom_head_if_needed(auto_render_fallback=False)
             return {"target_pid": pid_s, "mode": "swap", "detail": res}
 
-        # 3) Custom .bundle
+        # 3) Custom .bundle (also syncs paired DefaultPackage custom head!)
         if kind == "custom_bundle":
             spath = str(extra.get("source_path") or "")
             if not spath or not os.path.isfile(spath):
                 raise SkinEngineError(f"找不到原始自制模型文件：{spath}")
             res = self.install_custom_bundle(norm, pid_s, spath, log=log)
+            _reapply_custom_head_if_needed(auto_render_fallback=True)
             return {"target_pid": pid_s, "mode": "custom_bundle", "detail": res}
 
         # 4) Recolor (from saved texture files or exported parts folder)
@@ -3696,6 +3799,7 @@ class SkinEngine:
             valid_files = {k: v for k, v in tex_files.items() if os.path.isfile(str(v))}
             if valid_files:
                 res = self.apply_recolored_textures(norm, pid_s, valid_files, log=log)
+                _reapply_custom_head_if_needed(auto_render_fallback=True)
                 return {"target_pid": pid_s, "mode": "recolor", "detail": res}
             raise SkinEngineError(f"精灵 #{pid_s} 的改色源贴图已不在原路径，请在自制工坊中重新回填")
 

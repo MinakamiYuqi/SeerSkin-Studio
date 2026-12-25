@@ -141,7 +141,7 @@
       this.mode = opts.mode === "multi" ? "multi" : "single";
       this.filter = opts.filter || "all";
       this.onChange = opts.onChange || null;
-      this.onSelectSingle = opts.onSelectSingle || null;
+      this.onSelectSingle = opts.onSelectSingle || opts.onSelect || null;
       this.emptyHint = opts.emptyHint || "";
       this.selected = []; // [{ id, name, avatar_src, ... }]
       this.lastResults = [];

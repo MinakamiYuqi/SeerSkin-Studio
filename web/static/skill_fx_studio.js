@@ -437,8 +437,10 @@ window.skillFxStudio = (function () {
 
   async function pickSlotAudio(slotKey) {
     try {
-      const res = await api("skill_fx_pick_file", { kind: "audio" });
-      if (res.path) {
+      const res = window.StudioUpload
+        ? await window.StudioUpload.pickFile({ kind: "audio", useSkillFxPicker: true, title: "🔊 选择精灵技能 / 登场语音文件" })
+        : await api("skill_fx_pick_file", { kind: "audio" });
+      if (res && res.path) {
         state.slotPaths[slotKey] = res.path;
         renderVoiceSlots();
       }
@@ -537,8 +539,10 @@ window.skillFxStudio = (function () {
 
   async function pickFile(kind, inputId) {
     try {
-      const res = await api("skill_fx_pick_file", { kind });
-      if (res.path && el(inputId)) {
+      const res = window.StudioUpload
+        ? await window.StudioUpload.pickFile({ kind, useSkillFxPicker: true })
+        : await api("skill_fx_pick_file", { kind });
+      if (res && res.path && el(inputId)) {
         el(inputId).value = res.path;
       }
     } catch (e) {

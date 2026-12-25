@@ -846,7 +846,7 @@
     const stage = STAGES[stageKey];
     if (!stage) return;
     stage.playing = !stage.playing;
-    const btn = document.getElementById(stageKey === "diy" ? "btn-diy-play" : "btn-anim-play");
+    const btn = document.getElementById(stageKey === "diy" ? "btn-diy-play" : "btn-sumo-anim-play");
     if (btn) btn.textContent = stage.playing ? "⏸ 暂停" : "▶ 播放";
   }
 
@@ -1681,11 +1681,17 @@
   function browseMasterTexFile(texName) {
     const inp = document.querySelector(`.sumo-mtex-path-in[data-tex-name="${texName}"]`);
     if (!inp) return;
-    api("browse_file", { kind: "png", initial_dir: inp.value || MASTER_TEX_EXPORT_DIR || "" })
-      .then((res) => {
-        if (!res.cancelled && res.path) inp.value = res.path;
-      })
-      .catch((e) => toast(e.message, true));
+    const p = window.StudioUpload
+      ? window.StudioUpload.pickFile({
+          kind: "png",
+          title: `🍡 选择苏摩 Spine 贴图页 (${texName}.png)`,
+          subtitle: "拖入精修好的 Spine UV 整页贴图（不裁剪以保护 UV 坐标），或打开文件管理器",
+          initialDir: inp.value || MASTER_TEX_EXPORT_DIR || "",
+        })
+      : api("browse_file", { kind: "png", initial_dir: inp.value || MASTER_TEX_EXPORT_DIR || "" });
+    p.then((res) => {
+      if (res && !res.cancelled && res.path) inp.value = res.path;
+    }).catch((e) => toast(e.message, true));
   }
 
   async function initSumoCustomMasterUI() {

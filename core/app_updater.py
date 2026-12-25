@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import game_env as ge
 
-APP_VERSION = "1.6.5"
+APP_VERSION = "1.6.6"
 DEFAULT_REPO = "MinakamiYuqi/SeerSkin-Studio"
 DEFAULT_BRANCH = "main"
 DEFAULT_EXE_NAME = "SeerSkinStudio.exe"

@@ -919,8 +919,15 @@ html, body {
         <span>⚔️ 对战界面换肤</span>
         <span class="nav-pill" id="pill-battleui" style="display:none">0</span>
       </button>
+      <button class="nav-btn" data-page="profile_art">
+        <span>🃏 名片 · 表情 &amp; 精灵立绘</span>
+        <span class="nav-pill" id="pill-pa" style="display:none">0</span>
+      </button>
 
       <div class="nav-group-label">管理与维护</div>
+      <button class="nav-btn" data-page="radar">
+        <span>🔭 周更透视镜</span>
+      </button>
       <button class="nav-btn" data-page="active">
         <span>📦 已生效 &amp; 还原</span>
         <span class="nav-pill" id="pill-active">0</span>
@@ -1828,7 +1835,7 @@ html, body {
                   <button class="btn btn-sm" onclick="sumoStudio.clearMasterPartsPreview()">切回游戏实时贴图</button>
                 </div>
                 <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
-                  <button class="btn btn-sm" id="btn-anim-play" onclick="sumoStudio.toggleStagePlay('anim')">⏸ 暂停</button>
+                  <button class="btn btn-sm" id="btn-sumo-anim-play" onclick="sumoStudio.toggleStagePlay('anim')">⏸ 暂停</button>
                   <label style="font-size:12px;display:flex;align-items:center;gap:4px">缩放
                     <input type="range" id="sumo-anim-zoom" min="0.5" max="1.8" step="0.05" value="1.0" style="width:82px" oninput="sumoStudio.updateStageControls('anim')" />
                   </label>
@@ -2928,6 +2935,7 @@ html, body {
         <div class="card" style="padding:12px 16px;margin-bottom:12px">
           <div class="subtabs" style="margin-bottom:0">
             <button class="subtab bat-subtab active" data-sub="main" onclick="extStudios.battleSetSub('main')">🏟️ 实机背景 &amp; 战斗 UI</button>
+            <button class="subtab bat-subtab" data-sub="result_layout" onclick="extStudios.battleSetSub('result_layout')">💥 战斗结算排版 (P5R自定义)</button>
             <button class="subtab bat-subtab" data-sub="headframe" onclick="extStudios.battleSetSub('headframe')">🖼️ 精灵专属头像框 (214)</button>
             <button class="subtab bat-subtab" data-sub="signbuff" onclick="extStudios.battleSetSub('signbuff')">✨ 精灵专属印记 / BUFF (346)</button>
             <button class="subtab bat-subtab" data-sub="general" onclick="extStudios.battleSetSub('general')">🔥 通用状态 / 异常 / BOSS (157)</button>
@@ -3028,6 +3036,345 @@ html, body {
             <div id="bfx-pager" class="row" style="justify-content:center;gap:12px;margin-top:14px"></div>
           </div>
         </div>
+
+        <!-- Sub: Custom 6-Slot Battle Result Layout & Transparent PNG Overlay Studio -->
+        <div class="subpanel bat-subpanel" id="bat-sub-result_layout">
+          <div class="card">
+            <div class="card-title">
+              <span>💥 战斗结算可视化排版工坊（P5R 风格透明前景框 · 6 槽自由摆位）</span>
+              <span class="tag" id="br-live-tag">官方默认结算版式</span>
+            </div>
+            <p class="card-desc" style="margin-bottom:10px">
+              上传一张 <b>全屏透明底 PNG 前景框</b>（例如 P5R 总攻击镂空红黑框 / 漫画六格框），再在下方画布挑 6 只示例精灵直接<b>拖拽位置、四角调大小、拖绿色圆柄调斜切角度、滚轮缩放立绘</b>！写入游戏后，<b>无论以后背包换哪 6 只精灵，打完架都会自动套用你的版式和透明前景框结算！</b>
+            </p>
+
+            <!-- Top Action Bar -->
+            <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <span style="font-size:12.5px;font-weight:700;color:var(--text-sec)">✨ 内置一键主题预设（5 款真透明 1080p 前景框 · 点即切换）：</span>
+              <span style="margin-left:auto" class="row">
+                <button class="btn btn-sm" id="btn-br-undo" disabled onclick="battleResultStudio.undo()" title="撤销上一步画布/预设修改 (Ctrl+Z)">↩️ 撤销</button>
+                <button class="btn btn-sm" onclick="battleResultStudio.reloadSaved(this)" title="放弃当前画布改动，恢复到上次已保存/生效的排版">🔄 恢复已保存</button>
+                <button class="btn btn-sm" onclick="battleResultStudio.importTemplateZip(this)" title="导入群友分享的结算模板包">📂 导入模板包</button>
+                <button class="btn btn-sm" onclick="battleResultStudio.exportTemplateZip(this)" title="导出含前景图的模板包发群分享">📦 导出分享包</button>
+                <button class="btn btn-sm btn-primary" onclick="battleResultStudio.applyToGame(this)">⚡ 写入游戏结算</button>
+                <button class="btn btn-sm btn-danger" id="btn-br-restore" style="display:none" onclick="battleResultStudio.restoreOfficial(this)">↩️ 还原官方</button>
+              </span>
+            </div>
+
+            <!-- Visual Preset Gallery (populated dynamically from state.presets) -->
+            <div id="br-preset-gallery" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px"></div>
+
+            <!-- Half-Portrait Illustration Pro-Tip Banner -->
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:8px 12px;margin-bottom:12px;border-radius:9px;background:rgba(20,184,166,0.09);border:1px solid rgba(20,184,166,0.28);font-size:12px">
+              <span>🎨 <b>颜值进阶提示：</b>结算画面会<b>优先展示精灵的「半身特写图 (pet_half)」</b>！挑好结算框后，把主力精灵的半身图换成自定义插画或同人特写，搭配 P5R / 杂志 / 塔罗框效果直接拉满～</span>
+              <button class="btn btn-sm btn-teal" onclick="battleResultStudio.jumpToEditPetHalf(false)">🖼️ 去换精灵半身插画 →</button>
+            </div>
+
+            <!-- Interactive 1136x640 WYSIWYG Canvas + Right Inspector -->
+            <div style="display:grid;grid-template-columns:minmax(0,1.65fr) minmax(270px,1fr);gap:14px;align-items:start">
+              <div>
+                <div style="width:100%;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:#090f1d;position:relative">
+                  <canvas id="bresult-canvas" width="1136" height="640" style="width:100%;height:auto;display:block;cursor:grab;user-select:none"></canvas>
+                </div>
+                <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--text-sec)">
+                  <span>💡 操作提示：左键拖动槽位移动 · 拖四角蓝点缩放 · 拖顶部绿点旋转（按住 Shift 5° 吸附）· 滚轮缩放槽内精灵</span>
+                  <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+                    <input type="checkbox" checked onchange="battleResultStudio.setShowGuides(this.checked)" /> 显示对齐辅助线
+                  </label>
+                </div>
+
+                <!-- Overlay PNG controls -->
+                <div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
+                  <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+                    <div class="row" style="gap:8px;align-items:center">
+                      <b style="font-size:12.5px">🖼️ 全屏透明底前景 PNG 框（盖在 6 只精灵上层）</b>
+                      <span class="tag" id="br-ov-status">未上传透明前景 PNG</span>
+                    </div>
+                    <div class="row" style="gap:6px">
+                      <button class="btn btn-sm btn-primary" onclick="battleResultStudio.pickOverlayPng(this)">📂 上传透明前景 PNG</button>
+                      <button class="btn btn-sm btn-danger" id="btn-br-clear-ov" style="display:none" onclick="battleResultStudio.clearOverlayPng()">🗑️ 移除</button>
+                    </div>
+                  </div>
+                  <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;font-size:12px">
+                    <span>铺满方式：</span>
+                    <select class="input" id="br-ov-fit" style="width:140px;padding:4px 8px;font-size:12px" onchange="battleResultStudio.updateGlobalField('overlay_fit', this.value)">
+                      <option value="stretch">拉伸贴合 16:9（推荐）</option>
+                      <option value="cover">等比铺满裁切</option>
+                      <option value="contain">完整留边居中</option>
+                    </select>
+                    <span>画布预览透明度（仅辅助对齐）：</span>
+                    <input type="range" min="0.2" max="1" step="0.05" value="1" style="width:100px" oninput="battleResultStudio.setOverlayPreviewAlpha(this.value)" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right Inspector Panel -->
+              <div style="display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
+                <div>
+                  <label class="field-label">版式方案名称（导出模板时显示）</label>
+                  <input class="input" id="br-layout-name" style="padding:6px 9px;font-size:12.5px" oninput="battleResultStudio.updateGlobalField('name', this.value)" />
+                </div>
+
+                <div>
+                  <label class="field-label">选择出战位（1～6 号背包顺序 · 按住左右滑动可调换版面框位）</label>
+                  <div id="br-slot-tabs" class="row" style="gap:5px;flex-wrap:wrap"></div>
+                </div>
+
+                <div style="padding-top:8px;border-top:1px solid var(--border)">
+                  <label class="field-label">画布试穿预览精灵（仅预览，实战自动读当前出战精灵）</label>
+                  <div class="row" style="gap:6px;align-items:center">
+                    <input class="input" id="br-slot-pid" style="flex:1;min-width:0;padding:6px 9px;font-size:12.5px" placeholder="搜精灵名或序号，如 3414 / 艾欧丽娅" onchange="battleResultStudio.updateSlotField('pid', this.value)" />
+                    <button class="btn btn-sm btn-teal" style="white-space:nowrap;padding:6px 9px" onclick="battleResultStudio.jumpToEditPetHalf(true)" title="直接跳转到精灵半身插画工坊修改这只精灵的结算展示图">🎨 改半身图</button>
+                  </div>
+                  <div id="br-slot-art-hint" style="font-size:11px;color:var(--text-sec);margin-top:4px;line-height:1.35">💡 结算优先调用精灵半身图 (pet_half)，点右侧按钮可换成自定义插画。</div>
+                </div>
+
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                  <div>
+                    <label class="field-label">中心 X</label>
+                    <input class="input" id="br-s-x" type="number" step="1" style="padding:5px 8px;font-size:12px" oninput="battleResultStudio.updateSlotField('x', this.value)" />
+                  </div>
+                  <div>
+                    <label class="field-label">中心 Y</label>
+                    <input class="input" id="br-s-y" type="number" step="1" style="padding:5px 8px;font-size:12px" oninput="battleResultStudio.updateSlotField('y', this.value)" />
+                  </div>
+                  <div>
+                    <label class="field-label">槽位宽 W</label>
+                    <input class="input" id="br-s-w" type="number" step="1" min="20" style="padding:5px 8px;font-size:12px" oninput="battleResultStudio.updateSlotField('w', this.value)" />
+                  </div>
+                  <div>
+                    <label class="field-label">槽位高 H</label>
+                    <input class="input" id="br-s-h" type="number" step="1" min="20" style="padding:5px 8px;font-size:12px" oninput="battleResultStudio.updateSlotField('h', this.value)" />
+                  </div>
+                </div>
+
+                <div>
+                  <div class="row" style="justify-content:space-between;align-items:center">
+                    <label class="field-label" style="margin:0">旋转斜切角度 (°)</label>
+                    <input class="input" id="br-s-rot" type="number" step="0.5" style="width:68px;padding:3px 6px;font-size:12px" oninput="battleResultStudio.updateSlotField('rot', this.value)" />
+                  </div>
+                  <input type="range" id="br-s-rot-rng" min="-45" max="45" step="0.5" value="0" style="width:100%" oninput="battleResultStudio.updateSlotField('rot', this.value)" />
+                </div>
+
+                <div>
+                  <div class="row" style="justify-content:space-between;align-items:center">
+                    <label class="field-label" style="margin:0">槽内精灵缩放倍率</label>
+                    <input class="input" id="br-s-pscale" type="number" step="0.05" min="0.2" max="4" style="width:68px;padding:3px 6px;font-size:12px" oninput="battleResultStudio.updateSlotField('pet_scale', this.value)" />
+                  </div>
+                  <input type="range" id="br-s-pscale-rng" min="0.4" max="2.5" step="0.05" value="1" style="width:100%" oninput="battleResultStudio.updateSlotField('pet_scale', this.value)" />
+                </div>
+
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                  <div>
+                    <label class="field-label">槽内立绘偏移 X</label>
+                    <input class="input" id="br-s-pox" type="number" step="1" style="padding:5px 8px;font-size:12px" oninput="battleResultStudio.updateSlotField('pet_ox', this.value)" />
+                  </div>
+                  <div>
+                    <label class="field-label">槽内立绘偏移 Y</label>
+                    <input class="input" id="br-s-poy" type="number" step="1" style="padding:5px 8px;font-size:12px" oninput="battleResultStudio.updateSlotField('pet_oy', this.value)" />
+                  </div>
+                </div>
+
+                <div class="row" style="gap:10px;flex-wrap:wrap;font-size:12px">
+                  <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+                    <input type="checkbox" id="br-s-upright" onchange="battleResultStudio.updateSlotField('upright_pet', this.checked)" /> 框斜但精灵保持正立
+                  </label>
+                  <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+                    <input type="checkbox" id="br-s-visible" onchange="battleResultStudio.updateSlotField('visible', this.checked)" /> 显示此槽位
+                  </label>
+                </div>
+
+                <div class="row" style="gap:5px;flex-wrap:wrap;align-items:center">
+                  <span class="tag" id="br-s-ztag" style="font-size:11px">层级 z=0</span>
+                  <button class="btn btn-sm" style="padding:3px 7px;font-size:11px" onclick="battleResultStudio.moveSlotZ('top')">置顶</button>
+                  <button class="btn btn-sm" style="padding:3px 7px;font-size:11px" onclick="battleResultStudio.moveSlotZ('up')">上移</button>
+                  <button class="btn btn-sm" style="padding:3px 7px;font-size:11px" onclick="battleResultStudio.moveSlotZ('down')">下移</button>
+                  <button class="btn btn-sm" style="padding:3px 7px;font-size:11px" onclick="battleResultStudio.moveSlotZ('bottom')">置底</button>
+                </div>
+
+                <div style="padding-top:8px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px;font-size:12px">
+                  <b style="font-size:12px;color:var(--text-sec)">原版结算杂项隐藏开关</b>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                    <input type="checkbox" id="br-hide-bg" onchange="battleResultStudio.updateGlobalField('hide_slot_bg', this.checked)" /> 隐藏原版灰黑格底框（推荐）
+                  </label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                    <input type="checkbox" id="br-hide-vig" onchange="battleResultStudio.updateGlobalField('hide_slot_vignette', this.checked)" /> 隐藏原版上下暗渐变条
+                  </label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                    <input type="checkbox" id="br-hide-stats" onchange="battleResultStudio.updateGlobalField('hide_slot_stats', this.checked)" /> 隐藏原版 Lv.100 与经验学习力条
+                  </label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                    <input type="checkbox" id="br-hide-rshade" onchange="battleResultStudio.updateGlobalField('hide_right_shade', this.checked)" /> 无前景图时隐藏右侧暗底条
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE: PROFILE (NAMECARD / AVATAR / FRAME / DYNAMIC SPINE / EMOJI) & PET HALF/BODY ART STUDIO -->
+      <section class="page" id="page-profile_art">
+        <div class="card">
+          <div class="card-title">
+            <span>🃏 个人名片 · 动态装扮 · 表情包 &amp; 精灵立绘工坊</span>
+            <button class="btn btn-sm btn-danger" onclick="profileRadarStudio.paRestoreEntry('', this)">↩️ 还原全部名片/表情/立绘</button>
+          </div>
+          <div class="subtabs" style="margin-bottom:12px;flex-wrap:wrap">
+            <button class="subtab pa-subtab active" data-sub="namecards" onclick="profileRadarStudio.paSetSub('namecards')">🃏 个人名片</button>
+            <button class="subtab pa-subtab" data-sub="avatar_head" onclick="profileRadarStudio.paSetSub('avatar_head')">🪪 玩家头像</button>
+            <button class="subtab pa-subtab" data-sub="avatar_frame" onclick="profileRadarStudio.paSetSub('avatar_frame')">🖼️ 玩家头像框</button>
+            <button class="subtab pa-subtab" data-sub="dynamic_spines" onclick="profileRadarStudio.paSetSub('dynamic_spines')">✨ 动态名片 &amp; 头像框</button>
+            <button class="subtab pa-subtab" data-sub="emojis" onclick="profileRadarStudio.paSetSub('emojis')">😜 表情包工坊</button>
+            <button class="subtab pa-subtab" data-sub="pet_art" onclick="profileRadarStudio.paSetSub('pet_art')">🎨 精灵半身像 &amp; 全身立绘</button>
+          </div>
+
+          <!-- Sub: NameCards -->
+          <div class="pa-subpanel" id="pa-sub-namecards">
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <input class="input" id="pa-nc-search" style="flex:1;min-width:210px" placeholder="搜名片名、获取方式或编号（如 沧吟星海 / 时空怪盗 / 1）..." oninput="profileRadarStudio.paOnSearch('nc')" />
+              <select class="input" id="pa-nc-fit" style="width:170px">
+                <option value="cover">铺满智能裁切（推荐）</option>
+                <option value="stretch">直接拉伸铺满</option>
+                <option value="contain">完整留边居中</option>
+              </select>
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
+                <input type="checkbox" id="pa-nc-onlymod" onchange="profileRadarStudio.paLoadNamecards()" /> 仅看已改
+              </label>
+            </div>
+            <div class="muted" id="pa-nc-stats" style="font-size:12px;margin-bottom:10px"></div>
+            <div id="pa-nc-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px"></div>
+          </div>
+
+          <!-- Sub: Player Avatar Heads -->
+          <div class="pa-subpanel" id="pa-sub-avatar_head" style="display:none">
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <input class="input" id="pa-ah-search" style="flex:1;min-width:210px" placeholder="搜玩家头像名或编号（如 黑色赛尔 / 逐界苍星 / 雷伊）..." oninput="profileRadarStudio.paOnSearch('av_head')" />
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
+                <input type="checkbox" id="pa-ah-onlymod" onchange="profileRadarStudio.paLoadAvatars('avatar_head')" /> 仅看已改
+              </label>
+            </div>
+            <div class="muted" id="pa-ah-stats" style="font-size:12px;margin-bottom:10px"></div>
+            <div id="pa-ah-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px"></div>
+          </div>
+
+          <!-- Sub: Player Avatar Frames -->
+          <div class="pa-subpanel" id="pa-sub-avatar_frame" style="display:none">
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <input class="input" id="pa-af-search" style="flex:1;min-width:210px" placeholder="搜玩家头像框名或编号（如 S12 / 15周年 / 指挥权威）..." oninput="profileRadarStudio.paOnSearch('av_frame')" />
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
+                <input type="checkbox" id="pa-af-onlymod" onchange="profileRadarStudio.paLoadAvatars('avatar_frame')" /> 仅看已改
+              </label>
+            </div>
+            <div class="muted" id="pa-af-stats" style="font-size:12px;margin-bottom:10px"></div>
+            <div id="pa-af-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px"></div>
+          </div>
+
+          <!-- Sub: Dynamic Spine NameCards / Avatar Heads / Avatar Frames -->
+          <div class="pa-subpanel" id="pa-sub-dynamic_spines" style="display:none">
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:9px 12px;margin-bottom:12px;border-radius:9px;background:rgba(168,85,247,0.10);border:1px solid rgba(168,85,247,0.28);font-size:12px">
+              <span>✨ <b>顶级动态 Spine 装扮全解析：</b>支持 60FPS 实时播放、导出高清透明循环 GIF、导出/替换多页 Spine 图集；并且可在「个人名片 / 玩家头像 / 玩家头像框」里点任意普通款的 <b>「✨ 升动态」</b>，一键把普通静态款升级成这里的高定动态 Spine！</span>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <button class="btn btn-sm pa-dyn-chip active" data-cat="" onclick="profileRadarStudio.paSetDynFilter('')">全部动态装扮</button>
+              <button class="btn btn-sm pa-dyn-chip" data-cat="namecard" onclick="profileRadarStudio.paSetDynFilter('namecard')">🃏 动态名片</button>
+              <button class="btn btn-sm pa-dyn-chip" data-cat="avatar_head" onclick="profileRadarStudio.paSetDynFilter('avatar_head')">🪪 动态头像</button>
+              <button class="btn btn-sm pa-dyn-chip" data-cat="avatar_frame" onclick="profileRadarStudio.paSetDynFilter('avatar_frame')">🖼️ 动态头像框</button>
+              <span class="muted" id="pa-dyn-stats" style="font-size:12px;margin-left:auto"></span>
+            </div>
+            <div id="pa-dyn-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px"></div>
+          </div>
+
+          <!-- Sub: Game Emojis (81 Static + 6 Dynamic Spine Emojis) -->
+          <div class="pa-subpanel" id="pa-sub-emojis" style="display:none">
+            <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);margin-bottom:12px">
+              <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                <b style="font-size:13px">✨ 官方动态 Spine 表情（支持 60FPS 试看 · 一键导出透明循环 GIF 当 QQ/微信表情包）</b>
+                <span class="muted" id="pa-emo-dyn-stats" style="font-size:11.5px"></span>
+              </div>
+              <div id="pa-emo-dyn-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:8px"></div>
+            </div>
+
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <input class="input" id="pa-emo-search" style="flex:1;min-width:200px" placeholder="搜表情中文名、活动来源或编号（如 躺平 / 吃我一拳 / 蒂朵 / 铠甲 / 1_1）..." oninput="profileRadarStudio.paOnSearch('emoji')" />
+              <div class="row" style="gap:5px;flex-wrap:wrap">
+                <button class="btn btn-sm pa-emo-chip active" data-f="all" onclick="profileRadarStudio.paSetEmojiFilter('all')">全部</button>
+                <button class="btn btn-sm pa-emo-chip" data-f="classic" onclick="profileRadarStudio.paSetEmojiFilter('classic')">经典默认</button>
+                <button class="btn btn-sm pa-emo-chip" data-f="event" onclick="profileRadarStudio.paSetEmojiFilter('event')">活动/联动</button>
+                <button class="btn btn-sm pa-emo-chip" data-f="dynamic" onclick="profileRadarStudio.paSetEmojiFilter('dynamic')">含动态 Spine</button>
+                <button class="btn btn-sm pa-emo-chip" data-f="modified" onclick="profileRadarStudio.paSetEmojiFilter('modified')">仅看已改</button>
+              </div>
+              <button class="btn btn-sm btn-teal" onclick="profileRadarStudio.paExportAllEmojis(this)" title="一键导出全部游戏表情 PNG 至本地文件夹">📦 全部导出 PNG</button>
+            </div>
+            <div class="muted" id="pa-emo-stats" style="font-size:12px;margin-bottom:10px"></div>
+            <div id="pa-emo-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:9px"></div>
+          </div>
+
+          <!-- Sub: Pet Half & Body Portraits -->
+          <div class="pa-subpanel" id="pa-sub-pet_art" style="display:none">
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:8px 12px;margin-bottom:10px;border-radius:9px;background:rgba(59,130,246,0.09);border:1px solid rgba(59,130,246,0.25);font-size:12px">
+              <span>💥 <b>战斗结算优先展示「半身像 (pet_half)」：</b>把主力精灵的半身像换成自定义二次元插画/特写后，切回「战斗结算排版」即可实时看到套框合成效果！</span>
+              <button class="btn btn-sm btn-primary" onclick="profileRadarStudio.jumpBackToBattleResult()">💥 返回战斗结算排版预览 →</button>
+            </div>
+            <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px dashed var(--border);margin-bottom:12px">
+              <div style="font-size:12.5px;font-weight:700;margin-bottom:6px">🔁 一键同步互换两只精灵的半身像 + 全身立绘（换肤后补全背包/图鉴/巅峰选人视觉统一）</div>
+              <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+                <input class="input" id="pa-art-swap-target" style="width:170px;padding:6px 10px;font-size:12.5px" placeholder="目标精灵ID（如 4422）" />
+                <span style="font-weight:700;color:var(--text-sec)">← 换成 ←</span>
+                <input class="input" id="pa-art-swap-source" style="width:170px;padding:6px 10px;font-size:12.5px" placeholder="来源精灵ID（如 1400871）" />
+                <button class="btn btn-sm btn-teal" onclick="profileRadarStudio.paSwapPetArtPair(this)">⚡ 一键同步互换半身+全身</button>
+              </div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <input class="input" id="pa-art-search" style="flex:1;min-width:210px" placeholder="搜精灵中文名或编号（如 艾欧丽娅 / 圣光灵神 / 4422）..." oninput="profileRadarStudio.paOnSearch('pet_art')" />
+              <div class="row" style="gap:5px">
+                <button class="btn btn-sm pa-art-chip active" data-f="all" onclick="profileRadarStudio.paSetArtFilter('all')">全部</button>
+                <button class="btn btn-sm pa-art-chip" data-f="both" onclick="profileRadarStudio.paSetArtFilter('both')">半身+全身全齐</button>
+                <button class="btn btn-sm pa-art-chip" data-f="half" onclick="profileRadarStudio.paSetArtFilter('half')">仅半身像</button>
+                <button class="btn btn-sm pa-art-chip" data-f="modified" onclick="profileRadarStudio.paSetArtFilter('modified')">仅看已改</button>
+              </div>
+            </div>
+            <div class="muted" id="pa-art-stats" style="font-size:12px;margin-bottom:10px"></div>
+            <div id="pa-art-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(275px,1fr));gap:10px"></div>
+            <div id="pa-art-pager" class="row" style="justify-content:center;gap:12px;margin-top:14px"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE: WEEKLY UPDATE RADAR -->
+      <section class="page" id="page-radar">
+        <div class="card">
+          <div class="card-title">
+            <span>🔭 周更透视镜 · 拆包速报（100% 本地只读，自动对比两周官方清单差异）</span>
+            <div class="row" style="gap:6px">
+              <button class="btn btn-sm btn-teal" onclick="profileRadarStudio.radarCaptureNow(this)">📸 拍当前基线快照</button>
+              <button class="btn btn-sm btn-primary" onclick="profileRadarStudio.radarCopyMarkdown()">📋 复制 Markdown 速报</button>
+            </div>
+          </div>
+          <div class="subtabs" style="margin-bottom:12px">
+            <button class="subtab radar-subtab active" data-sub="diff" onclick="profileRadarStudio.radarSetSub('diff')">🔍 双版本周更透视对比</button>
+            <button class="subtab radar-subtab" data-sub="latest" onclick="profileRadarStudio.radarSetSub('latest')">🆕 当期最新编号速览</button>
+          </div>
+
+          <div class="radar-subpanel" id="radar-sub-diff">
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center">
+              <select class="input" id="radar-pkg-sel" style="width:170px" onchange="profileRadarStudio.radarOnPkgChange(true)">
+                <option value="DefaultPackage">DefaultPackage（活动/立绘/CG/BGM）</option>
+                <option value="PetAnimPackage">PetAnimPackage（新增精灵/皮肤模型）</option>
+                <option value="ConfigPackage">ConfigPackage（配置数据表）</option>
+              </select>
+              <select class="input" id="radar-old-ver" style="flex:1;min-width:190px"></select>
+              <span style="font-weight:700;color:var(--text-sec)">→</span>
+              <select class="input" id="radar-new-ver" style="flex:1;min-width:190px"></select>
+              <button class="btn btn-primary" onclick="profileRadarStudio.radarRunDiff(this)">🔍 立即对比</button>
+            </div>
+            <div id="radar-diff-result"></div>
+          </div>
+
+          <div class="radar-subpanel" id="radar-sub-latest" style="display:none">
+            <div id="radar-latest-box"></div>
+          </div>
+        </div>
       </section>
 
       <!-- PAGE 4: ACTIVE SWAPS, PRESETS & WEEKLY PLAN -->
@@ -3075,10 +3422,11 @@ html, body {
 
         <div class="card">
           <div class="card-title">
-            <span>🔮 刻印 &amp; 🎵 影音界面已生效 <span class="tag tag-teal" id="ext-active-count-tag" style="margin-left:6px">0 项</span></span>
-            <div class="row" style="gap:8px">
+            <span>🔮 刻印 · 🃏 名片/立绘 &amp; 🎵 影音界面已生效 <span class="tag tag-teal" id="ext-active-count-tag" style="margin-left:6px">0 项</span></span>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
               <button class="btn btn-danger btn-sm" onclick="extStudios.mmRestoreOne('', this)">↩️ 还原全部刻印</button>
-              <button class="btn btn-danger btn-sm" onclick="extStudios.mediaRestoreOne('', this)">↩️ 还原全部影音与界面</button>
+              <button class="btn btn-danger btn-sm" onclick="profileRadarStudio.paRestoreEntry('', this)">↩️ 还原名片与立绘</button>
+              <button class="btn btn-danger btn-sm" onclick="extStudios.mediaRestoreOne('', this)">↩️ 还原影音与界面</button>
             </div>
           </div>
           <div id="ext-active-list-main"></div>
@@ -3114,7 +3462,7 @@ html, body {
           <div class="notice-banner-box" style="max-height:220px">
             <img src="/static/notice_banner.jpg" alt="SeerSkin Studio 公告配图" />
             <div class="notice-banner-overlay">
-              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 <span id="settings-banner-ver">v1.6.5</span></div>
+              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 <span id="settings-banner-ver">v1.6.6</span></div>
               <div style="font-size:20px;font-weight:800;color:#fff;margin-bottom:6px">公告与联合制作说明</div>
               <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">联合制作：<b style="color:#fde68a">Minakami佑栖</b> × <b style="color:#c4b5fd">哈基米（Gemini）</b></div>
               <div>
@@ -3128,7 +3476,7 @@ html, body {
           <div class="card-title">
             <div class="row" style="gap:8px;flex-wrap:wrap">
               <span>🔄 软件版本与在线更新</span>
-              <span class="tag tag-teal" id="upd-cur-ver">当前 v1.6.5</span>
+              <span class="tag tag-teal" id="upd-cur-ver">当前 v1.6.6</span>
               <span class="tag" id="upd-status-badge" style="background:var(--bg);color:var(--text-sec);border:1px solid var(--border)">等待检测</span>
             </div>
             <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -3308,7 +3656,7 @@ html, body {
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.6.5</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.6.6</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -3330,16 +3678,17 @@ html, body {
           </div>
         </div>
       </div>
-      <div style="font-size:13px;font-weight:800;color:var(--text)">✨ v1.6.5 本版新增亮点</div>
+      <div style="font-size:13px;font-weight:800;color:var(--text)">✨ v1.6.6 本版新增亮点</div>
       <ul class="notice-list">
-        <li><b>🔮 刻印贴图 &amp; 品质工坊</b>：覆盖全游戏 3,848 枚刻印，支持自定义贴图/互换、弹窗可视化改品质（自动同步同名多序号，含 6 档绯红隐藏框）与 7 档品质底框自定义。</li>
-        <li><b>🎵 首页 · 大厅 &amp; BGM 定制</b>：支持替换登录动态 MP4、LOGO 与加载动画，970 首游戏 BGM 在线试听换曲，以及大厅/登录界面 UI 换肤。</li>
-        <li><b>⚔️ 对战界面与专属头像框/印记</b>：支持 <code>Scene_SC_PVE</code> 实机 2D/3D 擂台背景、214 款精灵专属头像框、346 款专属印记/BUFF（自动标注关联精灵）与新版战斗 UI 部件。</li>
-        <li><b>⚡ 零黑窗在线更新</b>：新版直下同级目录，一键静默替换并重启，不再弹出黑窗。</li>
+        <li><b>💥 战斗结算可视化排版工坊（P5R 风格自由定制）</b>：位于「⚔️ 对战界面换肤」，支持上传全屏透明前景框 PNG，并在 <code>1136×640</code> 画布上对 6 槽位<b>自由拖拽调换位置、缩放、斜切旋转与图层排序</b>，内置 P5R 斜切 6 连分镜 / 漫画六宫格预设与模板导出，换宠秒刷头像与半身像，写入后任意出战队伍自动套用版式！</li>
+        <li><b>🃏 个人名片 · 头像/框 · 81 表情包 &amp; 动态 Spine 工坊</b>：覆盖 72 套个人名片、79 款头像、117 款头像框、81 款静态表情（24 经典 + 57 活动）与 5,872 只精灵半身/全身立绘定制；自动识别全部 12 款官方动态 Spine（名片/头像/头像框/表情），支持<b>静态款一键「✨ 升动态」</b>、PMA 图集替换、官方画幅裁切 WebGL 预览（支持滚轮缩放/拖拽）与透明循环 GIF 导出。</li>
+        <li><b>🖱️ 全局拖放上传 + 二级裁剪微调弹窗 &amp; 🔭 周更透视镜</b>：全站图片替换均支持文件直接拖入窗口并进入二级裁剪/叠影对比微调；新增本地只读「周更透视镜」，自动保存清单快照一键透视每周更新新增精灵、立绘、印记与 BGM。</li>
+        <li><b>⚡ 引擎提速 2.3× + 无壳瘦身 EXE 直降 9 MB + 热更重载全面加固</b>：优化 YooAsset 解析与配置只读缓存，安装包瘦身至约 22 MB（绝不加壳、兼容 Win7–Win11）；同步修复热更后自动重载权限报错、自定义头像误报未生效、实机对战背景原包自动认领还原，展厅新增群友自制 SWF「萌君索伦森」（共 40 款）。</li>
       </ul>
       <details style="border:1px solid var(--border);border-radius:10px;padding:8px 12px;background:var(--bg)">
-        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-sec)">📜 展开历史更新记录（v1.6.0 ~ v1.6.4）与全玩法说明</summary>
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-sec)">📜 展开历史更新记录（v1.6.0 ~ v1.6.5）与全玩法说明</summary>
         <ul class="notice-list" style="margin-top:8px;font-size:12px">
+          <li><b>v1.6.5</b>：上线刻印贴图与品质工坊（3,848 枚刻印）、主页 3 套动态背景与 970 首 BGM 替换、实机 <code>Scene_SC_PVE</code> 对战背景 + 214 专属头像框/346 印记 Buff、四层缓存引擎与零黑窗在线自更新。</li>
           <li><b>v1.6.4</b>：修复经典/复用皮肤绑定大招与语音穿透 <code>RealId</code>，装入时动态绑定目标最新第五技能，支持共享模型包单条还原。</li>
           <li><b>v1.6.3</b>：新增「🩺 残留头像急救箱」（联网拉取官服纯净原版头像），修复左侧导航栏滚动与缩放自适应。</li>
           <li><b>v1.6.2</b>：赛尔计划 99 支大招与登场语音托管云端素材库，国内 5 路免梯按需秒下。</li>
@@ -3432,6 +3781,8 @@ const PAGE_TITLES = {
   mintmark: "🔮 刻印贴图 & 品质工坊",
   mediaui: "🎵 首页启动 · 大厅样式 & BGM 定制台",
   battleui: "⚔️ 对战界面皮肤工坊",
+  profile_art: "🃏 个人名片 · 玩家头像/框 & 精灵立绘工坊",
+  radar: "🔭 周更透视镜 · 拆包速报",
   active: "已生效换肤 & 还原",
   settings: "官方一致性体检 & 设置",
   logs: "📟 实时运行日志",
@@ -3459,7 +3810,9 @@ function switchPage(p) {
   if (p === "mintmark" && window.extStudios) window.extStudios.onMintmarkPageOpen();
   if (p === "mediaui" && window.extStudios) window.extStudios.onMediaUiPageOpen();
   if (p === "battleui" && window.extStudios) window.extStudios.onBattleUiPageOpen();
-  if (p === "active" && window.extStudios && STATE) window.extStudios.renderActiveEntries(STATE.mintmark_entries || [], STATE.media_ui_entries || []);
+  if (p === "profile_art" && window.profileRadarStudio) window.profileRadarStudio.onProfileArtPageOpen();
+  if (p === "radar" && window.profileRadarStudio) window.profileRadarStudio.onRadarPageOpen();
+  if (p === "active" && window.extStudios && STATE) window.extStudios.renderActiveEntries(STATE.mintmark_entries || [], STATE.media_ui_entries || [], STATE.profile_art_entries || [], STATE.battle_result_active || null);
   if (p === "logs") scrollLogsBottom();
 }
 window.switchPage = switchPage;
@@ -3467,7 +3820,7 @@ document.querySelectorAll(".nav-btn").forEach(btn => {
   btn.addEventListener("click", () => switchPage(btn.dataset.page));
 });
 
-document.querySelectorAll(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab):not(.mm-subtab):not(.med-subtab):not(.bat-subtab)").forEach(btn => {
+document.querySelectorAll(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab):not(.mm-subtab):not(.med-subtab):not(.bat-subtab):not(.pa-subtab):not(.radar-subtab)").forEach(btn => {
   btn.addEventListener("click", () => {
     const sub = btn.dataset.sub;
     document.querySelectorAll(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab):not(.mm-subtab):not(.med-subtab):not(.bat-subtab)").forEach(b => b.classList.toggle("active", b === btn));
@@ -3601,12 +3954,16 @@ function renderState(st) {
   const sfxEntries = st.skill_fx_entries || [];
   const mmEntries = st.mintmark_entries || [];
   const mediaEntries = st.media_ui_entries || [];
+  const paEntries = st.profile_art_entries || [];
+  const brActive = st.battle_result_active && st.battle_result_active.active ? 1 : 0;
   document.getElementById("pill-catalog").textContent = st.catalog_count || 0;
-  document.getElementById("pill-active").textContent = (st.active_swaps || []).length + extraSwaps.length + sfxEntries.length + mmEntries.length + mediaEntries.length;
+  document.getElementById("pill-active").textContent = (st.active_swaps || []).length + extraSwaps.length + sfxEntries.length + mmEntries.length + mediaEntries.length + paEntries.length + brActive;
+  const pillPa = document.getElementById("pill-pa");
+  if (pillPa) { pillPa.textContent = String(paEntries.length); pillPa.style.display = paEntries.length > 0 ? "inline-block" : "none"; }
   const pillMm = document.getElementById("pill-mintmark");
   if (pillMm) { pillMm.textContent = String(mmEntries.length); pillMm.style.display = mmEntries.length > 0 ? "inline-block" : "none"; }
   const _batPacks = new Set(["battle", "headframe", "signbuff", "buff", "abnormal", "bosseffect", "ability"]);
-  const batCnt = mediaEntries.filter(e => e.kind === "battle_scene_bg" || _batPacks.has(e.pack_id)).length;
+  const batCnt = mediaEntries.filter(e => e.kind === "battle_scene_bg" || _batPacks.has(e.pack_id)).length + brActive;
   const medCnt = mediaEntries.length - batCnt;
   const pillMed = document.getElementById("pill-mediaui");
   if (pillMed) { pillMed.textContent = String(medCnt); pillMed.style.display = medCnt > 0 ? "inline-block" : "none"; }
@@ -3643,7 +4000,7 @@ function renderState(st) {
   renderSkillFxActiveListMain(sfxEntries);
   renderExtraActiveLists(st.extra_swaps || []);
   if (window.extStudios && typeof window.extStudios.renderActiveEntries === "function") {
-    window.extStudios.renderActiveEntries(mmEntries, mediaEntries);
+    window.extStudios.renderActiveEntries(mmEntries, mediaEntries, paEntries, st.battle_result_active || null);
   }
   renderPresets(st.presets || []);
   renderPlan(st.swap_plan || []);
@@ -4513,6 +4870,23 @@ async function pickFile(kind, inputId, pidInputId = "", initialDir = "") {
       ? ((window.PetPicker && window.PetPicker.getIds(pidInputId)[0]) || (document.getElementById(pidInputId)?.value || "").trim())
       : "";
     const curVal = (document.getElementById(inputId)?.value || "").trim();
+    if (window.StudioUpload) {
+      if (kind === "png") {
+        const picked = await window.StudioUpload.pickAndEditImage({
+          title: "🖼️ 上传并裁剪替换图片",
+          initialDir: curVal || initialDir || "",
+          defaultFit: "contain",
+        });
+        if (picked && picked.path) document.getElementById(inputId).value = picked.path;
+        return;
+      }
+      const picked = await window.StudioUpload.pickFile({
+        kind,
+        initialDir: curVal || initialDir || "",
+      });
+      if (picked && picked.path) document.getElementById(inputId).value = picked.path;
+      return;
+    }
     const res = await api("browse_file", {
       kind,
       pid,
@@ -4890,6 +5264,7 @@ function jumpToAnimPreview(pid) {
   switchPage("preview");
   loadPetAnim("live");
 }
+window.jumpToAnimPreview = jumpToAnimPreview;
 
 function jumpToMigratedPet(pid) {
   CATALOG_FILTER = "all";
@@ -5945,6 +6320,13 @@ function modeImgUrl(kind, itemId, live = false) {
 async function browseModeFileInto(inputId, kind = "png") {
   try {
     const cur = document.getElementById(inputId)?.value || "";
+    if (window.StudioUpload) {
+      const res = kind === "png"
+        ? await window.StudioUpload.pickAndEditImage({ title: "🖼️ 上传并裁剪贴图 / 立绘", initialDir: cur, defaultFit: "contain" })
+        : await window.StudioUpload.pickFile({ kind, initialDir: cur });
+      if (res && res.path) document.getElementById(inputId).value = res.path;
+      return;
+    }
     const res = await api("browse_file", { kind, initial_dir: cur });
     if (!res.cancelled && res.path) {
       document.getElementById(inputId).value = res.path;
@@ -7084,8 +7466,67 @@ async function repairAllHeadBundles() {
   </div>
 </div>
 
+<!-- Image Lightbox Modal (NameCard / Pet Art / Radar Asset Preview) -->
+<div class="modal-backdrop" id="pa-lightbox-modal" onclick="if(event.target===this)profileRadarStudio.closeLightbox()">
+  <div class="modal-box" style="max-width:860px;width:92vw">
+    <div class="card-title" style="margin-bottom:10px">
+      <span id="pa-lightbox-title">原图预览</span>
+      <button class="btn btn-sm" onclick="profileRadarStudio.closeLightbox()">✕</button>
+    </div>
+    <div style="display:grid;place-items:center;background:rgba(15,23,42,0.75);border-radius:10px;border:1px solid var(--border);padding:12px;min-height:180px;max-height:74vh;overflow:auto">
+      <div id="pa-lightbox-status" class="muted" style="font-size:12.5px;display:none"></div>
+      <img id="pa-lightbox-img" src="" style="max-width:100%;max-height:68vh;object-fit:contain;border-radius:6px" />
+    </div>
+  </div>
+</div>
+
+<!-- Dynamic Spine 4.0 WebGL Preview & Transparent GIF Export Modal -->
+<div class="modal-backdrop" id="pa-spine-modal" onclick="if(event.target===this)profileRadarStudio.closeDynamicSpinePreview()">
+  <div class="modal-box" style="max-width:860px;width:94vw">
+    <div class="card-title" style="margin-bottom:10px">
+      <span id="pa-spine-title">✨ 动态 Spine 预览</span>
+      <button class="btn btn-sm" onclick="profileRadarStudio.closeDynamicSpinePreview()">✕</button>
+    </div>
+    <div id="pa-spine-stage" style="width:100%;height:450px;border-radius:10px;border:1px solid var(--border);background:#0b1120;position:relative;overflow:hidden;display:grid;place-items:center">
+      <canvas id="pa-spine-canvas" width="840" height="450" style="width:100%;height:100%;display:block;cursor:grab;touch-action:none"></canvas>
+      <div id="pa-spine-hud" style="position:absolute;left:10px;bottom:8px;padding:3px 9px;border-radius:6px;background:rgba(15,23,42,0.82);color:#e2e8f0;font-size:11.5px;pointer-events:none">加载 Spine 动画中...</div>
+      <div style="position:absolute;right:10px;bottom:8px;padding:3px 8px;border-radius:6px;background:rgba(15,23,42,0.72);color:#94a3b8;font-size:11px;pointer-events:none">滚轮缩放 · 拖拽平移 · 双击回正</div>
+    </div>
+    <div class="row" style="gap:7px;flex-wrap:wrap;align-items:center;margin-top:10px">
+      <select class="input" id="pa-spine-anim-sel" style="width:185px;padding:5px 8px;font-size:12px" onchange="profileRadarStudio.setDynamicSpineAnim(this.value)"></select>
+      <button class="btn btn-sm" id="btn-pa-spine-clip" onclick="profileRadarStudio.toggleDynamicSpineClip()" title="开启后按游戏实机名片/头像框范围裁切，关闭可看完整外溢特效">✂️ 官方画幅裁切</button>
+      <button class="btn btn-sm" onclick="profileRadarStudio.resetDynamicSpineView()">🎯 重置视角</button>
+      <button class="btn btn-sm" onclick="profileRadarStudio.setDynamicSpineBg('dark')">🌌 深色</button>
+      <button class="btn btn-sm" onclick="profileRadarStudio.setDynamicSpineBg('checker')">🏁 透明格</button>
+      <button class="btn btn-sm" onclick="profileRadarStudio.setDynamicSpineBg('light')">☀️ 浅色</button>
+      <span style="margin-left:auto" class="row">
+        <button class="btn btn-sm btn-teal" id="btn-pa-spine-gif" onclick="profileRadarStudio.exportDynamicSpineGif(this)">🎞️ 导出透明循环 GIF</button>
+        <button class="btn btn-sm" onclick="profileRadarStudio.exportDynamicSpinePng()">📸 存当前帧 PNG</button>
+      </span>
+    </div>
+  </div>
+</div>
+
+<!-- Upgrade Static Item to Official Dynamic Spine Modal -->
+<div class="modal-backdrop" id="pa-dynbind-modal" onclick="if(event.target===this)profileRadarStudio.closeDynBindModal()">
+  <div class="modal-box" style="max-width:640px;width:92vw">
+    <div class="card-title" style="margin-bottom:8px">
+      <span id="pa-dynbind-title">✨ 升级为官方动态 Spine</span>
+      <button class="btn btn-sm" onclick="profileRadarStudio.closeDynBindModal()">✕</button>
+    </div>
+    <p class="card-desc" id="pa-dynbind-desc" style="margin-bottom:10px">选择下方任意一款官方动态 Spine 装扮，写入游戏后即可让当前普通静态款直接拥有完整动态演出，随时可一键还原！</p>
+    <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:10px;cursor:pointer">
+      <input type="checkbox" id="pa-dynbind-sync-cover" checked /> 同步替换列表缩略图 / 静态封面（推荐，在装扮列表里也能同步看到对应封面）
+    </label>
+    <div id="pa-dynbind-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;max-height:54vh;overflow-y:auto"></div>
+  </div>
+</div>
+
+<script src="/static/universal_upload_studio.js"></script>
 <script src="/static/battle_sim_preview.js"></script>
 <script src="/static/skill_fx_studio.js"></script>
 <script src="/static/ext_studios.js"></script>
+<script src="/static/profile_radar_studio.js"></script>
+<script src="/static/battle_result_studio.js"></script>
 </body>
 </html>

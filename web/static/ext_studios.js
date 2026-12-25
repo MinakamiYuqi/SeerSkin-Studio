@@ -46,6 +46,13 @@
   }
 
   async function pickLocalFile(kind) {
+    if (window.StudioUpload) {
+      const r = await window.StudioUpload.pickFile({
+        kind,
+        useSkillFxPicker: kind === "audio",
+      });
+      return r && r.path ? r.path : "";
+    }
     if (kind === "audio") {
       const r = await api("skill_fx_pick_file", { kind: "audio" });
       return r && !r.cancelled && r.path ? r.path : "";
@@ -370,8 +377,15 @@
 
   async function mmReplaceIconFile(markId, btn) {
     try {
-      const p = await pickLocalFile("png");
-      if (!p) return;
+      const picked = await window.StudioUpload.pickAndEditImage({
+        title: `🟣 替换刻印 #${markId} 贴图`,
+        refImageUrl: `/api/mm/icon/${encodeURIComponent(markId)}?v=${_verBump}`,
+        refLabel: `刻印 #${markId}`,
+        defaultFit: "contain",
+        defaultGhost: false,
+      });
+      if (!picked || !picked.path) return;
+      const p = picked.path;
       const it = mmState.itemsById[markId];
       const sibs = it && Array.isArray(it.sibling_ids) && it.sibling_ids.length > 1 ? it.sibling_ids : [];
       await withBusy(btn, `正在写入刻印 #${markId} 贴图...`, async () => {
@@ -461,8 +475,15 @@
 
   async function mmReplaceFrame(sprite, btn) {
     try {
-      const p = await pickLocalFile("png");
-      if (!p) return;
+      const picked = await window.StudioUpload.pickAndEditImage({
+        title: `✨ 替换刻印品质底框 (${sprite})`,
+        refImageUrl: `/api/mm/frame/${encodeURIComponent(sprite)}?v=${_verBump}`,
+        refLabel: `品质底框 ${sprite}`,
+        defaultFit: "contain",
+        defaultGhost: true,
+      });
+      if (!picked || !picked.path) return;
+      const p = picked.path;
       await withBusy(btn, `正在回填品质底框 ${sprite}...`, async () => {
         const r = await api("mm_replace_frame", { sprite, image_path: p });
         bumpVer();
@@ -588,8 +609,17 @@
 
   async function mediaReplaceLobbyBgCustom(slotId, btn) {
     try {
-      const p = await pickLocalFile("png");
-      if (!p) return;
+      const picked = await window.StudioUpload.pickAndEditImage({
+        title: `🏠 替换主页动态背景 (${slotId})`,
+        targetW: 1920,
+        targetH: 1080,
+        forceTargetSize: true,
+        refImageUrl: `/api/media/lobby_bg_preview/${encodeURIComponent(slotId)}?v=${_verBump}`,
+        refLabel: "主页壁纸 1920×1080",
+        defaultFit: "cover",
+      });
+      if (!picked || !picked.path) return;
+      const p = picked.path;
       const fitMode = document.getElementById("med-lbg-fit")?.value || "pc_16_9";
       await withBusy(btn, "正在封装高清壁纸并写入 game_spine_mainpanel...", async () => {
         const r = await api("media_lobby_bg_replace_custom", { slot_id: slotId, image_path: p, fit_mode: fitMode });
@@ -720,8 +750,15 @@
 
   async function mediaReplaceStartupImg(slotId, btn) {
     try {
-      const p = await pickLocalFile("png");
-      if (!p) return;
+      const picked = await window.StudioUpload.pickAndEditImage({
+        title: `🎬 替换启动 / 加载界面图片 (${slotId})`,
+        refImageUrl: `/api/media/startup_image/${encodeURIComponent(slotId)}?v=${_verBump}`,
+        refLabel: `启动图 ${slotId}`,
+        defaultFit: "contain",
+        defaultGhost: true,
+      });
+      if (!picked || !picked.path) return;
+      const p = picked.path;
       await withBusy(btn, "正在替换启动/加载图片...", async () => {
         const r = await api("media_replace_startup_image", { slot_id: slotId, image_path: p });
         bumpVer();
@@ -850,11 +887,17 @@
     document.querySelectorAll(".bat-subtab").forEach((b) => b.classList.toggle("active", b.dataset.sub === sub));
     const mainPanel = document.getElementById("bat-sub-main");
     const fxPanel = document.getElementById("bat-sub-effects");
+    const resPanel = document.getElementById("bat-sub-result_layout");
     if (mainPanel) mainPanel.classList.toggle("active", sub === "main");
-    if (fxPanel) fxPanel.classList.toggle("active", sub !== "main");
+    if (resPanel) resPanel.classList.toggle("active", sub === "result_layout");
+    if (fxPanel) fxPanel.classList.toggle("active", sub !== "main" && sub !== "result_layout");
     if (sub === "main") {
       battleLoadSceneBg();
       mediaLoadUiPack("battle", "battle");
+      return;
+    }
+    if (sub === "result_layout") {
+      if (window.battleResultStudio) window.battleResultStudio.onOpen();
       return;
     }
     const genBar = document.getElementById("bfx-general-bar");
@@ -1002,8 +1045,15 @@
 
   async function bfxReplace(packId, item, syncSibs, btn) {
     try {
-      const p = await pickLocalFile("png");
-      if (!p) return;
+      const picked = await window.StudioUpload.pickAndEditImage({
+        title: `✨ 替换精灵头像框 / 印记贴图 (${item})`,
+        refImageUrl: `/api/media/ui_item/${encodeURIComponent(packId)}/${encodeURIComponent(item)}?v=${_verBump}`,
+        refLabel: `原贴图 ${item}`,
+        defaultFit: "contain",
+        defaultGhost: true,
+      });
+      if (!picked || !picked.path) return;
+      const p = picked.path;
       let extra = [];
       if (syncSibs && battleState.bfxLastData) {
         const hit = (battleState.bfxLastData.items || []).find((x) => x.item === item);
@@ -1063,15 +1113,24 @@
       }
       battleOnSceneModeChange();
       if (tag) {
-        if (!data.modified) tag.textContent = "默认 3D 擂台";
-        else tag.textContent = data.mode === "wallpaper_2d" ? "🖼️ 已生效：全屏 2D 壁纸" : `🌌 已生效：3D 擂台 (${data.tex_name})`;
+        if (!data.modified) {
+          tag.className = "tag tag-teal";
+          tag.textContent = "默认 3D 擂台";
+        } else {
+          tag.className = "tag tag-ok";
+          tag.textContent = data.mode === "wallpaper_2d" ? "🖼️ 已生效：全屏 2D 壁纸" : `🌌 已生效：3D 擂台 (${data.tex_name})`;
+        }
       }
       if (cap) {
-        cap.textContent = data.modified
-          ? `当前已替换为：${data.source_desc || "自定义图片"}（更新于 ${data.updated_at || ""}）· 重启游戏进战斗生效`
-          : "当前为官方默认 3D 星空擂台（上方预览为远景天幕 beijing_02）";
+        if (data.modified) {
+          cap.textContent = data.source_desc
+            ? `当前已替换为：${data.source_desc}（更新于 ${data.updated_at || ""}）· 重启游戏进战斗生效`
+            : "当前已检测到自定义实机对战背景（已备份官方原包，点击右侧「↩️ 还原默认 3D 擂台」即可一键无损还原）";
+        } else {
+          cap.textContent = "当前为官方默认 3D 星空擂台（上方预览为远景天幕 beijing_02）";
+        }
       }
-      if (btnRes) btnRes.style.display = data.modified ? "" : "none";
+      if (btnRes) btnRes.style.display = data.modified || data.has_orig_backup ? "" : "none";
     } catch (e) {
       if (cap) cap.textContent = `加载对战场景状态失败：${e.message}`;
     }
@@ -1079,11 +1138,20 @@
 
   async function battleReplaceSceneBg(btn) {
     try {
-      const p = await pickLocalFile("png");
-      if (!p) return;
       const mode = document.getElementById("bat-scene-mode")?.value || "wallpaper_2d";
-      const fitMode = document.getElementById("bat-scene-fit")?.value || "cover";
       const texName = mode === "sky_3d" ? (document.getElementById("bat-scene-tex-slot")?.value || "beijing_02") : "beijing_02";
+      const picked = await window.StudioUpload.pickAndEditImage({
+        title: "🏟️ 替换实机对战擂台背景",
+        targetW: 1920,
+        targetH: 1080,
+        forceTargetSize: true,
+        refImageUrl: `/api/media/battle_scene_tex/${encodeURIComponent(texName)}?v=${_verBump}`,
+        refLabel: "对战背景 1920×1080",
+        defaultFit: "cover",
+      });
+      if (!picked || !picked.path) return;
+      const p = picked.path;
+      const fitMode = "stretch";
       await withBusy(btn, "正在封装 1920×1080 背景并写入 Scene_SC_PVE 战斗场景...", async () => {
         const r = await api("media_battle_scene_replace", {
           image_path: p,
@@ -1214,8 +1282,15 @@
 
   async function replaceUiItem(area, packId, item, btn) {
     try {
-      const p = await pickLocalFile("png");
-      if (!p) return;
+      const picked = await window.StudioUpload.pickAndEditImage({
+        title: `🧩 替换界面 UI 部件 (${item})`,
+        refImageUrl: `/api/media/ui_item/${encodeURIComponent(packId)}/${encodeURIComponent(item)}?v=${_verBump}`,
+        refLabel: `UI 部件 ${item}`,
+        defaultFit: "contain",
+        defaultGhost: true,
+      });
+      if (!picked || !picked.path) return;
+      const p = picked.path;
       await withBusy(btn, `正在回填界面部件 ${item}...`, async () => {
         const r = await api("media_ui_replace", { pack_id: packId, item, image_path: p, fit_mode: "stretch" });
         bumpVer();
@@ -1266,16 +1341,18 @@
   // =========================================================================
   // 4. UNIFIED ACTIVE LIST RENDERER (in `page-active`)
   // =========================================================================
-  function renderActiveEntries(mmEntries, mediaEntries) {
+  function renderActiveEntries(mmEntries, mediaEntries, paEntries, brState) {
     const box = document.getElementById("ext-active-list-main");
     const tag = document.getElementById("ext-active-count-tag");
     const allMm = mmEntries || [];
     const allMed = mediaEntries || [];
-    const total = allMm.length + allMed.length;
+    const allPa = paEntries || [];
+    const brActive = !!(brState && brState.active);
+    const total = allMm.length + allMed.length + allPa.length + (brActive ? 1 : 0);
     if (tag) tag.textContent = `${total} 项`;
     if (!box) return;
     if (!total) {
-      box.innerHTML = `<div class="muted" style="font-size:12.5px">暂无生效的刻印或影音/界面自定义项。</div>`;
+      box.innerHTML = `<div class="muted" style="font-size:12.5px">暂无生效的刻印、名片/立绘或影音界面自定义项。</div>`;
       return;
     }
     const rows = [];
@@ -1327,6 +1404,36 @@
             <span style="font-size:12.5px;font-weight:600">${esc(e.label || e.id)} ← ${esc(e.source_desc || "")}</span>
           </div>
           <button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('${esc(e.id)}', this)">↩️ 还原</button>
+        </div>`);
+    }
+    const paBadgeMap = {
+      namecard: "个人名片",
+      avatar_head: "玩家头像",
+      avatar_frame: "玩家头像框",
+      pet_half: "精灵半身像",
+      pet_body: "精灵全身立绘",
+    };
+    for (const e of allPa) {
+      const badge = paBadgeMap[e.kind] || "名片/立绘";
+      rows.push(`
+        <div class="row" style="justify-content:space-between;padding:7px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);margin-bottom:6px;gap:8px">
+          <div class="row" style="gap:7px;flex-wrap:wrap;min-width:0">
+            <span class="tag tag-teal" style="font-size:10.5px">${badge}</span>
+            <span style="font-size:12.5px;font-weight:600">${esc(e.label || e.id)} ← ${esc(e.source_desc || "")}</span>
+          </div>
+          <button class="btn btn-sm btn-danger" onclick="profileRadarStudio.paRestoreEntry('${esc(e.id)}', this)">↩️ 还原</button>
+        </div>`);
+    }
+    if (brActive) {
+      const brLay = brState.layout || {};
+      const brTitle = `${brLay.name || "自定义 6 槽战斗结算"}` + (brLay.overlay_png_path ? "（含全屏透明前景 PNG）" : "");
+      rows.push(`
+        <div class="row" style="justify-content:space-between;padding:7px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);margin-bottom:6px;gap:8px">
+          <div class="row" style="gap:7px;flex-wrap:wrap;min-width:0">
+            <span class="tag tag-teal" style="font-size:10.5px">战斗结算版式</span>
+            <span style="font-size:12.5px;font-weight:600">${esc(brTitle)}</span>
+          </div>
+          <button class="btn btn-sm btn-danger" onclick="battleResultStudio.restoreOfficial(this)">↩️ 还原</button>
         </div>`);
     }
     box.innerHTML = rows.join("");
@@ -1395,6 +1502,11 @@
   // CRITICAL FIX: index.html inline script may finish initial refreshState() BEFORE ext_studios.js loads!
   // Immediately hydrate the "已生效 & 还原" list from window.STATE on script boot!
   if (window.STATE) {
-    renderActiveEntries(window.STATE.mintmark_entries || [], window.STATE.media_ui_entries || []);
+    renderActiveEntries(
+      window.STATE.mintmark_entries || [],
+      window.STATE.media_ui_entries || [],
+      window.STATE.profile_art_entries || [],
+      window.STATE.battle_result_active || null
+    );
   }
 })();

@@ -1815,6 +1815,20 @@ def set_battle_video_audio_enabled(
         rec["updated_at"] = _now_str()
         st["battle_video_audio"] = rec
         save_skill_fx_state(data_root, st)
+        # Keep co-resident MediaUI `game_ui_battle` sprite edits in sync since we patched in-place on live bundle!
+        try:
+            mui_p = os.path.join(data_root, "media_ui_state.json")
+            if os.path.isfile(mui_p):
+                mst = ge.read_json(mui_p, {})
+                changed_mui = False
+                for me_item in mst.get("entries") or []:
+                    if str(me_item.get("bundle_name") or "") == "game_ui_battle" and me_item.get("new_fhash") == b.fhash:
+                        me_item["new_fhash"] = nfh
+                        changed_mui = True
+                if changed_mui:
+                    ge.atomic_write_json(mui_p, mst)
+        except Exception:
+            pass
         log(f"[战斗视频声音] 已开启 game_ui_battle 直出音频（修改 {patched} 个 VideoPlayer -> Direct）")
         return {"enabled": True, "patched": patched, "new_fhash": nfh}
 
@@ -2601,7 +2615,7 @@ def _patch_skill_replace_config(
     return {
         "version": ver,
         "bundle_name": b.name,
-        "model_pid": model_pid,
+        "model_pid": str(pet_id_int),
         "orig_fhash": b.fhash,
         "orig_fcrc": b.fcrc,
         "orig_fsize": int(b.fsize),
@@ -4086,6 +4100,11 @@ def inspect_skill_fx_live_status(game_root: str, data_root: str) -> Dict[str, An
     if bva and bva.get("new_fhash"):
         cur_b = dm.bundle_by_name.get("game_ui_battle")
         ok = bool(cur_b and cur_b.fhash == bva["new_fhash"])
+        if not ok and cur_b:
+            try:
+                ok = bool(get_battle_video_audio_status(norm).get("enabled"))
+            except Exception:
+                ok = False
         items["battle_video_audio"] = {"live": ok, "reason": "已生效" if ok else "周更已覆盖，需重载"}
         if ok:
             active_cnt += 1
@@ -4191,39 +4210,79 @@ def reload_inactive_skill_fx(
                     log=log,
                 )
                 reloaded += 1
-            elif kind == "skill_video" and e.get("mp4_cache_path") and os.path.isfile(e["mp4_cache_path"]):
-                install_pet_skill_video(
-                    norm,
-                    data_root,
-                    str(e["pet_id"]),
-                    int(e["skill_id"]),
-                    str(e["mp4_cache_path"]),
-                    source_seq=str(e.get("source_seq") or "__hit_tail__:auto"),
-                    trigger_frame=int(e.get("trigger_frame", 0) or 0),
-                    enable_audio=bool(e.get("enable_audio", True)),
-                    log=log,
-                )
-                reloaded += 1
-            elif kind == "pet_voice" and (
-                (e.get("appear_cache_path") and os.path.isfile(e["appear_cache_path"]))
-                or any(os.path.isfile(v) for v in (e.get("category_cache_paths") or {}).values())
-                or (e.get("fifth_cache_path") and os.path.isfile(e["fifth_cache_path"]))
-            ):
-                install_pet_multi_skill_voices(
-                    norm,
-                    data_root,
-                    str(e["pet_id"]),
-                    appear_audio_path=e.get("appear_cache_path") or None,
-                    category_audio_paths=e.get("category_cache_paths") or {},
-                    fifth_override_audio_path=e.get("fifth_cache_path") or None,
-                    appear_voice_pool=e.get("appear_voice_pool") or None,
-                    rotate_appear_on_startup=bool(e.get("rotate_appear_on_startup", False)),
-                    speed_guard=float(e.get("speed_guard", 2.0) or 2.0),
-                    trim_silence=bool(e.get("trim_silence", True)),
-                    battle_only_appear=bool(e.get("battle_only_appear", True)),
-                    log=log,
-                )
-                reloaded += 1
+            elif kind == "skill_video":
+                mp4_p = str(e.get("mp4_cache_path") or "").strip()
+                if not (mp4_p and os.path.isfile(mp4_p)):
+                    mp4_nm = os.path.basename(str(e.get("mp4_name") or "").strip())
+                    cands: List[str] = []
+                    if mp4_nm:
+                        base_alt = mp4_nm.replace("_x1p25.mp4", ".mp4")
+                        for fn_c in (mp4_nm, base_alt):
+                            cands.extend(
+                                [
+                                    os.path.join(data_root, "skill_fx_cache", fn_c),
+                                    os.path.join(data_root, "exports", "seerplan_videos", "_speed_cache", fn_c),
+                                    os.path.join(data_root, "exports", "seerplan_videos", fn_c),
+                                    os.path.join(data_root, "exports", "seerplan_videos", "videos", fn_c),
+                                ]
+                            )
+                    mp4_p = next((p for p in cands if p and os.path.isfile(p)), "")
+                if mp4_p:
+                    install_pet_skill_video(
+                        norm,
+                        data_root,
+                        str(e["pet_id"]),
+                        int(e["skill_id"]),
+                        mp4_p,
+                        source_seq=str(e.get("source_seq") or "__hit_tail__:auto"),
+                        trigger_frame=int(e.get("trigger_frame", 0) or 0),
+                        enable_audio=bool(e.get("enable_audio", True)),
+                        log=log,
+                    )
+                    reloaded += 1
+                else:
+                    msg = f"{eid}: 找不到缓存视频文件 ({e.get('mp4_name') or '无'})"
+                    failed.append(msg)
+                    log(f"[大招重载跳过] {msg}")
+            elif kind == "pet_voice":
+                ap_p = str(e.get("appear_cache_path") or "").strip()
+                if not (ap_p and os.path.isfile(ap_p)):
+                    ap_nm = os.path.basename(str(e.get("appear_audio") or "").strip())
+                    pid_s = str(e.get("pet_id") or "").strip()
+                    vcands = []
+                    if ap_nm:
+                        vcands = [
+                            os.path.join(data_root, "skill_fx_cache", ap_nm),
+                            os.path.join(data_root, "exports", "seerplan_videos", "voices", pid_s, ap_nm),
+                            os.path.join(data_root, "exports", "seerplan_videos", "voices", ap_nm),
+                        ]
+                    ap_p = next((p for p in vcands if p and os.path.isfile(p)), "")
+                cat_paths = {
+                    k: v for k, v in (e.get("category_cache_paths") or {}).items() if v and os.path.isfile(str(v))
+                }
+                fifth_p = str(e.get("fifth_cache_path") or "").strip()
+                if not (fifth_p and os.path.isfile(fifth_p)):
+                    fifth_p = ""
+                if ap_p or cat_paths or fifth_p:
+                    install_pet_multi_skill_voices(
+                        norm,
+                        data_root,
+                        str(e["pet_id"]),
+                        appear_audio_path=ap_p or None,
+                        category_audio_paths=cat_paths,
+                        fifth_override_audio_path=fifth_p or None,
+                        appear_voice_pool=e.get("appear_voice_pool") or None,
+                        rotate_appear_on_startup=bool(e.get("rotate_appear_on_startup", False)),
+                        speed_guard=float(e.get("speed_guard", 2.0) or 2.0),
+                        trim_silence=bool(e.get("trim_silence", True)),
+                        battle_only_appear=bool(e.get("battle_only_appear", True)),
+                        log=log,
+                    )
+                    reloaded += 1
+                else:
+                    msg = f"{eid}: 找不到缓存语音文件 ({e.get('appear_audio') or '无'})"
+                    failed.append(msg)
+                    log(f"[语音重载跳过] {msg}")
             elif kind == "skill_action" and e.get("seqs"):
                 seqs = list(e["seqs"])
                 bind_pet_skill_action(

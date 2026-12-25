@@ -650,8 +650,13 @@
 
   async function replaceUiSlot(playerId, slot, name) {
     try {
-      const picked = await api("browse_file", { kind: "png" });
-      if (picked.cancelled || !picked.path) return;
+      const picked = window.StudioUpload
+        ? await window.StudioUpload.pickAndEditImage({
+            title: `🖼️ 替换小小精灵 UI 槽位 (${name || slot})`,
+            defaultFit: "contain",
+          })
+        : await api("browse_file", { kind: "png" });
+      if (!picked || picked.cancelled || !picked.path) return;
       const res = await api("lh_ui_custom", {
         player_id: String(playerId),
         slot,
@@ -1106,8 +1111,10 @@
 
   async function replaceVideo(clipName, label) {
     try {
-      const picked = await api("browse_file", { kind: "mp4" });
-      if (picked.cancelled || !picked.path) return;
+      const picked = window.StudioUpload
+        ? await window.StudioUpload.pickFile({ kind: "mp4", title: `🎬 替换小小精灵动画视频 (${label})` })
+        : await api("browse_file", { kind: "mp4" });
+      if (!picked || picked.cancelled || !picked.path) return;
       toast("正在打包替换视频（约 44MB，请稍候数秒）...");
       const res = await api("lh_video_custom", { clip_name: clipName, mp4_path: picked.path, display_name: label });
       MEDIA_BUST++;
@@ -1275,8 +1282,10 @@
 
   async function replaceAudio(bundleName, clipName, label) {
     try {
-      const picked = await api("browse_file", { kind: "wav" });
-      if (picked.cancelled || !picked.path) return;
+      const picked = window.StudioUpload
+        ? await window.StudioUpload.pickFile({ kind: "wav", title: `🔊 替换小小精灵配音 (${label})` })
+        : await api("browse_file", { kind: "wav" });
+      if (!picked || picked.cancelled || !picked.path) return;
       const res = await api("lh_audio_custom", {
         bundle_name: bundleName,
         clip_name: clipName,
@@ -1371,8 +1380,10 @@
 
   async function pickDiyCustomVideo() {
     try {
-      const picked = await api("browse_file", { kind: "mp4" });
-      if (picked.cancelled || !picked.path) return;
+      const picked = window.StudioUpload
+        ? await window.StudioUpload.pickFile({ kind: "mp4", title: "🎬 选择 DIY 自定义动画 MP4 视频" })
+        : await api("browse_file", { kind: "mp4" });
+      if (!picked || picked.cancelled || !picked.path) return;
       DIY_CUSTOM_VIDEO_PATH = picked.path;
       const inp = document.getElementById("lh-diy-custom-vid-path");
       if (inp) inp.value = picked.path;

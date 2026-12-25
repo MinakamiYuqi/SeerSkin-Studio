@@ -308,6 +308,16 @@ def _ensure_game_writable(game_root: str) -> str:
     return norm
 
 
+def _cache_media_source(data_root: str, key: str, raw_bytes: bytes, ext: str) -> str:
+    cdir = os.path.join(data_root, "backup", "media_ui_cache")
+    os.makedirs(cdir, exist_ok=True)
+    safe = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in str(key))
+    ext_clean = ext if ext.startswith(".") else f".{ext}"
+    fp = os.path.join(cdir, f"{safe}{ext_clean}")
+    ge.atomic_write_bytes(fp, raw_bytes)
+    return fp
+
+
 def _write_cache_bundle(cache_dir: str, data: bytes) -> Tuple[str, str, int]:
     fhash = ym.compute_md5(data)
     fcrc = ym.compute_crc32_hex(data)
@@ -541,6 +551,7 @@ def replace_startup_video(
                 nfh, nfc, nfs = _write_cache_bundle(pc, new_bytes)
                 patches.append((b, nfh, nfc, nfs))
                 eid = f"startup_vid_{sl['id']}"
+                cached_vid = _cache_media_source(data_root, eid, mp4_bytes, ".mp4")
                 st["entries"] = [e for e in st["entries"] if e.get("id") != eid]
                 st["entries"].append(
                     {
@@ -549,6 +560,7 @@ def replace_startup_video(
                         "slot_id": sl["id"],
                         "label": sl["label"],
                         "source_desc": mp4_name,
+                        "cache_path": cached_vid,
                         "pkg": pkg,
                         "bundle_name": b.name,
                         "orig_fhash": orig_rec["orig_fhash"],
@@ -623,6 +635,7 @@ def replace_startup_image(
         ge.atomic_write_bytes(hp, ym.compute_md5(new_m_raw).encode("ascii"))
 
         eid = f"startup_img_{sl['id']}"
+        cached_img = _cache_media_source(data_root, eid, png_bytes, ".png")
         src_desc = label.strip() or "自定义PNG图片"
         st["entries"] = [e for e in st["entries"] if e.get("id") != eid]
         st["entries"].append(
@@ -633,6 +646,7 @@ def replace_startup_image(
                 "item": sl["item"],
                 "label": sl["label"],
                 "source_desc": src_desc,
+                "cache_path": cached_img,
                 "pkg": pkg,
                 "bundle_name": b.name,
                 "orig_fhash": orig_rec["orig_fhash"],
@@ -820,6 +834,14 @@ def replace_bgm_audio(
             nfh, nfc, nfs = _write_cache_bundle(dc, new_bytes)
             patches.append((b, nfh, nfc, nfs))
             eid = f"bgm_{bn}"
+            cached_aud = ""
+            if os.path.isfile(audio_path):
+                try:
+                    ext_a = os.path.splitext(audio_path)[1] or ".wav"
+                    with open(audio_path, "rb") as _af:
+                        cached_aud = _cache_media_source(data_root, eid, _af.read(), ext_a)
+                except Exception:
+                    cached_aud = audio_path
             st["entries"] = [e for e in st["entries"] if e.get("id") != eid]
             st["entries"].append(
                 {
@@ -827,6 +849,7 @@ def replace_bgm_audio(
                     "kind": "game_bgm",
                     "label": feat_map.get(bn, bn),
                     "source_desc": f"{aud_name} ({dur:.1f}s)",
+                    "cache_path": cached_aud,
                     "pkg": DEF_PKG,
                     "bundle_name": bn,
                     "orig_fhash": orig_rec["orig_fhash"],
@@ -1068,6 +1091,7 @@ def replace_ui_pack_item(
         short_title = meta["title"].split("（")[0]
         for nm in patched:
             eid = f"ui_{pack_id}_{nm}"
+            cached_ui = _cache_media_source(data_root, eid, png_bytes, ".png")
             st["entries"] = [e for e in st["entries"] if e.get("id") != eid]
             st["entries"].append(
                 {
@@ -1075,8 +1099,10 @@ def replace_ui_pack_item(
                     "kind": "ui_sprite",
                     "pack_id": pack_id,
                     "item": nm,
+                    "fit_mode": fit_mode,
                     "label": f"{short_title} · {nm}",
                     "source_desc": src_desc,
+                    "cache_path": cached_ui,
                     "pkg": pkg,
                     "bundle_name": bn,
                     "orig_fhash": orig_rec["orig_fhash"],
@@ -1484,6 +1510,127 @@ def _set_kv_list(pairs: List[Any], key: str, value: Any) -> List[Any]:
     return out
 
 
+_ORPHAN_SCENE_CACHE: Dict[str, Tuple[float, Dict[str, Dict[str, Any]]]] = {}
+
+
+def _is_battle_scene_live_2d_wallpaper(pm: ym.ParsedManifest, pc: str) -> bool:
+    """Fast (<1ms) check on 58KB Scene_SC_PVE bundle to see if 2D wallpaper mode is active."""
+    b = pm.bundle_by_name.get(BATTLE_SCENE_BUNDLE)
+    if not b:
+        return False
+    _, dp, _ = ym.bundle_cache_paths(pc, b.fhash)
+    if not os.path.isfile(dp):
+        return False
+    try:
+        env = UnityPy.load(dp)
+        for o in env.objects:
+            if o.type.name == "RenderSettings":
+                tr = o.read_typetree()
+                if tr.get("m_Fog") is False:
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def _recover_orphan_battle_scene_origs(
+    data_root: str, pm: ym.ParsedManifest
+) -> Dict[str, Dict[str, Any]]:
+    """Scan local original_bundles/DefaultPackage to recover backups for the 3 battle-scene bundles if state missed them."""
+    base = os.path.join(data_root, "backup", "original_bundles", DEF_PKG)
+    if not os.path.isdir(base):
+        return {}
+    try:
+        mtime = os.path.getmtime(base)
+    except OSError:
+        mtime = 0.0
+    cached = _ORPHAN_SCENE_CACHE.get(base)
+    if cached and cached[0] == mtime:
+        return dict(cached[1])
+
+    cur_hashes = {
+        bn: (pm.bundle_by_name[bn].fhash if bn in pm.bundle_by_name else "")
+        for bn in (BATTLE_SCENE_BUNDLE, BATTLE_ENV_MAT_BUNDLE, BATTLE_ENV_TEX_BUNDLE)
+    }
+    found: Dict[str, Dict[str, Any]] = {}
+    for root, _, files in os.walk(base):
+        if "__data" not in files:
+            continue
+        fp = os.path.join(root, "__data")
+        fhash = os.path.basename(root)
+        if len(fhash) != 32:
+            continue
+        try:
+            sz = os.path.getsize(fp)
+        except OSError:
+            continue
+        # Fast size-band filter before UnityPy inspection
+        want_scn = (f"{DEF_PKG}:{BATTLE_SCENE_BUNDLE}" not in found) and (20_000 <= sz <= 200_000) and (fhash != cur_hashes[BATTLE_SCENE_BUNDLE])
+        want_mat = (f"{DEF_PKG}:{BATTLE_ENV_MAT_BUNDLE}" not in found) and (8_000 <= sz <= 120_000) and (fhash != cur_hashes[BATTLE_ENV_MAT_BUNDLE])
+        want_tex = (f"{DEF_PKG}:{BATTLE_ENV_TEX_BUNDLE}" not in found) and (2_000_000 <= sz <= 16_000_000) and (fhash != cur_hashes[BATTLE_ENV_TEX_BUNDLE])
+        if not (want_scn or want_mat or want_tex):
+            continue
+        try:
+            env = UnityPy.load(fp)
+        except Exception:
+            continue
+        matched_bn = ""
+        if want_scn:
+            has_fog_true = False
+            has_bg_cam = False
+            for o in env.objects:
+                if o.type.name == "RenderSettings":
+                    try:
+                        if o.read_typetree().get("m_Fog") is True:
+                            has_fog_true = True
+                    except Exception:
+                        pass
+                elif o.type.name == "GameObject":
+                    try:
+                        if o.read().m_Name == "BgCamera":
+                            has_bg_cam = True
+                    except Exception:
+                        pass
+            if has_fog_true and has_bg_cam:
+                matched_bn = BATTLE_SCENE_BUNDLE
+        if not matched_bn and want_mat:
+            mat_names = set()
+            for o in env.objects:
+                if o.type.name == "Material":
+                    try:
+                        mat_names.add(str(o.read().m_Name))
+                    except Exception:
+                        pass
+            if "Scene_SC_PVE_D_01" in mat_names or "SC_Default_Sky_1" in mat_names:
+                matched_bn = BATTLE_ENV_MAT_BUNDLE
+        if not matched_bn and want_tex:
+            tex_names = set()
+            for o in env.objects:
+                if o.type.name == "Texture2D":
+                    try:
+                        tex_names.add(str(o.read().m_Name))
+                    except Exception:
+                        pass
+            if "beijing_02" in tex_names and "Scene_SC_PVE_D_01" in tex_names:
+                matched_bn = BATTLE_ENV_TEX_BUNDLE
+        if matched_bn:
+            try:
+                with open(fp, "rb") as f:
+                    raw = f.read()
+                found[f"{DEF_PKG}:{matched_bn}"] = {
+                    "orig_fhash": fhash,
+                    "orig_fcrc": ym.compute_crc32_hex(raw),
+                    "orig_fsize": len(raw),
+                }
+            except Exception:
+                pass
+        if len(found) == 3:
+            break
+
+    _ORPHAN_SCENE_CACHE[base] = (mtime, dict(found))
+    return found
+
+
 def get_battle_scene_bg_status(game_root: str, data_root: str) -> Dict[str, Any]:
     norm = ge.normalize_game_root(game_root)
     if not norm:
@@ -1492,15 +1639,35 @@ def get_battle_scene_bg_status(game_root: str, data_root: str) -> Dict[str, Any]
     _, pc = ym.package_dirs(norm, DEF_PKG)
     st = load_media_ui_state(data_root)
     entry = next((e for e in (st.get("entries") or []) if e.get("id") == "battle_scene_bg"), None)
+    orig_map = dict(st.get("orig_bundles") or {})
+    scene_bundles = (BATTLE_SCENE_BUNDLE, BATTLE_ENV_MAT_BUNDLE, BATTLE_ENV_TEX_BUNDLE)
     ready = True
-    for bn in (BATTLE_SCENE_BUNDLE, BATTLE_ENV_MAT_BUNDLE, BATTLE_ENV_TEX_BUNDLE):
+    has_orig_backup = False
+    live_diff = False
+    for bn in scene_bundles:
         b = pm.bundle_by_name.get(bn)
         if not b or not os.path.isfile(ym.bundle_cache_paths(pc, b.fhash)[1]):
             ready = False
+        oi = orig_map.get(f"{DEF_PKG}:{bn}")
+        if oi and oi.get("orig_fhash"):
+            bak = ge.original_bundle_backup_path(data_root, DEF_PKG, oi["orig_fhash"])
+            if os.path.isfile(bak):
+                has_orig_backup = True
+            if b and b.fhash != oi["orig_fhash"]:
+                live_diff = True
+    if not live_diff and entry is None:
+        if _is_battle_scene_live_2d_wallpaper(pm, pc):
+            live_diff = True
+            rec = _recover_orphan_battle_scene_origs(data_root, pm)
+            if rec:
+                has_orig_backup = True
+    modified = (entry is not None) or live_diff
+    mode = (entry or {}).get("mode") or ("wallpaper_2d" if modified else "default_3d")
     return {
         "ready": ready,
-        "modified": entry is not None,
-        "mode": (entry or {}).get("mode", "default_3d"),
+        "modified": modified,
+        "has_orig_backup": has_orig_backup,
+        "mode": mode,
         "fit_mode": (entry or {}).get("fit_mode", "cover"),
         "tex_name": (entry or {}).get("tex_name", "beijing_02"),
         "source_desc": (entry or {}).get("source_desc", ""),
@@ -1585,6 +1752,8 @@ def replace_battle_scene_bg(
         b_tex, src_tex, orig_tex = _ensure_orig(BATTLE_ENV_TEX_BUNDLE)
         b_mat, src_mat, orig_mat = _ensure_orig(BATTLE_ENV_MAT_BUNDLE)
         b_scn, src_scn, orig_scn = _ensure_orig(BATTLE_SCENE_BUNDLE)
+        # Persist original bundle records BEFORE patching manifest so recovery is guaranteed even if interrupted
+        save_media_ui_state(data_root, st)
 
         patches: List[Tuple[ym.BundleRecord, str, str, int]] = []
         touched_bundles: List[str] = []
@@ -1805,6 +1974,7 @@ def replace_battle_scene_bg(
         ge.atomic_write_bytes(hp, ym.compute_md5(new_m_raw).encode("ascii"))
 
         src_desc = label.strip() or "自定义对战背景图"
+        cached_bg = _cache_media_source(data_root, "battle_scene_bg", image_bytes, ".png")
         mode_cn = "全屏2D壁纸" if mode == "wallpaper_2d" else f"3D擂台·{tex_name}"
         st["entries"] = [e for e in st["entries"] if e.get("id") != "battle_scene_bg"]
         st["entries"].append(
@@ -1816,6 +1986,7 @@ def replace_battle_scene_bg(
                 "tex_name": tex_name,
                 "label": f"实机对战擂台背景（{mode_cn}）",
                 "source_desc": src_desc,
+                "cache_path": cached_bg,
                 "pkg": DEF_PKG,
                 "bundle_name": BATTLE_ENV_TEX_BUNDLE,
                 "bundle_names": touched_bundles,
@@ -2114,6 +2285,7 @@ def replace_lobby_bg_custom(
         ge.atomic_write_bytes(hp, ym.compute_md5(new_m_raw).encode("ascii"))
 
         eid = f"lobby_bg_{slot_id}"
+        cached_lbg = _cache_media_source(data_root, eid, image_bytes, ".png")
         src_desc = label.strip() or "自定义主页壁纸"
         st["entries"] = [e for e in st["entries"] if e.get("id") != eid]
         st["entries"].append(
@@ -2126,6 +2298,7 @@ def replace_lobby_bg_custom(
                 "fit_mode": fit_mode,
                 "label": f"主页背景 · {sl['name']}",
                 "source_desc": src_desc,
+                "cache_path": cached_lbg,
                 "pkg": DEF_PKG,
                 "bundle_name": LOBBY_SPINE_BUNDLE,
                 "orig_fhash": orig_rec["orig_fhash"],
@@ -2278,6 +2451,7 @@ def swap_lobby_bg_official(
                             "kind": "game_bgm",
                             "label": t_sl["bgm_title"],
                             "source_desc": f"同步自 {s_sl['name']} 专属 BGM",
+                            "source_bgm_bundle": bs_bgm.name,
                             "pkg": DEF_PKG,
                             "bundle_name": bt_bgm.name,
                             "orig_fhash": orig_t_bgm["orig_fhash"],
@@ -2334,16 +2508,40 @@ def restore_media_ui_entry(
         norm = _ensure_game_writable(game_root)
         st = load_media_ui_state(data_root)
         entries = list(st.get("entries") or [])
+        orig_map = st.get("orig_bundles") or {}
         if entry_id is None:
-            targets = entries
+            targets = list(entries)
             keep: List[Dict[str, Any]] = []
         else:
             targets = [e for e in entries if e.get("id") == entry_id]
             keep = [e for e in entries if e.get("id") != entry_id]
+
+        # Recover orphaned battle_scene_bg backups (e.g. if an earlier write updated bundles before saving state)
+        if (entry_id in (None, "battle_scene_bg")) and not any(e.get("id") == "battle_scene_bg" for e in targets):
+            scene_bns = (BATTLE_SCENE_BUNDLE, BATTLE_ENV_MAT_BUNDLE, BATTLE_ENV_TEX_BUNDLE)
+            if not any(f"{DEF_PKG}:{bn}" in orig_map for bn in scene_bns):
+                try:
+                    _, _, _, _, pm_def = ym.load_package_manifest(norm, DEF_PKG)
+                    recovered = _recover_orphan_battle_scene_origs(data_root, pm_def)
+                    if recovered:
+                        orig_map.update(recovered)
+                except Exception:
+                    pass
+            orphan_bns = [bn for bn in scene_bns if f"{DEF_PKG}:{bn}" in orig_map]
+            if orphan_bns:
+                targets.append(
+                    {
+                        "id": "battle_scene_bg",
+                        "kind": "battle_scene_bg",
+                        "pkg": DEF_PKG,
+                        "bundle_name": BATTLE_SCENE_BUNDLE,
+                        "bundle_names": orphan_bns,
+                    }
+                )
+
         if not targets:
             return {"restored": 0, "remaining": len(keep)}
 
-        orig_map = st.get("orig_bundles") or {}
         by_pkg: Dict[str, List[Dict[str, Any]]] = {}
         for e in targets:
             by_pkg.setdefault(str(e.get("pkg") or DEF_PKG), []).append(e)
@@ -2440,10 +2638,12 @@ def restore_media_ui_entry(
                 new_m_raw = ym.patch_manifest_bytes(raw_m, patches)
                 ge.atomic_write_bytes(mp, new_m_raw)
                 ge.atomic_write_bytes(hp, ym.compute_md5(new_m_raw).encode("ascii"))
+                for cur_b, _, _, _ in patches:
+                    if (pkg, cur_b.name) not in keep_pkg_bundles:
+                        orig_map.pop(f"{pkg}:{cur_b.name}", None)
 
         st["entries"] = keep
-        if not keep:
-            st["orig_bundles"] = {}
+        st["orig_bundles"] = orig_map if keep else {}
         save_media_ui_state(data_root, st)
 
         if reapply_battle_audio:
@@ -2454,3 +2654,213 @@ def restore_media_ui_entry(
 
         log(f"[影音与界面定制] 已还原 {len(targets)} 项修改（剩余 {len(keep)} 项）")
         return {"restored": len(targets), "remaining": len(keep)}
+
+
+def inspect_media_ui_live_status(game_root: str, data_root: str) -> Dict[str, Any]:
+    """Inspect whether media/BGM/UI/lobby edits are still live in current manifests."""
+    st = load_media_ui_state(data_root)
+    entries = list(st.get("entries") or [])
+    if not entries:
+        return {"active_count": 0, "inactive_count": 0, "inactive_ids": []}
+    norm = ge.normalize_game_root(game_root)
+    if not norm:
+        return {"active_count": 0, "inactive_count": len(entries), "inactive_ids": [e.get("id") for e in entries]}
+    pkg_maps: Dict[str, Tuple[ym.ParsedManifest, str]] = {}
+    for pkg in (DEF_PKG, STARTUP_PKG):
+        try:
+            _, _, _, _, m = ym.load_package_manifest(norm, pkg)
+            _, c = ym.package_dirs(norm, pkg)
+            pkg_maps[pkg] = (m, c)
+        except Exception:
+            pass
+
+    active_n = 0
+    inactive_ids: List[str] = []
+    for e in entries:
+        pkg = str(e.get("pkg") or DEF_PKG)
+        bn = str(e.get("bundle_name") or "")
+        pm_pair = pkg_maps.get(pkg)
+        live = False
+        if pm_pair and bn:
+            m, c = pm_pair
+            b = m.bundle_by_name.get(bn)
+            nfh = str(e.get("new_fhash") or "")
+            if b and nfh and b.fhash == nfh:
+                _, dp, _ = ym.bundle_cache_paths(c, b.fhash)
+                live = os.path.isfile(dp)
+        if live:
+            active_n += 1
+        else:
+            inactive_ids.append(str(e.get("id") or ""))
+    return {"active_count": active_n, "inactive_count": len(inactive_ids), "inactive_ids": inactive_ids}
+
+
+def reload_inactive_media_ui(
+    game_root: str,
+    data_root: str,
+    *,
+    force: bool = False,
+    log: LogFn = print,
+) -> Dict[str, Any]:
+    """Auto-reapply inactive media/BGM/lobby/UI edits after a weekly game update."""
+    st = load_media_ui_state(data_root)
+    entries = list(st.get("entries") or [])
+    if not entries:
+        return {"reloaded": 0, "failed": []}
+    live_info = inspect_media_ui_live_status(game_root, data_root)
+    inactive_set = set(live_info.get("inactive_ids") or [])
+    targets = entries if force else [e for e in entries if str(e.get("id") or "") in inactive_set]
+    if not targets:
+        return {"reloaded": 0, "failed": []}
+
+    norm = _ensure_game_writable(game_root)
+    # Refresh stale orig_bundles if Friday update replaced official bundles with new hashes
+    orig_map = st.setdefault("orig_bundles", {})
+    for pkg in (DEF_PKG, STARTUP_PKG):
+        try:
+            _, _, _, _, m = ym.load_package_manifest(norm, pkg)
+            for ob_key in list(orig_map.keys()):
+                if not ob_key.startswith(pkg + ":"):
+                    continue
+                bn = ob_key.split(":", 1)[1]
+                cur_b = m.bundle_by_name.get(bn)
+                if not cur_b:
+                    continue
+                ob = orig_map[ob_key]
+                known_new = {str(e.get("new_fhash") or "") for e in entries if e.get("bundle_name") == bn}
+                if cur_b.fhash != ob.get("orig_fhash") and cur_b.fhash not in known_new:
+                    orig_map.pop(ob_key, None)
+        except Exception:
+            pass
+    save_media_ui_state(data_root, st)
+
+    reloaded = 0
+    failed: List[str] = []
+    synced_bgm_ids = set()
+
+    # 1) Official lobby BG swaps first (may also sync their paired BGM automatically!)
+    for e in targets:
+        if e.get("kind") == "lobby_bg" and e.get("mode") == "official_swap":
+            slot_id = str(e.get("slot_id") or "")
+            src_slot = str(e.get("source_slot") or "")
+            if slot_id and src_slot:
+                try:
+                    t_sl = next((x for x in LOBBY_BG_SLOTS if x["id"] == slot_id), None)
+                    want_bgm = "专属BGM" in str(e.get("source_desc") or "")
+                    swap_lobby_bg_official(norm, data_root, slot_id, src_slot, sync_bgm=want_bgm, log=log)
+                    reloaded += 1
+                    if want_bgm and t_sl:
+                        synced_bgm_ids.add(f"bgm_{t_sl['bgm_bundle']}")
+                        reloaded += 1
+                except Exception as exc:
+                    failed.append(f"{e.get('label', slot_id)}: {exc}")
+
+    # 2) Remaining entries (custom images / UI sprites / videos / BGMs / battle scene)
+    for e in targets:
+        eid = str(e.get("id") or "")
+        k = e.get("kind")
+        if k == "lobby_bg" and e.get("mode") == "official_swap":
+            continue
+        if eid in synced_bgm_ids:
+            continue
+        cp = str(e.get("cache_path") or "").strip()
+        try:
+            if k == "lobby_bg" and e.get("mode") == "custom_image":
+                if cp and os.path.isfile(cp):
+                    with open(cp, "rb") as _f:
+                        replace_lobby_bg_custom(
+                            norm, data_root, str(e["slot_id"]), _f.read(),
+                            fit_mode=str(e.get("fit_mode") or "pc_16_9"),
+                            label=str(e.get("source_desc") or ""), log=log,
+                        )
+                    reloaded += 1
+                else:
+                    failed.append(f"{e.get('label', eid)}: 缺少缓存图片，请重新上传一次")
+            elif k == "ui_sprite" and e.get("pack_id") and e.get("item"):
+                png_b: Optional[bytes] = None
+                if cp and os.path.isfile(cp):
+                    with open(cp, "rb") as _f:
+                        png_b = _f.read()
+                elif e.get("new_fhash"):
+                    # Legacy fallback: extract patched sprite from previous cache bundle if still on disk
+                    try:
+                        _, pc = ym.package_dirs(norm, str(e.get("pkg") or DEF_PKG))
+                        _, old_dp, _ = ym.bundle_cache_paths(pc, str(e["new_fhash"]))
+                        if os.path.isfile(old_dp):
+                            with open(old_dp, "rb") as _bf:
+                                png_b = uap.extract_sprite_or_texture_png(_bf.read(), str(e["item"]))
+                    except Exception:
+                        png_b = None
+                if png_b:
+                    replace_ui_pack_item(
+                        norm, data_root, str(e["pack_id"]), str(e["item"]), png_b,
+                        fit_mode=str(e.get("fit_mode") or "stretch"),
+                        label=str(e.get("source_desc") or ""), log=log,
+                    )
+                    reloaded += 1
+                else:
+                    failed.append(f"{e.get('label', eid)}: 缺少缓存贴图，请重新替换一次")
+            elif k == "startup_image" and e.get("slot_id"):
+                if cp and os.path.isfile(cp):
+                    with open(cp, "rb") as _f:
+                        replace_startup_image(norm, data_root, str(e["slot_id"]), _f.read(), label=str(e.get("source_desc") or ""), log=log)
+                    reloaded += 1
+                else:
+                    failed.append(f"{e.get('label', eid)}: 缺少缓存图片，请重新替换一次")
+            elif k == "startup_video" and e.get("slot_id"):
+                if cp and os.path.isfile(cp):
+                    replace_startup_video(norm, data_root, cp, slot_ids=[str(e["slot_id"])], log=log)
+                    reloaded += 1
+                else:
+                    failed.append(f"{e.get('label', eid)}: 缺少缓存视频，请重新替换一次")
+            elif k == "game_bgm" and e.get("bundle_name"):
+                if cp and os.path.isfile(cp):
+                    replace_bgm_audio(norm, data_root, [str(e["bundle_name"])], cp, log=log)
+                    reloaded += 1
+                else:
+                    # Fallback 1: reuse previously built BGM bundle still sitting in DefaultPackage/CacheBundleFiles!
+                    reused = False
+                    old_fh = str(e.get("new_fhash") or "")
+                    if old_fh:
+                        try:
+                            _, mp_d, hp_d, raw_d, dm_d = ym.load_package_manifest(norm, DEF_PKG)
+                            _, dc_d = ym.package_dirs(norm, DEF_PKG)
+                            tb = dm_d.bundle_by_name.get(str(e["bundle_name"]))
+                            _, old_dp, old_ip = ym.bundle_cache_paths(dc_d, old_fh)
+                            if tb and os.path.isfile(old_dp):
+                                with open(old_dp, "rb") as _bf:
+                                    old_bytes = _bf.read()
+                                nfh_b, nfc_b, nfs_b = _write_cache_bundle(dc_d, old_bytes)
+                                new_raw_d = ym.patch_manifest_bytes(raw_d, [(tb, nfh_b, nfc_b, nfs_b)])
+                                ge.atomic_write_bytes(mp_d, new_raw_d)
+                                ge.atomic_write_bytes(hp_d, ym.compute_md5(new_raw_d).encode("ascii"))
+                                st_cur = load_media_ui_state(data_root)
+                                for it_b in st_cur.get("entries") or []:
+                                    if it_b.get("id") == eid:
+                                        it_b["new_fhash"] = nfh_b
+                                        it_b["updated_at"] = _now_str()
+                                save_media_ui_state(data_root, st_cur)
+                                log(f"[BGM 热更重载] 已从本地缓存恢复 {e.get('label', eid)}")
+                                reloaded += 1
+                                reused = True
+                        except Exception:
+                            reused = False
+                    if not reused:
+                        failed.append(f"{e.get('label', eid)}: 缺少缓存音频，请重新替换一次")
+            elif k == "battle_scene_bg":
+                if cp and os.path.isfile(cp):
+                    with open(cp, "rb") as _f:
+                        replace_battle_scene_bg(
+                            norm, data_root, _f.read(),
+                            mode=str(e.get("mode") or "wallpaper_2d"),
+                            fit_mode=str(e.get("fit_mode") or "cover"),
+                            tex_name=str(e.get("tex_name") or ""),
+                            label=str(e.get("source_desc") or ""), log=log,
+                        )
+                    reloaded += 1
+                else:
+                    failed.append(f"{e.get('label', eid)}: 缺少缓存背景图，请重新替换一次")
+        except Exception as exc:
+            failed.append(f"{e.get('label', eid)}: {exc}")
+
+    return {"reloaded": reloaded, "failed": failed}

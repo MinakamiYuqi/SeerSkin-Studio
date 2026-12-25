@@ -20,7 +20,7 @@ YOO_PACKAGES = (
 )
 
 
-@dataclass
+@dataclass(slots=True)
 class AssetRecord:
     address: str
     asset_path: str
@@ -29,7 +29,7 @@ class AssetRecord:
     depend_ids: List[int]
 
 
-@dataclass
+@dataclass(slots=True)
 class BundleRecord:
     index: int
     name: str
@@ -140,86 +140,144 @@ class _Reader:
 
 def parse_manifest_bytes(raw: bytes) -> ParsedManifest:
     """Parse YooAsset 1.5.x binary PackageManifest bytes and record exact patch offsets."""
-    r = _Reader(raw)
-    magic = r.u32()
+    _u16 = struct.Struct("<H").unpack_from
+    _i32 = struct.Struct("<i").unpack_from
+    _u32 = struct.Struct("<I").unpack_from
+    _i64 = struct.Struct("<q").unpack_from
+    unpack_from = struct.unpack_from
+
+    size = len(raw)
+    if size < 4:
+        raise ValueError("Manifest too short")
+    magic = _u32(raw, 0)[0]
     if magic != YOO_MANIFEST_MAGIC:
         raise ValueError(f"Not a valid YooAsset manifest (magic=0x{magic:08x})")
+    pos = 4
 
-    file_version = r.read_str()
-    enable_addressable = bool(r.u8())
-    location_to_lower = bool(r.u8())
-    include_asset_guid = bool(r.u8())
-    output_name_style = r.i32()
-    package_name = r.read_str()
-    package_version = r.read_str()
+    def _rstr() -> str:
+        nonlocal pos
+        ln = _u16(raw, pos)[0]
+        pos += 2
+        if ln == 0:
+            return ""
+        end = pos + ln
+        s = raw[pos:end].decode("utf-8")
+        pos = end
+        return s
 
-    asset_count = r.i32()
+    file_version = _rstr()
+    enable_addressable = bool(raw[pos])
+    location_to_lower = bool(raw[pos + 1])
+    include_asset_guid = bool(raw[pos + 2])
+    pos += 3
+    output_name_style = _i32(raw, pos)[0]
+    pos += 4
+    package_name = _rstr()
+    package_version = _rstr()
+
+    asset_count = _i32(raw, pos)[0]
+    pos += 4
     assets: List[Tuple[str, int]] = []
     asset_records: List[AssetRecord] = []
+    append_asset = assets.append
+    append_rec = asset_records.append
+    _AssetRecord = AssetRecord
+
     for _ in range(asset_count):
-        addr = r.read_str() if enable_addressable else ""
-        asset_path = r.read_str()
-        guid = r.read_str() if include_asset_guid else ""
-        bundle_id = r.i32()
-        depend_ids = r.read_i32_list()
-        assets.append((asset_path, bundle_id))
-        asset_records.append(
-            AssetRecord(
-                address=addr,
-                asset_path=asset_path,
-                asset_guid=guid,
-                bundle_id=bundle_id,
-                depend_ids=depend_ids,
-            )
-        )
+        if enable_addressable:
+            ln = _u16(raw, pos)[0]
+            pos += 2
+            addr = raw[pos : pos + ln].decode("utf-8") if ln else ""
+            pos += ln
+        else:
+            addr = ""
+        ln = _u16(raw, pos)[0]
+        pos += 2
+        asset_path = raw[pos : pos + ln].decode("utf-8") if ln else ""
+        pos += ln
+        if include_asset_guid:
+            ln = _u16(raw, pos)[0]
+            pos += 2
+            guid = raw[pos : pos + ln].decode("utf-8") if ln else ""
+            pos += ln
+        else:
+            guid = ""
+        bundle_id = _i32(raw, pos)[0]
+        pos += 4
+        dcnt = _u16(raw, pos)[0]
+        pos += 2
+        if dcnt:
+            depend_ids = list(unpack_from(f"<{dcnt}i", raw, pos))
+            pos += dcnt * 4
+        else:
+            depend_ids = []
+        append_asset((asset_path, bundle_id))
+        append_rec(_AssetRecord(addr, asset_path, guid, bundle_id, depend_ids))
 
-    bundle_count = r.i32()
+    bundle_count = _i32(raw, pos)[0]
+    pos += 4
     bundles: List[BundleRecord] = []
+    append_bundle = bundles.append
+    _BundleRecord = BundleRecord
+
     for idx in range(bundle_count):
-        off = r.pos
-        bname = r.read_str()
-        ucrc = r.u32()
+        off = pos
+        ln = _u16(raw, pos)[0]
+        pos += 2
+        bname = raw[pos : pos + ln].decode("utf-8") if ln else ""
+        pos += ln
+        ucrc = _u32(raw, pos)[0]
+        pos += 4
 
-        fhash_len = r.u16()
-        fhash_off = r.pos
-        fhash = raw[r.pos : r.pos + fhash_len].decode("utf-8")
-        r.pos += fhash_len
+        fhash_len = _u16(raw, pos)[0]
+        pos += 2
+        fhash_off = pos
+        fhash = raw[pos : pos + fhash_len].decode("utf-8")
+        pos += fhash_len
 
-        fcrc_len = r.u16()
-        fcrc_off = r.pos
-        fcrc = raw[r.pos : r.pos + fcrc_len].decode("utf-8")
-        r.pos += fcrc_len
+        fcrc_len = _u16(raw, pos)[0]
+        pos += 2
+        fcrc_off = pos
+        fcrc = raw[pos : pos + fcrc_len].decode("utf-8")
+        pos += fcrc_len
 
-        fsize_off = r.pos
-        fsize = r.i64()
+        fsize_off = pos
+        fsize = _i64(raw, pos)[0]
+        pos += 8
 
-        is_raw = bool(r.u8())
-        load_method = r.u8()
-        tags: List[str] = []
-        ref_ids = r.read_i32_list()
+        is_raw = bool(raw[pos])
+        load_method = raw[pos + 1]
+        pos += 2
+        rcnt = _u16(raw, pos)[0]
+        pos += 2
+        if rcnt:
+            ref_ids = list(unpack_from(f"<{rcnt}i", raw, pos))
+            pos += rcnt * 4
+        else:
+            ref_ids = []
 
-        bundles.append(
-            BundleRecord(
-                index=idx,
-                name=bname,
-                unity_crc=ucrc,
-                fhash=fhash,
-                fcrc=fcrc,
-                fsize=fsize,
-                is_raw=is_raw,
-                load_method=load_method,
-                tags=tags,
-                ref_ids=ref_ids,
-                off=off,
-                fhash_off=fhash_off,
-                fcrc_off=fcrc_off,
-                fsize_off=fsize_off,
+        append_bundle(
+            _BundleRecord(
+                idx,
+                bname,
+                ucrc,
+                fhash,
+                fcrc,
+                fsize,
+                is_raw,
+                load_method,
+                [],
+                ref_ids,
+                off,
+                fhash_off,
+                fcrc_off,
+                fsize_off,
             )
         )
 
-    if r.pos != r.size:
+    if pos != size:
         raise ValueError(
-            f"Manifest trailing bytes detected: parsed {r.pos} / {r.size} ({package_name})"
+            f"Manifest trailing bytes detected: parsed {pos} / {size} ({package_name})"
         )
 
     manifest = ParsedManifest(
@@ -306,6 +364,46 @@ def load_package_manifest(game_root: str, package: str) -> Tuple[str, str, str, 
             _MANIFEST_CACHE.pop(sk, None)
         _MANIFEST_CACHE[ckey] = res
     return res
+
+
+_CFG_TA_CACHE_LOCK = threading.Lock()
+_CFG_TA_CACHE: Dict[Tuple[str, int, int], Dict[str, bytes]] = {}
+
+
+def load_config_textasset_raw(game_root: str, asset_name: str) -> Optional[bytes]:
+    """Shared read-only cache of ConfigPackage TextAsset raw bytes (avoids repeated 15MB LZ4 loads)."""
+    _, _, _, _, cfg_m = load_package_manifest(game_root, "ConfigPackage")
+    if not cfg_m.bundles:
+        return None
+    _, cfg_cdir = package_dirs(game_root, "ConfigPackage")
+    _, dp, _ = bundle_cache_paths(cfg_cdir, cfg_m.bundles[0].fhash)
+    if not os.path.isfile(dp):
+        return None
+    st = os.stat(dp)
+    ckey = (os.path.abspath(dp), st.st_mtime_ns, st.st_size)
+    want = str(asset_name or "").strip().lower()
+    with _CFG_TA_CACHE_LOCK:
+        hit = _CFG_TA_CACHE.get(ckey)
+        if hit is not None:
+            return hit.get(want)
+
+    import UnityPy
+
+    with open(dp, "rb") as _f:
+        env = UnityPy.load(_f.read())
+    table_map: Dict[str, bytes] = {}
+    for o in env.objects:
+        if o.type.name == "TextAsset":
+            raw_ta = o.get_raw_data()
+            if len(raw_ta) >= 4:
+                nlen = struct.unpack_from("<I", raw_ta, 0)[0]
+                if 4 + nlen <= len(raw_ta):
+                    nm = raw_ta[4 : 4 + nlen].decode("utf-8", errors="ignore").lower()
+                    table_map[nm] = raw_ta
+    with _CFG_TA_CACHE_LOCK:
+        _CFG_TA_CACHE.clear()
+        _CFG_TA_CACHE[ckey] = table_map
+    return table_map.get(want)
 
 
 def bundle_cache_paths(cache_dir: str, fhash: str) -> Tuple[str, str, str]:

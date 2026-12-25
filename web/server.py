@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from core import anim_preview as anim_p
 from core import app_updater as app_upd
 from core import atlas_parts as ap
+from core import battle_result_studio as brs
 from core import builtin_skins as bskins
 from core import community_swf as cswf
 from core import game_env as ge
@@ -28,11 +29,13 @@ from core import media_ui_studio as mus
 from core import mintmark_studio as mms
 from core import modes_catalog as mc
 from core import modes_engine as me
+from core import profile_and_art_studio as pas
 from core import seerplan_videos as spv
 from core import skill_fx_studio as sfx
 from core import skin_engine as se
 from core import sumo_studio as ss
 from core import swf_compiler as swfc
+from core import update_radar as ur
 from core import yoo_manifest as ym
 
 
@@ -50,6 +53,7 @@ class StudioController:
         self.shutdown_event = threading.Event()
         self._busy_lock = threading.Lock()
         self._swf_job_lock = threading.Lock()
+        self._staged_preview_map: Dict[str, str] = {}
         self._swf_job: Optional[Dict[str, Any]] = None
         self._swf_cancel_event = threading.Event()
         self._cswf_dl_lock = threading.Lock()
@@ -216,6 +220,8 @@ class StudioController:
             "skill_fx_entries": skill_fx_entries,
             "mintmark_entries": mms.load_mintmark_state(self.engine.data_root).get("entries") or [],
             "media_ui_entries": mus.load_media_ui_state(self.engine.data_root).get("entries") or [],
+            "profile_art_entries": pas.list_active_profile_art(self.engine.data_root),
+            "battle_result_active": brs.load_battle_result_state(self.engine.data_root),
             "battle_video_audio": vid_audio,
             "inactive_count": inactive_count,
             "auto_reapply_on_startup": bool(self._config.get("auto_reapply_on_startup", True)),
@@ -1067,6 +1073,12 @@ class StudioController:
 
     def api_restore_all(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         def _do():
+            r_brs = None
+            if brs.load_battle_result_state(self.engine.data_root).get("active"):
+                r_brs = brs.restore_battle_result_layout(self.game_root, self.engine.data_root, log=self.log)
+            r_pa = None
+            if pas.load_profile_art_state(self.engine.data_root).get("entries"):
+                r_pa = pas.restore_all_profile_art(self.game_root, self.engine.data_root, log=self.log)
             r_mm = None
             if mms.load_mintmark_state(self.engine.data_root).get("entries"):
                 r_mm = mms.restore_mintmark_entry(self.game_root, self.engine.data_root, entry_id=None, log=self.log)
@@ -1082,7 +1094,14 @@ class StudioController:
             r_extra = self.modes.restore_all(self.game_root, log=self.log)
             r_pet = self.engine.restore(self.game_root, log=self.log)
             return {
-                "result": {"pet": r_pet, "extra": r_extra, "skill_fx": r_sfx, "mintmark": r_mm, "media_ui": r_media},
+                "result": {
+                    "pet": r_pet,
+                    "extra": r_extra,
+                    "skill_fx": r_sfx,
+                    "mintmark": r_mm,
+                    "media_ui": r_media,
+                    "profile_art": r_pa,
+                },
                 "state": self.get_state(),
             }
 
@@ -1151,9 +1170,17 @@ class StudioController:
         pet_live = self.engine.inspect_active_live_status(self.game_root)
         extra_live = self.modes.inspect_live_status(self.game_root)
         sfx_live = sfx.inspect_skill_fx_live_status(self.game_root, self.engine.data_root)
+        mus_live = mus.inspect_media_ui_live_status(self.game_root, self.engine.data_root)
+        mms_live = mms.inspect_mintmark_live_status(self.game_root, self.engine.data_root)
+        pas_live = pas.inspect_profile_art_live_status(self.game_root, self.engine.data_root)
+        brs_live = brs.inspect_battle_result_live_status(self.game_root, self.engine.data_root)
         inactive_pets = [pid for pid, st in pet_live.items() if not st.get("live", True)]
         inactive_extra = [eid for eid, st in extra_live.items() if not st.get("live", True)]
         inactive_sfx = int(sfx_live.get("inactive_count", 0))
+        inactive_mus = int(mus_live.get("inactive_count", 0))
+        inactive_mms = int(mms_live.get("inactive_count", 0))
+        inactive_pas = int(pas_live.get("inactive_count", 0))
+        inactive_brs = 1 if (brs_live.get("active") and not brs_live.get("live", True)) else 0
 
         # Also check if swap_plan contains entries not yet in active_swaps (e.g. after clean update)
         active_pids = set(pet_live.keys())
@@ -1170,15 +1197,36 @@ class StudioController:
             except Exception:
                 pass
 
-        total_inactive = len(inactive_pets) + len(inactive_extra) + len(plan_missing) + inactive_sfx
+        total_inactive = (
+            len(inactive_pets)
+            + len(inactive_extra)
+            + len(plan_missing)
+            + inactive_sfx
+            + inactive_mus
+            + inactive_mms
+            + inactive_pas
+            + inactive_brs
+        )
         if only_inactive and total_inactive == 0:
-            total_ok = len(pet_live) + len(extra_live) + int(sfx_live.get("active_count", 0))
+            total_ok = (
+                len(pet_live)
+                + len(extra_live)
+                + int(sfx_live.get("active_count", 0))
+                + int(mus_live.get("active_count", 0))
+                + int(mms_live.get("active_count", 0))
+                + int(pas_live.get("active_count", 0))
+                + (1 if brs_live.get("active") else 0)
+            )
             if is_startup and total_ok > 0:
-                self.log(f"[自检] 全部 {total_ok} 项换肤与大招语音均已正常生效")
+                self.log(f"[自检] 全部 {total_ok} 项换肤、大招语音、界面与结算排版均已正常生效")
             return {
                 "reloaded_pets": 0,
                 "reloaded_extra": 0,
                 "reloaded_skill_fx": 0,
+                "reloaded_media_ui": 0,
+                "reloaded_mintmarks": 0,
+                "reloaded_profile_art": 0,
+                "reloaded_battle_result": 0,
                 "inactive_found": 0,
                 "skipped_running": False,
                 "errors": [],
@@ -1292,14 +1340,87 @@ class StudioController:
                 errors.append(f"大招语音: {e}")
                 self.log(f"[自检重载失败] 技能大招与语音：{e}")
 
-        if reloaded_pets or reloaded_extra or reloaded_sfx:
+        # 5) Reload Media/UI/Lobby/BGM (runs after SkillFX so game_ui_battle sprites stack cleanly on top of video audio)
+        reloaded_mus = 0
+        if (not only_inactive and (int(mus_live.get("active_count", 0)) + inactive_mus) > 0) or inactive_mus > 0:
+            try:
+                mres = mus.reload_inactive_media_ui(
+                    self.game_root,
+                    self.engine.data_root,
+                    force=not only_inactive,
+                    log=self.log,
+                )
+                reloaded_mus = int(mres.get("reloaded", 0))
+                for fe in mres.get("failed") or []:
+                    errors.append(f"界面/BGM: {fe}")
+            except Exception as e:
+                errors.append(f"界面/BGM: {e}")
+                self.log(f"[自检重载失败] 首页/大厅/对战界面：{e}")
+
+        # 6) Reload Mintmarks (rarity + custom icons/frames)
+        reloaded_mms = 0
+        if (not only_inactive and (int(mms_live.get("active_count", 0)) + inactive_mms) > 0) or inactive_mms > 0:
+            try:
+                mmres = mms.reload_inactive_mintmarks(
+                    self.game_root,
+                    self.engine.data_root,
+                    force=not only_inactive,
+                    log=self.log,
+                )
+                reloaded_mms = int(mmres.get("reloaded", 0))
+                for fe in mmres.get("failed") or []:
+                    errors.append(f"刻印: {fe}")
+            except Exception as e:
+                errors.append(f"刻印: {e}")
+                self.log(f"[自检重载失败] 刻印工坊：{e}")
+
+        # 7) Reload Profile & Pet Art (namecards / avatars / pet half & body)
+        reloaded_pas = 0
+        if (not only_inactive and (int(pas_live.get("active_count", 0)) + inactive_pas) > 0) or inactive_pas > 0:
+            try:
+                pres = pas.reload_inactive_profile_art(
+                    self.game_root,
+                    self.engine.data_root,
+                    force=not only_inactive,
+                    log=self.log,
+                )
+                reloaded_pas = int(pres.get("reloaded", 0))
+                for fe in pres.get("failed") or []:
+                    errors.append(f"名片/立绘: {fe}")
+            except Exception as e:
+                errors.append(f"名片/立绘: {e}")
+                self.log(f"[自检重载失败] 名片与立绘：{e}")
+
+        # 8) Reload Battle Result Custom Layout & Transparent Overlay PNG
+        reloaded_brs = 0
+        if (not only_inactive and brs_live.get("active")) or inactive_brs > 0:
+            try:
+                bres = brs.reload_battle_result_if_inactive(
+                    self.game_root,
+                    self.engine.data_root,
+                    force=not only_inactive,
+                    log=self.log,
+                )
+                reloaded_brs = int(bres.get("reloaded", 0))
+                for fe in bres.get("failed") or []:
+                    errors.append(fe)
+            except Exception as e:
+                errors.append(f"战斗结算版式: {e}")
+                self.log(f"[自检重载失败] 战斗结算版式：{e}")
+
+        reloaded_ui_all = reloaded_mus + reloaded_mms + reloaded_pas + reloaded_brs
+        if reloaded_pets or reloaded_extra or reloaded_sfx or reloaded_ui_all:
             self.log(
-                f"[自动重载完成] 已重新生效 {reloaded_pets} 项精灵换肤 + {reloaded_extra} 项苏摩/群星牌 + {reloaded_sfx} 项大招/语音"
+                f"[自动重载完成] 已重新生效 {reloaded_pets} 项精灵换肤 + {reloaded_extra} 项苏摩/群星牌 + {reloaded_sfx} 项大招/语音 + {reloaded_ui_all} 项界面/刻印/结算"
             )
         return {
             "reloaded_pets": reloaded_pets,
             "reloaded_extra": reloaded_extra,
             "reloaded_skill_fx": reloaded_sfx,
+            "reloaded_media_ui": reloaded_mus,
+            "reloaded_mintmarks": reloaded_mms,
+            "reloaded_profile_art": reloaded_pas,
+            "reloaded_battle_result": reloaded_brs,
             "inactive_found": total_inactive,
             "skipped_running": False,
             "errors": errors,
@@ -3612,6 +3733,553 @@ class StudioController:
             }
         )
 
+    # ------------------------------------------------------------------
+    # Profile (NameCards / Avatar Heads & Frames) & Pet Art (Half / Body)
+    # ------------------------------------------------------------------
+    def api_pa_list_namecards(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return pas.list_namecards(
+            self.game_root,
+            self.engine.data_root,
+            query=str(payload.get("query") or ""),
+            only_modified=bool(payload.get("only_modified", False)),
+        )
+
+    def api_pa_replace_namecard(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        card_id = str(payload.get("card_id") or "").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        src_id = str(payload.get("source_card_id") or "").strip()
+        fit_mode = str(payload.get("fit_mode") or "cover").strip()
+        sync_small = bool(payload.get("sync_small", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.replace_namecard(
+                    self.game_root,
+                    self.engine.data_root,
+                    card_id,
+                    img_path,
+                    source_card_id=src_id,
+                    fit_mode=fit_mode,
+                    sync_small=sync_small,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_restore_namecard(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        card_id = str(payload.get("card_id") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.restore_namecard(self.game_root, self.engine.data_root, card_id, log=self.log),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_export_namecard(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        card_id = str(payload.get("card_id") or "").strip()
+        res = pas.export_namecard(self.game_root, self.engine.data_root, card_id, log=self.log)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(res["path"])])
+        except Exception:
+            pass
+        return res
+
+    def api_pa_list_avatars(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        kind = str(payload.get("kind") or "avatar_head").strip()
+        return pas.list_avatar_items(
+            self.game_root,
+            self.engine.data_root,
+            kind,
+            query=str(payload.get("query") or ""),
+            only_modified=bool(payload.get("only_modified", False)),
+        )
+
+    def api_pa_replace_avatar(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        kind = str(payload.get("kind") or "avatar_head").strip()
+        item_id = str(payload.get("item_id") or "").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        src_id = str(payload.get("source_item_id") or "").strip()
+        fit_mode = str(payload.get("fit_mode") or "contain").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.replace_avatar_item(
+                    self.game_root,
+                    self.engine.data_root,
+                    kind,
+                    item_id,
+                    img_path,
+                    source_item_id=src_id,
+                    fit_mode=fit_mode,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_restore_avatar(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        kind = str(payload.get("kind") or "avatar_head").strip()
+        item_id = str(payload.get("item_id") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.restore_avatar_item(self.game_root, self.engine.data_root, kind, item_id, log=self.log),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_export_avatar(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        kind = str(payload.get("kind") or "avatar_head").strip()
+        item_id = str(payload.get("item_id") or "").strip()
+        res = pas.export_avatar_item(self.game_root, self.engine.data_root, kind, item_id, log=self.log)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(res["path"])])
+        except Exception:
+            pass
+        return res
+
+    def api_pa_list_pet_art(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return pas.list_pet_art(
+            self.game_root,
+            self.engine.data_root,
+            query=str(payload.get("query") or ""),
+            art_filter=str(payload.get("art_filter") or "all").strip(),
+            offset=int(payload.get("offset") or 0),
+            limit=int(payload.get("limit") or 48),
+        )
+
+    def api_pa_replace_pet_art(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        art_kind = str(payload.get("art_kind") or "pet_half").strip()
+        pid = str(payload.get("pid") or "").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        src_pid = str(payload.get("source_pid") or "").strip()
+        fit_mode = str(payload.get("fit_mode") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.replace_pet_art(
+                    self.game_root,
+                    self.engine.data_root,
+                    art_kind,
+                    pid,
+                    img_path,
+                    source_pid=src_pid,
+                    fit_mode=fit_mode,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_swap_pet_art_pair(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target_pid = str(payload.get("target_pid") or "").strip()
+        source_pid = str(payload.get("source_pid") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.swap_pet_art_pair(
+                    self.game_root, self.engine.data_root, target_pid, source_pid, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_restore_pet_art(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        art_kind = str(payload.get("art_kind") or "pet_half").strip()
+        pid = str(payload.get("pid") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.restore_pet_art(self.game_root, self.engine.data_root, art_kind, pid, log=self.log),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_export_pet_art(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        art_kind = str(payload.get("art_kind") or "pet_half").strip()
+        pid = str(payload.get("pid") or "").strip()
+        res = pas.export_pet_art(self.game_root, self.engine.data_root, art_kind, pid, log=self.log)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(res["path"])])
+        except Exception:
+            pass
+        return res
+
+    def api_pa_restore(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        eid = str(payload.get("entry_id") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": (
+                    pas.restore_entry_by_id(self.game_root, self.engine.data_root, eid, log=self.log)
+                    if eid
+                    else pas.restore_all_profile_art(self.game_root, self.engine.data_root, log=self.log)
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    # ---- Emojis (art_ui_expression 81 static + dynamic Spine emo) ----
+    def api_pa_list_emojis(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return pas.list_emojis(
+            self.game_root,
+            self.engine.data_root,
+            query=str(payload.get("query") or ""),
+            filter_mode=str(payload.get("filter_mode") or "all"),
+        )
+
+    def api_pa_replace_emoji(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        item_id = str(payload.get("item_id") or "").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        src_id = str(payload.get("source_id") or "").strip()
+        fit_mode = str(payload.get("fit_mode") or "contain").strip()
+        if not src_id and not img_path:
+            img_path = self._pick_file_dialog(
+                "选择自定义表情图片（建议透明底 PNG / 正方形）",
+                "图片文件 (*.png;*.jpg;*.jpeg;*.webp)",
+            )
+            if not img_path:
+                return {"cancelled": True}
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.replace_emoji(
+                    self.game_root,
+                    self.engine.data_root,
+                    item_id,
+                    img_path,
+                    source_id=src_id,
+                    fit_mode=fit_mode,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_restore_emoji(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        item_id = str(payload.get("item_id") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.restore_emoji(self.game_root, self.engine.data_root, item_id, log=self.log),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_export_emoji(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        item_id = str(payload.get("item_id") or "").strip()
+        res = pas.export_emoji(self.game_root, self.engine.data_root, item_id, log=self.log)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(res["path"])])
+        except Exception:
+            pass
+        return res
+
+    def api_pa_export_all_emojis(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        res = pas.export_all_emojis(self.game_root, self.engine.data_root, log=self.log)
+        try:
+            subprocess.Popen(["explorer.exe", os.path.abspath(res["dir"])])
+        except Exception:
+            pass
+        return res
+
+    # ---- Dynamic Spine NameCards / Avatar Heads / Avatar Frames / Emojis ----
+    def api_pa_list_dynamic_spines(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cat = str(payload.get("category") or "").strip()
+        return pas.list_dynamic_spines(self.game_root, self.engine.data_root, category=cat)
+
+    def api_pa_dynamic_spine_bundle(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cat = str(payload.get("category") or "").strip()
+        sk = str(payload.get("spine_key") or "").strip()
+        return pas.get_dynamic_spine_bundle_data(self.game_root, cat, sk)
+
+    def api_pa_bind_dynamic_spine(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cat = str(payload.get("category") or "").strip()
+        item_id = str(payload.get("item_id") or "").strip()
+        sk = str(payload.get("spine_key") or "").strip()
+        sync_cover = bool(payload.get("sync_cover", True))
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.bind_dynamic_spine(
+                    self.game_root,
+                    self.engine.data_root,
+                    cat,
+                    item_id,
+                    sk,
+                    sync_cover=sync_cover,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_unbind_dynamic_spine(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cat = str(payload.get("category") or "").strip()
+        item_id = str(payload.get("item_id") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.unbind_dynamic_spine(
+                    self.game_root, self.engine.data_root, cat, item_id, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_export_dynamic_spine_tex(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cat = str(payload.get("category") or "").strip()
+        sk = str(payload.get("spine_key") or "").strip()
+        res = pas.export_dynamic_spine_textures(self.game_root, self.engine.data_root, cat, sk, log=self.log)
+        try:
+            subprocess.Popen(["explorer.exe", os.path.abspath(res["dir"])])
+        except Exception:
+            pass
+        return res
+
+    def api_pa_replace_dynamic_spine_tex(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cat = str(payload.get("category") or "").strip()
+        sk = str(payload.get("spine_key") or "").strip()
+        tex_name = str(payload.get("tex_name") or "").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        if not img_path:
+            img_path = self._pick_file_dialog(
+                f"选择替换动态图集 {sk}/{tex_name} 的 PNG 图片",
+                "图片文件 (*.png;*.jpg;*.jpeg;*.webp)",
+            )
+            if not img_path:
+                return {"cancelled": True}
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.replace_dynamic_spine_texture(
+                    self.game_root, self.engine.data_root, cat, sk, tex_name, img_path, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_restore_dynamic_spine_tex(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cat = str(payload.get("category") or "").strip()
+        sk = str(payload.get("spine_key") or "").strip()
+        tex_name = str(payload.get("tex_name") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": pas.restore_dynamic_spine_texture(
+                    self.game_root, self.engine.data_root, cat, sk, tex_name, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_pa_export_dynamic_gif(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Assemble transparent RGBA PNG data-URL frames into a crisp looping GIF."""
+        import base64
+        import io as _io
+        import re as _re
+        from PIL import Image as _Image
+
+        frames_b64 = payload.get("frames") or []
+        fps = max(5, min(30, int(payload.get("fps") or 18)))
+        name_hint = _re.sub(r'[\\/:*?"<>|\s]+', "_", str(payload.get("name") or "dynamic_spine")).strip("_") or "dynamic_spine"
+        if not frames_b64 or not isinstance(frames_b64, list):
+            raise RuntimeError("没有可导出的动画帧")
+        imgs = []
+        for fstr in frames_b64[:120]:
+            s = str(fstr or "")
+            if "," in s:
+                s = s.split(",", 1)[1]
+            raw = base64.b64decode(s)
+            im = _Image.open(_io.BytesIO(raw)).convert("RGBA")
+            # Quantize with index 0 reserved for transparency
+            alpha = im.split()[3]
+            mask = _Image.eval(alpha, lambda a: 255 if a <= 16 else 0)
+            rgb = im.convert("RGB")
+            q = rgb.quantize(colors=255, method=_Image.Quantize.FASTOCTREE, dither=_Image.Dither.NONE)
+            q_bytes = bytearray(q.tobytes())
+            m_bytes = mask.tobytes()
+            pal = q.getpalette() or [0] * 768
+            # Shift indices +1 so index 0 is transparent
+            new_pal = [0, 0, 0] + pal[: 255 * 3]
+            for idx_p in range(len(q_bytes)):
+                if m_bytes[idx_p]:
+                    q_bytes[idx_p] = 0
+                else:
+                    v = q_bytes[idx_p] + 1
+                    q_bytes[idx_p] = 255 if v > 255 else v
+            pf = _Image.frombytes("P", im.size, bytes(q_bytes))
+            pf.putpalette(new_pal)
+            imgs.append(pf)
+        out_dir = os.path.join(self.engine.data_root, "exports", "emojis")
+        os.makedirs(out_dir, exist_ok=True)
+        ts = time.strftime("%Y%m%d_%H%M%S")
+        fp = os.path.join(out_dir, f"{name_hint}_{ts}.gif")
+        dur_ms = max(20, int(round(1000.0 / fps)))
+        imgs[0].save(
+            fp,
+            format="GIF",
+            save_all=True,
+            append_images=imgs[1:],
+            duration=dur_ms,
+            loop=0,
+            transparency=0,
+            disposal=2,
+            optimize=False,
+        )
+        self.log(f"[动态表情/装扮] 已导出透明循环 GIF ({len(imgs)} 帧) -> {fp}")
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(fp)])
+        except Exception:
+            pass
+        return {"path": fp, "frames": len(imgs), "size": os.path.getsize(fp)}
+
+    # ------------------------------------------------------------------
+    # Weekly Update Radar (周更透视镜)
+    # ------------------------------------------------------------------
+    def api_radar_snapshots(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return ur.list_radar_snapshots(self.game_root, self.engine.data_root)
+
+    def api_radar_capture(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        res = ur.capture_current_snapshots(self.game_root, self.engine.data_root, force=True)
+        self.log(f"[周更透视镜] 已保存当前官方清单基线快照（{len(res.get('captured') or [])} 包）")
+        return {**res, **ur.list_radar_snapshots(self.game_root, self.engine.data_root)}
+
+    def api_radar_diff(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pkg = str(payload.get("pkg") or "DefaultPackage").strip()
+        old_ver = str(payload.get("old_ver") or "").strip()
+        new_ver = str(payload.get("new_ver") or "").strip()
+        return ur.diff_radar_versions(self.game_root, self.engine.data_root, pkg, old_ver, new_ver)
+
+    # ------------------------------------------------------------------
+    # Battle Result Custom Layout & Transparent Overlay Studio (P5R-style)
+    # ------------------------------------------------------------------
+    def api_bresult_state(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        st = brs.load_battle_result_state(self.engine.data_root)
+        return {
+            "active": bool(st.get("active")),
+            "layout": st.get("layout") or brs.default_layout(),
+            "updated_at": st.get("updated_at") or "",
+            "presets": brs.get_builtin_presets(),
+        }
+
+    def _register_staged_preview(self, file_path: str) -> Dict[str, Any]:
+        """Validate a local file and register a short-lived preview ID if it is an image."""
+        ap = os.path.abspath(str(file_path or "").strip().strip('"').strip("'"))
+        if not ap or not os.path.isfile(ap):
+            raise ValueError(f"找不到指定文件：{file_path}")
+        orig_name = os.path.basename(ap)
+        fsize = os.path.getsize(ap)
+        is_img = False
+        w, h = 0, 0
+        preview_url = ""
+        ext = os.path.splitext(orig_name)[1].lower()
+        if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tga", ".tif", ".tiff"):
+            try:
+                from PIL import Image
+
+                with Image.open(ap) as im:
+                    w, h = im.size
+                    is_img = True
+            except Exception:
+                is_img = False
+        if is_img:
+            pid_tok = secrets.token_hex(12)
+            # Keep map bounded to latest 128 staged previews
+            if len(self._staged_preview_map) > 128:
+                for old_k in list(self._staged_preview_map.keys())[:32]:
+                    self._staged_preview_map.pop(old_k, None)
+            self._staged_preview_map[pid_tok] = ap
+            preview_url = f"/api/temp_upload_preview?id={pid_tok}"
+        return {
+            "path": ap,
+            "orig_name": orig_name,
+            "size": fsize,
+            "is_image": is_img,
+            "width": w,
+            "height": h,
+            "preview_url": preview_url,
+        }
+
+    def api_stage_local_file(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw_path = str(payload.get("path") or "").strip()
+        if not raw_path:
+            raise ValueError("请输入或选择一个有效的文件路径")
+        info = self._register_staged_preview(raw_path)
+        return info
+
+    def api_bresult_pick_overlay(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        chosen = str((payload or {}).get("image_path") or "").strip()
+        if not chosen:
+            chosen = self._tk_dialog(
+                "file",
+                filetypes=[("透明底 PNG / 图片", "*.png;*.webp;*.jpg;*.jpeg"), ("所有文件", "*.*")],
+                title="选择全屏透明底前景 PNG 框架图",
+                initial_dir=self._resolve_initial_dir(kind="png"),
+            )
+            if not chosen:
+                return {"cancelled": True}
+            self._config["last_dir_png"] = os.path.dirname(chosen)
+            self._save_config()
+        if not os.path.isfile(chosen):
+            raise brs.BattleResultStudioError(f"找不到图片文件：{chosen}")
+        # Copy into managed backup_overlays so browser can safely preview it immediately
+        from PIL import Image
+        import io
+        im = Image.open(chosen).convert("RGBA")
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        stored = brs._store_overlay_png(self.engine.data_root, buf.getvalue())
+        return {
+            "cancelled": False,
+            "path": stored,
+            "orig_name": os.path.basename(chosen),
+            "width": im.width,
+            "height": im.height,
+        }
+
+    def api_bresult_apply(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout = payload.get("layout") or {}
+        ov_path = str(payload.get("overlay_image_path") or "").strip()
+        clear_ov = bool(payload.get("clear_overlay", False))
+        return self._run_exclusive(
+            lambda: {
+                "result": brs.apply_battle_result_layout(
+                    self.game_root,
+                    self.engine.data_root,
+                    layout,
+                    overlay_image_path=ov_path,
+                    clear_overlay=clear_ov,
+                    log=self.log,
+                ),
+                "bresult": self.api_bresult_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_bresult_restore(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self._run_exclusive(
+            lambda: {
+                "result": brs.restore_battle_result_layout(self.game_root, self.engine.data_root, log=self.log),
+                "bresult": self.api_bresult_state({}),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_bresult_export_zip(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout = payload.get("layout") or {}
+        res = brs.export_layout_template_zip(self.engine.data_root, layout, log=self.log)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(res["path"])])
+        except Exception:
+            pass
+        return res
+
+    def api_bresult_import_zip(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        zp = str(payload.get("zip_path") or "").strip()
+        if not zp:
+            zp = self._tk_dialog(
+                "file",
+                filetypes=[("SeerSkin 结算模板包", "*.zip"), ("所有文件", "*.*")],
+                title="导入战斗结算模板包 (.seerskin_result.zip)",
+                initial_dir=os.path.join(self.engine.data_root, "exports", "battle_result_templates"),
+            )
+            if not zp:
+                return {"cancelled": True}
+        res = brs.import_layout_template_zip(self.engine.data_root, zp, log=self.log)
+        return {"cancelled": False, **res}
+
+    def api_radar_latest(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return ur.get_latest_additions_overview(self.game_root, self.engine.data_root)
+
     def dispatch(self, method: str, payload: Dict[str, Any]) -> Any:
         fn = getattr(self, f"api_{method}", None)
         if fn is None or not callable(fn):
@@ -3674,9 +4342,12 @@ def start_local_server(
                 "/static/battle_sim_preview.js",
                 "/static/skill_fx_studio.js",
                 "/static/ext_studios.js",
+                "/static/profile_radar_studio.js",
+                "/static/battle_result_studio.js",
                 "/static/pet_anim_hd.js",
                 "/static/pet_picker.js",
                 "/static/avatar_cropper.js",
+                "/static/universal_upload_studio.js",
             ):
                 static_map = {
                     "/favicon.ico": ("icon.ico", "image/x-icon"),
@@ -3710,6 +4381,14 @@ def start_local_server(
                         "ext_studios.js",
                         "application/javascript; charset=utf-8",
                     ),
+                    "/static/profile_radar_studio.js": (
+                        "profile_radar_studio.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/battle_result_studio.js": (
+                        "battle_result_studio.js",
+                        "application/javascript; charset=utf-8",
+                    ),
                     "/static/pet_anim_hd.js": (
                         "pet_anim_hd.js",
                         "application/javascript; charset=utf-8",
@@ -3720,6 +4399,10 @@ def start_local_server(
                     ),
                     "/static/avatar_cropper.js": (
                         "avatar_cropper.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/universal_upload_studio.js": (
+                        "universal_upload_studio.js",
                         "application/javascript; charset=utf-8",
                     ),
                 }
@@ -3738,6 +4421,207 @@ def start_local_server(
                     self.end_headers()
                     self.wfile.write(data)
                     return
+
+            if path.startswith("/api/pa/namecard_preview/"):
+                cid = unquote(path[len("/api/pa/namecard_preview/") :]).strip("/")
+                qs = parse_qs(urlparse(self.path).query)
+                full = (qs.get("full") or ["0"])[0] == "1"
+                try:
+                    png_b = pas.get_namecard_preview_png(ctrl.game_root, ctrl.engine.data_root, cid, full=full)
+                except Exception:
+                    png_b = None
+                if not png_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/pa/avatar_preview/"):
+                rest = unquote(path[len("/api/pa/avatar_preview/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid avatar_preview path")
+                    return
+                try:
+                    png_b = pas.get_avatar_preview_png(ctrl.game_root, ctrl.engine.data_root, segs[0], segs[1])
+                except Exception:
+                    png_b = None
+                if not png_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/pa/pet_art_preview/"):
+                rest = unquote(path[len("/api/pa/pet_art_preview/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid pet_art_preview path")
+                    return
+                qs = parse_qs(urlparse(self.path).query)
+                full = (qs.get("full") or ["0"])[0] == "1"
+                try:
+                    png_b = pas.get_pet_art_preview_png(ctrl.game_root, ctrl.engine.data_root, segs[0], segs[1], full=full)
+                except Exception:
+                    png_b = None
+                if not png_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/pa/emoji_preview/"):
+                eid = unquote(path[len("/api/pa/emoji_preview/") :]).strip("/")
+                try:
+                    png_b = pas.get_emoji_preview_png(ctrl.game_root, ctrl.engine.data_root, eid)
+                except Exception:
+                    png_b = None
+                if not png_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/pa/dynamic_spine_tex/"):
+                rest = unquote(path[len("/api/pa/dynamic_spine_tex/") :]).strip("/")
+                segs = rest.split("/", 2)
+                if len(segs) != 3:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid dynamic_spine_tex path")
+                    return
+                qs = parse_qs(urlparse(self.path).query)
+                unpma = (qs.get("unpma") or ["0"])[0] == "1"
+                try:
+                    png_b = pas.get_dynamic_spine_tex_png(
+                        ctrl.game_root,
+                        ctrl.engine.data_root,
+                        segs[0],
+                        segs[1],
+                        segs[2],
+                        unpremultiply=unpma,
+                    )
+                except Exception:
+                    png_b = None
+                if not png_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path == "/api/temp_upload_preview":
+                qs = parse_qs(urlparse(self.path).query)
+                pid_tok = (qs.get("id") or [""])[0].strip()
+                fp = ctrl._staged_preview_map.get(pid_tok, "")
+                if not fp or not os.path.isfile(fp):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                try:
+                    from PIL import Image
+                    import io as _io
+
+                    with Image.open(fp) as im:
+                        im_rgba = im.convert("RGBA")
+                        # Keep full resolution up to 3840px for ultra-sharp client-side cropping
+                        if max(im_rgba.size) > 3840:
+                            im_rgba.thumbnail((3840, 3840), Image.Resampling.LANCZOS)
+                        buf = _io.BytesIO()
+                        im_rgba.save(buf, format="PNG")
+                        png_b = buf.getvalue()
+                except Exception:
+                    self.send_response(HTTPStatus.BAD_REQUEST)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path == "/api/bresult/overlay_preview":
+                qs = parse_qs(urlparse(self.path).query)
+                ov_p = (qs.get("path") or [""])[0].strip()
+                # Security: allow builtin:// preset frames or overlays inside managed backup/battle_result_overlays dir
+                ov_dir = os.path.abspath(os.path.join(ctrl.engine.data_root, "backup", "battle_result_overlays"))
+                safe_p = ""
+                if ov_p:
+                    if ov_p.startswith(brs.BUILTIN_OVERLAY_PREFIX):
+                        safe_p = ov_p
+                    else:
+                        abs_p = os.path.abspath(ov_p)
+                        if abs_p.lower().startswith(ov_dir.lower() + os.sep):
+                            safe_p = abs_p
+                png_b = brs.get_overlay_preview_bytes(ctrl.engine.data_root, safe_p)
+                if not png_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path == "/api/radar/asset_preview":
+                qs = parse_qs(urlparse(self.path).query)
+                ap_q = (qs.get("path") or [""])[0].strip()
+                try:
+                    png_b = ur.extract_radar_asset_preview(ctrl.game_root, ctrl.engine.data_root, ap_q)
+                except Exception:
+                    png_b = None
+                if not png_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
 
             if path.startswith("/api/exported_media/"):
                 rest = unquote(path[len("/api/exported_media/") :]).strip("/")
@@ -4809,6 +5693,49 @@ def start_local_server(
 
             method = path[len("/api/") :].strip("/")
             length = int(self.headers.get("Content-Length", "0") or 0)
+
+            # Fast raw-binary streaming upload endpoint (supports drag-and-drop & cropped PNGs up to 512MB)
+            if method == "upload_temp_file":
+                if length <= 0 or length > 512 * 1024 * 1024:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "上传文件大小无效（支持 1B ~ 512MB）"})
+                    return
+                raw_fn = unquote(self.headers.get("X-Filename", "upload.bin") or "upload.bin")
+                base_fn = os.path.basename(raw_fn).strip() or "upload.bin"
+                safe_fn = "".join(ch if ch not in '<>:"/\\|?*\x00' else "_" for ch in base_fn)[:120]
+                if not safe_fn or safe_fn in (".", ".."):
+                    safe_fn = "upload.bin"
+                tmp_dir = os.path.join(ctrl.engine.data_root, "temp_uploads")
+                os.makedirs(tmp_dir, exist_ok=True)
+                # Opportunistically clean files older than 48h
+                now_ts = time.time()
+                try:
+                    for old_n in os.listdir(tmp_dir):
+                        old_p = os.path.join(tmp_dir, old_n)
+                        if os.path.isfile(old_p) and (now_ts - os.path.getmtime(old_p)) > 172800:
+                            try:
+                                os.remove(old_p)
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+                out_name = f"{int(now_ts)}_{secrets.token_hex(4)}_{safe_fn}"
+                out_fp = os.path.join(tmp_dir, out_name)
+                try:
+                    rem = length
+                    with open(out_fp, "wb") as fout:
+                        while rem > 0:
+                            chunk = self.rfile.read(min(65536, rem))
+                            if not chunk:
+                                break
+                            fout.write(chunk)
+                            rem -= len(chunk)
+                    info = ctrl._register_staged_preview(out_fp)
+                    info["orig_name"] = base_fn
+                    self._send_json(HTTPStatus.OK, {"ok": True, "result": info})
+                except Exception as e:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": f"保存上传文件失败：{e}"})
+                return
+
             raw_body = self.rfile.read(length) if length > 0 else b"{}"
             try:
                 payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
@@ -4835,6 +5762,8 @@ def start_local_server(
                 app_upd.UpdaterError,
                 mms.MintmarkError,
                 mus.MediaUiError,
+                pas.ProfileArtError,
+                brs.BattleResultStudioError,
             ) as e:
                 ctrl.log(f"[错误] {e}")
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": str(e)})
