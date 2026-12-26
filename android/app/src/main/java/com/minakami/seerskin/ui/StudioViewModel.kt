@@ -73,6 +73,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     var hideNoticeNextTime by mutableStateOf(prefs.getBoolean("hide_notice_v110", false))
     var autoCheckUpdate by mutableStateOf(prefs.getBoolean("auto_check_update", true))
         private set
+    var autoReloadOnStart by mutableStateOf(prefs.getBoolean("auto_reload_on_start", true))
+        private set
     var updateInfo by mutableStateOf<AppUpdater.UpdateCheckResult?>(null)
         private set
     var updateChecking by mutableStateOf(false)
@@ -122,6 +124,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     var modeLiveStatusMap by mutableStateOf<Map<String, Boolean>>(emptyMap())
         private set
     var activeStickerPreview by mutableStateOf<Pair<ModesEngine.SpinePreviewPayload, Boolean>?>(null)
+
+    // v1.7.0 Style, Mintmark, Profile Dynamic Spine, Battle Scene & Lobby/BGM snapshot
+    var styleSnapshot by mutableStateOf<ModesEngine.StyleStudioSnapshot?>(null)
+        private set
+    var styleLoading by mutableStateOf(false)
+        private set
 
     var communitySnapshot by mutableStateOf<CommunitySwfRepository.CatalogSnapshot?>(null)
         private set
@@ -344,6 +352,37 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                         specialSummary = null
                     }
                     refreshLiveStateLocked()
+                    // Auto-reload inactive items on startup when game is closed (mirrors PC weekly-update guard)
+                    if (gameValid && autoReloadOnStart && !bridge.isGameRunning()) {
+                        val swapBad = liveStatusMap.values.count { !it.live }
+                        val modeBad = modeLiveStatusMap.values.count { !it }
+                        if (swapBad > 0 || modeBad > 0) {
+                            withContext(Dispatchers.Main) {
+                                busyMessage = "检测到游戏更新导致 ${swapBad + modeBad} 项失效，正在自动重载..."
+                            }
+                            appendLog("[自动重载] 检测到 ${swapBad + modeBad} 项失效（精灵 $swapBad + 装扮/模式 $modeBad），自动开始重施...")
+                            if (swapBad > 0) {
+                                try { engine.reloadAllInactive { appendLog(it) } } catch (e: Throwable) {
+                                    appendLog("[自动重载] 精灵部分异常：${e.message}")
+                                }
+                            }
+                            if (modeBad > 0) {
+                                try { modesEngine.reloadAllInactiveModes { appendLog(it) } } catch (e: Throwable) {
+                                    appendLog("[自动重载] 装扮/模式部分异常：${e.message}")
+                                }
+                            }
+                            refreshLiveStateLocked()
+                            val remain = liveStatusMap.values.count { !it.live } + modeLiveStatusMap.values.count { !it }
+                            val done = (swapBad + modeBad - remain).coerceAtLeast(0)
+                            withContext(Dispatchers.Main) {
+                                snackMessage = if (remain == 0) {
+                                    "🔄 检测到游戏更新，已自动重施全部 $done 项修改！"
+                                } else {
+                                    "🔄 已自动重施 $done 项，另有 $remain 项可在「管理 → 已生效」查看"
+                                }
+                            }
+                        }
+                    }
                 }
                 maybeShowSpecialPullPrompt()
                 appendLog("权限状态：${storageMode.label} | 游戏目录：${if (gameValid) "有效" else "待授权/未就绪"} | 演出视频：${petVideos.size} 支")
@@ -382,10 +421,23 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                         appendLog("[自动重连] 切回前台时已自动恢复无线调试连接")
                         if (!hadCatalog || !gameValid) {
                             refreshEnvironment(forceReloadCatalog = true)
+                            return@launch
                         }
                     } else if (!alive && prevMode == StorageBridge.Mode.LOCAL_ADB) {
                         gameValid = false
                         appendLog("[连接提示] 检测到后台期间无线调试已断开，请在「管理 → 权限设置」点「免分屏：通知栏配对 / 自动连接」快速恢复")
+                        return@launch
+                    }
+                }
+                // Check for weekly update invalidation after user exits game and returns to SeerSkin Studio
+                if (gameValid && autoReloadOnStart) {
+                    val needAutoReload = withContext(Dispatchers.IO) {
+                        if (bridge.isGameRunning()) return@withContext false
+                        refreshLiveStateLocked()
+                        liveStatusMap.values.any { !it.live } || modeLiveStatusMap.values.any { !it }
+                    }
+                    if (needAutoReload) {
+                        reloadAllInactive()
                     }
                 }
             } catch (_: Throwable) {
@@ -773,10 +825,44 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reloadAllInactive() {
-        runTask("正在批量重载失效修改项...") {
-            val msg = engine.reloadAllInactive { appendLog(it) }
+        runTask("正在批量重载全部失效修改项...") {
+            val swapInactive = engine.inspectActiveLiveStatus().values.count { !it.live }
+            val modeInactive = modesEngine.inspectLiveStatus().values.count { !it }
+            val parts = ArrayList<String>()
+            if (swapInactive > 0) {
+                parts.add(engine.reloadAllInactive { appendLog(it) })
+            }
+            if (modeInactive > 0) {
+                val (okM, totM) = modesEngine.reloadAllInactiveModes { appendLog(it) }
+                parts.add("装扮/苏摩/群星牌已重施 $okM / $totM 项")
+            }
             refreshLiveStateLocked()
+            if (styleSnapshot != null) {
+                styleSnapshot = runCatching { modesEngine.loadStyleStudioSnapshot() }.getOrElse { styleSnapshot }
+            }
+            if (parts.isEmpty()) "全部活跃项均已生效，无需重载！" else parts.joinToString("；")
+        }
+    }
+
+    fun reloadModeRecord(recordId: String) {
+        runTask("正在重施该条装扮/模式修改...") {
+            val msg = modesEngine.reloadModeRecord(recordId) { appendLog(it) }
+            refreshLiveStateLocked()
+            if (styleSnapshot != null) {
+                styleSnapshot = runCatching { modesEngine.loadStyleStudioSnapshot() }.getOrElse { styleSnapshot }
+            }
             msg
+        }
+    }
+
+    fun reloadAllInactiveModes() {
+        runTask("正在批量重施失效的装扮/苏摩/群星牌修改...") {
+            val (okM, totM) = modesEngine.reloadAllInactiveModes { appendLog(it) }
+            refreshLiveStateLocked()
+            if (styleSnapshot != null) {
+                styleSnapshot = runCatching { modesEngine.loadStyleStudioSnapshot() }.getOrElse { styleSnapshot }
+            }
+            if (totM == 0) "全部装扮/模式项均已生效！" else "已完成重施 $okM / $totM 项失效装扮/模式修改！"
         }
     }
 
@@ -908,7 +994,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                         )
                         withContext(Dispatchers.Main) {
                             selectedMainTab = 3
-                            selectedWorkshopSubTab = 1
+                            selectedWorkshopSubTab = 2
                         }
                         "已从 $lastSrcId 下载并载入「${lastDlItem.title}」，请点下方开始转换！"
                     }
@@ -1035,7 +1121,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             )
             withContext(Dispatchers.Main) {
                 selectedMainTab = 3
-                selectedWorkshopSubTab = 1
+                selectedWorkshopSubTab = 2
             }
             "已载入「${item.title}」至 SWF 转换工坊！"
         }
@@ -1069,7 +1155,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             )
             withContext(Dispatchers.Main) {
                 selectedMainTab = 3
-                selectedWorkshopSubTab = 1
+                selectedWorkshopSubTab = 2
             }
             "已从官服 F 端拉取并解析 #$normPid.swf！"
         }
@@ -1767,6 +1853,208 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun showSnack(msg: String) {
         snackMessage = msg
     }
+
+    // ------------------------------------------------------------------
+    // v1.7.0 Style, Mintmark, Profile Dynamic Spine, Battle Scene & Lobby/BGM Actions
+    // ------------------------------------------------------------------
+    fun loadStyleStudio(force: Boolean = false) {
+        if (!gameValid) return
+        if (!force && styleSnapshot != null) return
+        if (styleLoading) return
+        viewModelScope.launch {
+            styleLoading = true
+            try {
+                val snap = withContext(Dispatchers.IO) { modesEngine.loadStyleStudioSnapshot() }
+                styleSnapshot = snap
+            } catch (e: Throwable) {
+                appendLog("[界面装扮] 加载失败：${e.message}")
+            } finally {
+                styleLoading = false
+            }
+        }
+    }
+
+    private suspend fun refreshStyleAndModesAfterWrite() {
+        val snap = runCatching { modesEngine.loadStyleStudioSnapshot() }.getOrNull()
+        val am = modesEngine.loadActiveModes()
+        val ml = runCatching { modesEngine.inspectLiveStatus() }.getOrElse { emptyMap() }
+        withContext(Dispatchers.Main) {
+            if (snap != null) styleSnapshot = snap
+            activeModes = am
+            modeLiveStatusMap = ml
+        }
+    }
+
+    fun setMintmarkRarity(
+        item: ModesEngine.MintmarkUiItem,
+        targetRarity: Int,
+        syncSameName: Boolean,
+    ) = runTask("正在修改「${item.name}」刻印品质...") {
+        val msg = modesEngine.setMintmarkRarity(
+            markId = item.id,
+            markName = item.name,
+            targetRarity = targetRarity,
+            sameNameIds = item.sameNameIds,
+            syncSameName = syncSameName,
+            log = ::appendLog,
+        )
+        refreshStyleAndModesAfterWrite()
+        msg
+    }
+
+    fun replaceMintmarkIcon(
+        item: ModesEngine.MintmarkUiItem,
+        syncSameName: Boolean,
+        croppedBitmap: Bitmap,
+    ) = runTask("正在编码并写入「${item.name}」刻印贴图...") {
+        try {
+            val msg = modesEngine.replaceMintmarkIcon(
+                markId = item.id,
+                markName = item.name,
+                sameNameIds = item.sameNameIds,
+                syncSameName = syncSameName,
+                bitmap = croppedBitmap,
+                log = ::appendLog,
+            )
+            refreshStyleAndModesAfterWrite()
+            msg
+        } finally {
+            if (!croppedBitmap.isRecycled) croppedBitmap.recycle()
+        }
+    }
+
+    fun swapMintmarkIconOfficial(
+        target: ModesEngine.MintmarkUiItem,
+        source: ModesEngine.MintmarkUiItem,
+        syncSameName: Boolean,
+    ) = runTask("正在将「${target.name}」贴图互换为「${source.name}」...") {
+        val msg = modesEngine.swapMintmarkIconOfficial(
+            targetId = target.id,
+            targetName = target.name,
+            targetSameNameIds = target.sameNameIds,
+            syncSameName = syncSameName,
+            sourceId = source.id,
+            sourceName = source.name,
+            log = ::appendLog,
+        )
+        refreshStyleAndModesAfterWrite()
+        msg
+    }
+
+    fun replaceMintmarkQualityFrame(
+        spec: com.minakami.seerskin.core.StyleTables.QualityFrameSpec,
+        croppedBitmap: Bitmap,
+    ) = runTask("正在写入「${spec.label}」...") {
+        try {
+            val msg = modesEngine.replaceMintmarkQualityFrame(
+                spriteName = spec.sprite,
+                label = spec.label,
+                bitmap = croppedBitmap,
+                log = ::appendLog,
+            )
+            refreshStyleAndModesAfterWrite()
+            msg
+        } finally {
+            if (!croppedBitmap.isRecycled) croppedBitmap.recycle()
+        }
+    }
+
+    fun bindProfileDynamicSpine(
+        item: ModesEngine.ProfileUiItem,
+        opt: com.minakami.seerskin.core.StyleTables.DynamicSpineOption,
+    ) = runTask("正在将「${item.name}」升级为官方动态 Spine...") {
+        val msg = modesEngine.bindProfileDynamicSpine(
+            category = item.category,
+            iconId = item.iconId,
+            itemName = item.name,
+            targetSpineKey = opt.spineKey,
+            targetSpineLabel = opt.displayName,
+            log = ::appendLog,
+        )
+        refreshStyleAndModesAfterWrite()
+        msg
+    }
+
+    fun replaceProfileItemImage(
+        item: ModesEngine.ProfileUiItem,
+        croppedBitmap: Bitmap,
+    ) = runTask("正在编码并写入「${item.name}」自定义图片...") {
+        try {
+            val msg = modesEngine.replaceProfileItemImage(
+                category = item.category,
+                iconId = item.iconId,
+                itemName = item.name,
+                bitmap = croppedBitmap,
+                log = ::appendLog,
+            )
+            refreshStyleAndModesAfterWrite()
+            msg
+        } finally {
+            if (!croppedBitmap.isRecycled) croppedBitmap.recycle()
+        }
+    }
+
+    fun replaceBattleSceneBg(croppedBitmap: Bitmap, label: String = "相册壁纸") =
+        runTask("正在封装 1920×1080 壁纸并写入 Scene_SC_PVE 战斗场景...") {
+            try {
+                val msg = modesEngine.replaceBattleSceneBg(
+                    bitmap = croppedBitmap,
+                    label = label,
+                    log = ::appendLog,
+                )
+                refreshStyleAndModesAfterWrite()
+                msg
+            } finally {
+                if (!croppedBitmap.isRecycled) croppedBitmap.recycle()
+            }
+        }
+
+    fun replaceLobbyBgWallpaper(slotId: String, croppedBitmap: Bitmap) =
+        runTask("正在写入主页自定义高清壁纸...") {
+            try {
+                val msg = modesEngine.replaceLobbyBgWallpaper(
+                    slotId = slotId,
+                    bitmap = croppedBitmap,
+                    log = ::appendLog,
+                )
+                refreshStyleAndModesAfterWrite()
+                msg
+            } finally {
+                if (!croppedBitmap.isRecycled) croppedBitmap.recycle()
+            }
+        }
+
+    fun swapLobbyBgOfficial(targetSlotId: String, sourceSlotId: String, syncBgm: Boolean) =
+        runTask("正在切换主页官方动态背景...") {
+            val msg = modesEngine.swapLobbyBgOfficial(
+                targetSlotId = targetSlotId,
+                sourceSlotId = sourceSlotId,
+                syncBgm = syncBgm,
+                log = ::appendLog,
+            )
+            refreshStyleAndModesAfterWrite()
+            msg
+        }
+
+    fun replaceGameBgm(bundleName: String, title: String, audioUri: Uri) =
+        runTask("正在转码并替换游戏 BGM「$title」...") {
+            val msg = modesEngine.replaceGameBgmFromUri(
+                bundleName = bundleName,
+                title = title,
+                audioUri = audioUri,
+                log = ::appendLog,
+            )
+            refreshStyleAndModesAfterWrite()
+            msg
+        }
+
+    fun restoreStyleRecord(recordId: String) = runTask("正在精准还原修改...") {
+        val msg = modesEngine.restoreModeRecord(recordId, log = ::appendLog)
+        refreshStyleAndModesAfterWrite()
+        msg
+    }
+
+    fun decodeBitmapFromUriPublic(uri: Uri): Bitmap? = decodeBitmapFromUri(uri)
 
     private fun decodeBitmapFromUri(uri: Uri): Bitmap? {
         return getApplication<Application>().contentResolver.openInputStream(uri)?.use {

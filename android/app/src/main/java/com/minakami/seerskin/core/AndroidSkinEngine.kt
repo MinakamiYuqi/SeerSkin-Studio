@@ -2493,6 +2493,10 @@ class AndroidSkinEngine(
             Thread.sleep(400)
         }
         val pid = cleanPid(targetPid)
+        try {
+            val hDir = File(backupDir, "custom_heads").apply { mkdirs() }
+            File(hDir, "head_$pid.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } catch (_: Throwable) {}
         val records = loadActiveSwaps()
         injectHeadInternal(pid, bitmap, "自定义头像", "custom_head", records, log)
         saveActiveSwaps(records)
@@ -3507,6 +3511,14 @@ class AndroidSkinEngine(
             extraBundles = listOf(virtRec),
         )
 
+        val skillVidDir = File(backupDir, "skill_videos").apply { mkdirs() }
+        val cachedMp4 = File(skillVidDir, "$videoName.mp4")
+        try {
+            if (!cachedMp4.isFile || cachedMp4.length() != mp4Bytes.size.toLong()) {
+                cachedMp4.writeBytes(mp4Bytes)
+            }
+        } catch (_: Throwable) {}
+
         val records = loadActiveSwaps()
         val aliasJsonArr = JSONArray()
         for (ap in virtVid.allAssetPaths) aliasJsonArr.put(ap)
@@ -3518,6 +3530,12 @@ class AndroidSkinEngine(
             put("virtualBundleName", virtBundleName)
             put("aliasAssetPaths", aliasJsonArr)
             put("sourceSeq", usedBaseSeq)
+            put("sourceSeqMode", sourceSeqMode)
+            put("sourceLabel", sourceLabel)
+            put("mp4Path", cachedMp4.absolutePath)
+            put("virtFhash", vh)
+            put("virtFcrc", vc)
+            put("virtFsize", vsz)
         }
         val labelTxt = "大招 #${effSkillId} ${skillInfo?.name ?: ""} ← $sourceLabel"
         upsertRecord(records, PET_PKG, pidS, labelTxt, "skill_video", petBundle, ph, origPetBak, extra.toString())
@@ -4231,6 +4249,62 @@ class AndroidSkinEngine(
                     headPngFile = if (hPath.isNotEmpty()) File(hPath) else null,
                     log = log,
                 )
+            }
+            "battle_audio" -> {
+                setBattleVideoAudioEnabled(true, log)
+            }
+            "skill_video" -> {
+                val effSkillId = extra.optInt("skillId", 0)
+                val videoName = extra.optString("videoName", "seerskin_${pidS}_${effSkillId}")
+                val sourceSeqMode = extra.optString("sourceSeqMode", "__hit_tail__:auto")
+                val sourceLabel = extra.optString("sourceLabel", "").ifEmpty {
+                    primary.skinLabel.substringAfter("← ", "自定义MP4大招")
+                }
+                // 1) Try saved mp4 cache
+                var mp4File: File? = extra.optString("mp4Path", "").takeIf { it.isNotEmpty() }?.let { File(it) }?.takeIf { it.isFile }
+                    ?: File(File(backupDir, "skill_videos"), "$videoName.mp4").takeIf { it.isFile }
+                // 2) Fallback for legacy records (e.g. SeerPlan ult bound before v1.7.0): match downloaded SeerPlan mp4 by label!
+                if (mp4File == null) {
+                    val cleanLbl = sourceLabel.removePrefix("赛计·").trim()
+                    val spItems = try { SeerPlanRepository.loadCatalog(context).second } catch (_: Throwable) { emptyList() }
+                    val hit = spItems.firstOrNull {
+                        it.downloaded && (
+                            it.title == cleanLbl ||
+                                it.targetName == cleanLbl ||
+                                sourceLabel.contains(it.title) ||
+                                (it.targetName.isNotEmpty() && sourceLabel.contains(it.targetName)) ||
+                                it.id == cleanLbl
+                            )
+                    }
+                    if (hit != null && hit.localFilePath.isNotEmpty()) {
+                        File(hit.localFilePath).takeIf { f -> f.isFile }?.let { f -> mp4File = f }
+                    }
+                }
+                val f = mp4File
+                if (f != null && f.isFile) {
+                    installPetSkillVideo(
+                        targetPid = pidS,
+                        skillId = effSkillId,
+                        mp4Bytes = f.readBytes(),
+                        sourceSeqMode = sourceSeqMode,
+                        enableAudio = true,
+                        sourceLabel = sourceLabel,
+                        log = log,
+                    )
+                } else {
+                    "未找到 #$pidS 的大招原视频缓存，请在「赛计大招」或「演出倍速」页重新绑定一次。"
+                }
+            }
+            "custom_head" -> {
+                val hFile = File(File(backupDir, "custom_heads"), "head_$pidS.png")
+                if (!hFile.isFile) return "未找到 #$pidS 的自定义头像缓存，请点「改头像」重新裁剪写入。"
+                val bmp = BitmapFactory.decodeFile(hFile.absolutePath)
+                    ?: return "无法读取 #$pidS 的自定义头像缓存。"
+                try {
+                    injectCustomHead(pidS, bmp, log)
+                } finally {
+                    bmp.recycle()
+                }
             }
             else -> "该类型记录（${primary.kind}）请在对应工坊页重新写入。"
         }

@@ -249,10 +249,38 @@ class ModesEngine(
     private fun readPristineBundleBytes(pkg: String, lm: AndroidSkinEngine.LoadedManifest, bundleName: String, log: (String) -> Unit = {}): Pair<YooManifest.BundleRecord, ByteArray> {
         val b = lm.parsed.bundleByName[bundleName]
             ?: throw IllegalStateException("清单 $pkg 中未找到资源包: $bundleName")
-        // If we already modified this bundle in active_modes, locate its pristine original hash from records
-        val existingOrig = loadActiveModes()
+        val allRecs = loadActiveModes()
+        val existingOrig = allRecs
             .flatMap { it.bundles }
             .firstOrNull { it.pkg == pkg && it.bundleName == bundleName && !it.isVirtual }
+
+        // Weekly official update detection: if manifest's current fhash is NEITHER our old origFhash
+        // NOR our patched newFhash, official game updated this bundle -> adopt the NEW official bundle as pristine base!
+        if (existingOrig != null &&
+            !b.fhash.equals(existingOrig.origFhash, ignoreCase = true) &&
+            !b.fhash.equals(existingOrig.newFhash, ignoreCase = true)
+        ) {
+            log("[周更基底刷新] $pkg/$bundleName 官方原包已更新 (${existingOrig.origFhash.take(8)} → ${b.fhash.take(8)})，采用新版原包重新打补丁")
+            val newOrigBytes = skinEngine.ensureBundleCached(pkg, b, log)
+            val newBak = File(File(context.filesDir, "backup"), "$pkg/${b.fhash.take(2)}/${b.fhash}/__data")
+            newBak.parentFile?.mkdirs()
+            if (!newBak.isFile) newBak.writeBytes(newOrigBytes)
+            // Refresh orig metadata in active_modes so future restores return to the NEW official bundle
+            val refreshed = allRecs.map { r ->
+                if (r.bundles.any { it.pkg == pkg && it.bundleName == bundleName && !it.isVirtual }) {
+                    r.copy(
+                        bundles = r.bundles.map { mb ->
+                            if (mb.pkg == pkg && mb.bundleName == bundleName && !mb.isVirtual) {
+                                mb.copy(origFhash = b.fhash, origFcrc = b.fcrc, origFsize = b.fsize)
+                            } else mb
+                        }
+                    )
+                } else r
+            }
+            saveActiveModes(refreshed)
+            return b to newOrigBytes
+        }
+
         val pristineHash = existingOrig?.origFhash ?: b.fhash
         val bakFile = File(File(context.filesDir, "backup"), "$pkg/${pristineHash.take(2)}/$pristineHash/__data")
         if (bakFile.isFile) {
@@ -1674,7 +1702,7 @@ class ModesEngine(
 
     /**
      * Unified transactional rebuilder for ConfigPackage (coexists cleanly with SomuaModelConfig,
-     * dangoAction, dangoStory, autocardPlayer, and pet_skin_poly).
+     * dangoAction, dangoStory, autocardPlayer, autoCardVideo, mintmark, profilephoto, and pet_skin_poly).
      */
     private fun reconcileConfigPackage(log: (String) -> Unit) {
         val list = loadActiveModes()
@@ -1684,12 +1712,14 @@ class ModesEngine(
             (it.kind == "ac_player" && JSONObject(it.paramsJson).optBoolean("syncConfig", true)) ||
                 it.kind == "lh_diy"
         }
+        val mintmarkRecs = list.filter { it.kind == "style_mintmark_rarity" }
+        val dynBindRecs = list.filter { it.kind == "style_dynamic_bind" }
 
         val lm = skinEngine.loadManifest(ModesTables.CONFIG_PKG)
         val b = lm.parsed.bundles.firstOrNull() ?: return
         val existingOrig = list.flatMap { it.bundles }.firstOrNull { it.pkg == ModesTables.CONFIG_PKG && it.bundleName == b.name }
 
-        if (diyRecs.isEmpty() && dlgRec == null && playerCfgRecs.isEmpty()) {
+        if (diyRecs.isEmpty() && dlgRec == null && playerCfgRecs.isEmpty() && mintmarkRecs.isEmpty() && dynBindRecs.isEmpty()) {
             if (existingOrig != null) {
                 skinEngine.commitManifestRebuilt(
                     lm,
@@ -1699,8 +1729,7 @@ class ModesEngine(
             return
         }
 
-        // Preserve any non-mode edits (e.g. monsters/pet_skin_poly) by starting from current live ConfigPackage if no modes touched it,
-        // or pristine backup + live monsters/poly overlay.
+        // Preserve any non-mode edits (e.g. monsters/pet_skin_poly) by starting from pristine backup + live monsters/poly overlay.
         val (_, baseBytes) = readPristineBundleBytes(ModesTables.CONFIG_PKG, lm, b.name, log)
         val origFhash = existingOrig?.origFhash ?: b.fhash
         val origFcrc = existingOrig?.origFcrc ?: b.fcrc
@@ -1709,7 +1738,7 @@ class ModesEngine(
         val unpacked = UnityFsBundle.unpack(baseBytes)
         val existingTables = UnityFsBundle.readAllTextAssets(
             unpacked,
-            setOf("somuamodelconfig", "autocardplayer", "autocardvideo"),
+            setOf("somuamodelconfig", "autocardplayer", "autocardvideo", "mintmark", "profilephoto"),
         )
         val overrides = LinkedHashMap<String, ByteArray>()
 
@@ -1801,6 +1830,50 @@ class ModesEngine(
             }
         }
 
+        // 5) mintmark.bytes: 4-byte in-place rarity tier patching (supports same-name multi-ID sync)
+        if (mintmarkRecs.isNotEmpty()) {
+            val mmRaw = existingTables.entries.firstOrNull { it.key.equals("mintmark", ignoreCase = true) }?.value
+            if (mmRaw != null) {
+                val edits = LinkedHashMap<Int, Int>()
+                for (r in mintmarkRecs) {
+                    val p = JSONObject(r.paramsJson)
+                    val rarity = p.optInt("rarity", 5)
+                    val idsArr = p.optJSONArray("ids")
+                    if (idsArr != null && idsArr.length() > 0) {
+                        for (i in 0 until idsArr.length()) {
+                            val mid = idsArr.optInt(i, 0)
+                            if (mid > 0) edits[mid] = rarity
+                        }
+                    } else {
+                        r.targetKey.toIntOrNull()?.let { edits[it] = rarity }
+                    }
+                }
+                if (edits.isNotEmpty()) {
+                    overrides["mintmark"] = StyleTables.patchMintmarkRarities(mmRaw, edits)
+                }
+            }
+        }
+
+        // 6) profilephoto.bytes: static -> official dynamic Spine bindings (namecard/avatar/frame/emoji)
+        if (dynBindRecs.isNotEmpty()) {
+            val ppRaw = existingTables.entries.firstOrNull { it.key.equals("profilephoto", ignoreCase = true) }?.value
+            if (ppRaw != null) {
+                val ovMap = LinkedHashMap<String, String>()
+                for (r in dynBindRecs) {
+                    val p = JSONObject(r.paramsJson)
+                    val cat = p.optString("category", "")
+                    val iconId = p.optString("iconId", "")
+                    val spineKey = p.optString("spineKey", "")
+                    if (cat.isNotEmpty() && iconId.isNotEmpty() && spineKey.isNotEmpty()) {
+                        ovMap["$cat:$iconId"] = spineKey
+                    }
+                }
+                if (ovMap.isNotEmpty()) {
+                    overrides["profilephoto"] = StyleTables.patchProfilePhotoDynamicBindings(ppRaw, ovMap)
+                }
+            }
+        }
+
         if (overrides.isEmpty()) return
         UnityFsBundle.replaceTextAssetsInBundle(unpacked, overrides)
         val patched = UnityFsBundle.pack(unpacked)
@@ -1809,7 +1882,7 @@ class ModesEngine(
 
         val mb = ModeBundleRecord(ModesTables.CONFIG_PKG, b.name, origFhash, origFcrc, origFsize, nh, nc, ns)
         val updated = list.map { r ->
-            if (r.kind == "sumo_dialogues") {
+            if (r.kind == "sumo_dialogues" || r.kind == "style_mintmark_rarity" || r.kind == "style_dynamic_bind") {
                 r.copy(bundles = listOf(mb))
             } else if (r.kind == "sumo_diy" || r.kind == "ac_player" || r.kind == "lh_diy") {
                 val others = r.bundles.filterNot { it.pkg == ModesTables.CONFIG_PKG }
@@ -2742,10 +2815,1185 @@ class ModesEngine(
                 val bn = JSONObject(target.paramsJson).optString("bundleName", "")
                 if (bn.isNotEmpty()) reconcileAudioBundle(bn, log)
             }
+            "style_mintmark_rarity", "style_dynamic_bind" -> reconcileConfigPackage(log)
+            "style_namecard_img" -> {
+                val cardBn = "art_ui_namecard_cardbg_${target.targetKey}"
+                val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+                val bUpds = LinkedHashMap<String, Triple<String, String, Long>>()
+                target.bundles.firstOrNull { it.bundleName == cardBn && it.origFhash.isNotEmpty() }?.let { ob ->
+                    bUpds[ob.bundleName] = Triple(ob.origFhash, ob.origFcrc, ob.origFsize)
+                }
+                if (bUpds.isNotEmpty()) skinEngine.commitManifestRebuilt(lm, bundleUpdates = bUpds)
+                reconcileStyleAtlasBundle(StyleTables.NAMECARD_SMALL_BUNDLE, log)
+            }
+            "style_atlas_img" -> {
+                val bn = JSONObject(target.paramsJson).optString("bundleName", "")
+                if (bn.isNotEmpty()) reconcileStyleAtlasBundle(bn, log)
+            }
+            "style_battle_scene", "style_bgm" -> {
+                val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+                val bUpds = LinkedHashMap<String, Triple<String, String, Long>>()
+                for (b in target.bundles) {
+                    if (b.pkg == ModesTables.DEFAULT_PKG && b.origFhash.isNotEmpty()) {
+                        bUpds[b.bundleName] = Triple(b.origFhash, b.origFcrc, b.origFsize)
+                    }
+                }
+                if (bUpds.isNotEmpty()) skinEngine.commitManifestRebuilt(lm, bundleUpdates = bUpds)
+            }
+            "style_lobby_bg" -> {
+                reconcileLobbyBgBundle(log)
+                val syncedBgm = JSONObject(target.paramsJson).optString("syncedBgmBundle", "")
+                if (syncedBgm.isNotEmpty()) {
+                    val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+                    val ob = target.bundles.firstOrNull { it.bundleName == syncedBgm && it.origFhash.isNotEmpty() }
+                    if (ob != null) {
+                        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(ob.bundleName to Triple(ob.origFhash, ob.origFcrc, ob.origFsize)))
+                    }
+                }
+            }
         }
         clearPreviewCache()
         log("[模式还原] 已撤销：${target.label}")
         "已还原：${target.label}"
+    }
+
+    // ------------------------------------------------------------------
+    // 10. Android v1.7.0 Style, Mintmark, Profile Dynamic Spine, Battle Scene & Lobby/BGM Engine
+    // ------------------------------------------------------------------
+    data class MintmarkUiItem(
+        val id: Int,
+        val name: String,
+        val effect: String,
+        val typeLabel: String,
+        val rarity: Int,
+        val sameNameIds: List<Int>,
+        val iconBundle: String = "",
+        val rarityModified: Boolean = false,
+        val iconModified: Boolean = false,
+    ) {
+        val modified: Boolean get() = rarityModified || iconModified
+    }
+
+    data class ProfileUiItem(
+        val category: String, // namecard | avatar_head | avatar_frame | emoji
+        val iconId: String,
+        val name: String,
+        val desc: String,
+        val origSpine: String,
+        val boundDynamicSpine: String,
+        val imgModified: Boolean,
+        val cached: Boolean,
+    ) {
+        val modified: Boolean get() = boundDynamicSpine.isNotEmpty() || imgModified
+    }
+
+    data class LobbyBgmUiItem(
+        val bundleName: String,
+        val title: String,
+        val scene: String,
+        val cached: Boolean,
+        val modified: Boolean,
+    )
+
+    data class StyleStudioSnapshot(
+        val mintmarks: List<MintmarkUiItem>,
+        val namecards: List<ProfileUiItem>,
+        val avatarHeads: List<ProfileUiItem>,
+        val avatarFrames: List<ProfileUiItem>,
+        val emojis: List<ProfileUiItem>,
+        val lobbyBgs: List<Pair<StyleTables.LobbyBgSlot, String>>, // slot -> active detail or ""
+        val bgms: List<LobbyBgmUiItem>,
+        val battleSceneDetail: String,
+    )
+
+    private fun bitmapToRgbaImage(bitmap: Bitmap): StyleBundlePatcher.RgbaImage {
+        val safe = if (bitmap.config == Bitmap.Config.ARGB_8888 && bitmap.isPremultiplied) {
+            bitmap
+        } else {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val rgba = ByteArray(safe.width * safe.height * 4)
+        safe.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
+        // Android ARGB_8888 premultiplied -> convert to straight alpha for clean resizing/encoding
+        UnityFsBundle.unpremultiplyRgbaInPlace(rgba)
+        val res = StyleBundlePatcher.RgbaImage(rgba, safe.width, safe.height)
+        if (safe !== bitmap) safe.recycle()
+        return res
+    }
+
+    private fun rgbaImageToBitmap(img: StyleBundlePatcher.RgbaImage): Bitmap {
+        val pre = img.rgba.copyOf()
+        UnityFsBundle.premultiplyRgbaInPlace(pre)
+        val bmp = Bitmap.createBitmap(img.width, img.height, Bitmap.Config.ARGB_8888)
+        bmp.isPremultiplied = true
+        bmp.copyPixelsFromBuffer(ByteBuffer.wrap(pre))
+        return bmp
+    }
+
+    fun loadStyleStudioSnapshot(): StyleStudioSnapshot {
+        val tables = loadConfigTextAssets(setOf("mintmark", "profilephoto"))
+        val active = loadActiveModes()
+        val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+
+        // 1) Mintmarks (3,848+) + icon bundle mapping from DefaultPackage manifest
+        val mmIconBundleMap = HashMap<Int, String>()
+        for ((ap, bid) in dm.assets) {
+            val low = ap.lowercase()
+            if (low.startsWith(StyleTables.MINTMARK_ICON_PREFIX) && low.endsWith(".png")) {
+                val stem = low.substring(StyleTables.MINTMARK_ICON_PREFIX.length, low.length - 4)
+                stem.toIntOrNull()?.let { mid ->
+                    dm.bundles.getOrNull(bid)?.name?.let { mmIconBundleMap[mid] = it }
+                }
+            }
+        }
+        val modMmRarityIds = HashSet<Int>()
+        val modMmIconIds = HashSet<Int>()
+        for (r in active) {
+            if (r.kind == "style_mintmark_rarity") {
+                val p = JSONObject(r.paramsJson)
+                val arr = p.optJSONArray("ids")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) modMmRarityIds.add(arr.optInt(i))
+                }
+                r.targetKey.toIntOrNull()?.let { modMmRarityIds.add(it) }
+            } else if (r.kind == "style_atlas_img") {
+                val p = JSONObject(r.paramsJson)
+                if (p.optString("category") == "mintmark_icon") {
+                    p.optString("itemName", r.targetKey).toIntOrNull()?.let { modMmIconIds.add(it) }
+                }
+            }
+        }
+        val mmRows = tables.entries.firstOrNull { it.key.equals("mintmark", ignoreCase = true) }?.value?.let {
+            runCatching { StyleTables.parseMintmarkBytes(it) }.getOrNull()
+        }.orEmpty()
+        val sameNameMap = mmRows.groupBy { it.name.trim() }.mapValues { e -> e.value.map { it.id } }
+        val mintmarks = mmRows.asReversed().map { r ->
+            MintmarkUiItem(
+                id = r.id,
+                name = r.name,
+                effect = r.effect,
+                typeLabel = r.typeLabel,
+                rarity = r.rarity,
+                sameNameIds = sameNameMap[r.name.trim()].orEmpty(),
+                iconBundle = mmIconBundleMap[r.id].orEmpty(),
+                rarityModified = r.id in modMmRarityIds,
+                iconModified = r.id in modMmIconIds,
+            )
+        }
+
+        // 2) ProfilePhoto metadata (NameCards, Avatar Heads, Avatar Frames, Emojis)
+        val ppRecs = tables.entries.firstOrNull { it.key.equals("profilephoto", ignoreCase = true) }?.value?.let {
+            runCatching { StyleTables.parseProfilePhotoBytes(it).records }.getOrNull()
+        }.orEmpty()
+        val ppByCatIcon = HashMap<String, StyleTables.ProfilePhotoRecord>()
+        for (rec in ppRecs) {
+            val k = "${rec.category}:${rec.icon}"
+            if (k !in ppByCatIcon || ppByCatIcon[k]!!.name.isEmpty()) ppByCatIcon[k] = rec
+        }
+
+        val dynMap = active.filter { it.kind == "style_dynamic_bind" }.associate {
+            val p = JSONObject(it.paramsJson)
+            "${p.optString("category")}:${p.optString("iconId")}" to p.optString("spineKey")
+        }
+        val imgModSet = active.filter { it.kind == "style_namecard_img" || it.kind == "style_atlas_img" }
+            .map { "${JSONObject(it.paramsJson).optString("category")}:${it.targetKey}" }.toSet()
+
+        fun isBundleCached(bn: String): Boolean {
+            val b = dm.bundleByName[bn] ?: return false
+            return skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, b.fhash)
+        }
+
+        // Namecards discovered from manifest art_ui_namecard_cardbg_*
+        val ncRegex = Regex("^art_ui_namecard_cardbg_(\\d+)$", RegexOption.IGNORE_CASE)
+        val namecards = dm.bundles.mapNotNull { b ->
+            val m = ncRegex.matchEntire(b.name) ?: return@mapNotNull null
+            val cid = m.groupValues[1]
+            val meta = ppByCatIcon["namecard:$cid"]
+            ProfileUiItem(
+                category = "namecard",
+                iconId = cid,
+                name = meta?.name?.takeIf { it.isNotEmpty() } ?: "个人名片 #$cid",
+                desc = meta?.desc.orEmpty(),
+                origSpine = meta?.s3.orEmpty(),
+                boundDynamicSpine = dynMap["namecard:$cid"].orEmpty(),
+                imgModified = "namecard:$cid" in imgModSet,
+                cached = skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, b.fhash),
+            )
+        }.sortedBy { it.iconId.toIntOrNull() ?: 999999 }
+
+        fun buildFromMeta(cat: String, bundleName: String, fallbackPrefix: String): List<ProfileUiItem> {
+            val cached = isBundleCached(bundleName)
+            return ppRecs.filter { it.category == cat }
+                .distinctBy { it.icon.toString() }
+                .sortedBy { it.icon }
+                .map { rec ->
+                    val cid = rec.icon.toString()
+                    ProfileUiItem(
+                        category = cat,
+                        iconId = cid,
+                        name = rec.name.takeIf { it.isNotEmpty() } ?: "$fallbackPrefix #$cid",
+                        desc = rec.desc,
+                        origSpine = rec.s3,
+                        boundDynamicSpine = dynMap["$cat:$cid"].orEmpty(),
+                        imgModified = "$cat:$cid" in imgModSet,
+                        cached = cached,
+                    )
+                }
+        }
+
+        val heads = buildFromMeta("avatar_head", StyleTables.AVATAR_HEAD_BUNDLE, "头像")
+        val frames = buildFromMeta("avatar_frame", StyleTables.AVATAR_FRAME_BUNDLE, "头像框")
+        // Emojis: 24 classic (1_1..1_24) + all profilephoto event emojis
+        val emoCached = isBundleCached(StyleTables.EXPRESSION_BUNDLE)
+        val classicEmojis = (1..24).map { idx ->
+            val cid = "1_$idx"
+            ProfileUiItem(
+                category = "emoji",
+                iconId = cid,
+                name = "经典表情 #$idx",
+                desc = "游戏默认基础表情",
+                origSpine = "",
+                boundDynamicSpine = dynMap["emoji:$cid"].orEmpty(),
+                imgModified = "emoji:$cid" in imgModSet,
+                cached = emoCached,
+            )
+        }
+        val eventEmojis = buildFromMeta("emoji", StyleTables.EXPRESSION_BUNDLE, "表情")
+        val emojis = classicEmojis + eventEmojis
+
+        // 3) Lobby 3 Dynamic BGs & BGMs
+        val lobbyActiveBySlot = active.filter { it.kind == "style_lobby_bg" }.associate { it.targetKey to it.detail }
+        val lobbyBgs = StyleTables.LOBBY_BG_SLOTS.map { sl -> sl to (lobbyActiveBySlot[sl.id] ?: "") }
+
+        val modBgmSet = active.filter { it.kind == "style_bgm" }.map { it.targetKey }.toSet()
+        val featuredByBn = StyleTables.FEATURED_BGMS.associateBy { it.bundleName }
+        val bgmList = ArrayList<LobbyBgmUiItem>()
+        for (f in StyleTables.FEATURED_BGMS) {
+            if (dm.bundleByName.containsKey(f.bundleName)) {
+                bgmList.add(LobbyBgmUiItem(f.bundleName, f.title, f.scene, isBundleCached(f.bundleName), f.bundleName in modBgmSet))
+            }
+        }
+        for (b in dm.bundles) {
+            if (b.name.startsWith("game_audios_bgm_") && !featuredByBn.containsKey(b.name)) {
+                val short = b.name.removePrefix("game_audios_bgm_")
+                bgmList.add(
+                    LobbyBgmUiItem(
+                        bundleName = b.name,
+                        title = short,
+                        scene = "其他 BGM",
+                        cached = skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, b.fhash),
+                        modified = b.name in modBgmSet,
+                    )
+                )
+            }
+        }
+
+        val battleSceneDetail = active.firstOrNull { it.kind == "style_battle_scene" }?.detail.orEmpty()
+
+        return StyleStudioSnapshot(
+            mintmarks = mintmarks,
+            namecards = namecards,
+            avatarHeads = heads,
+            avatarFrames = frames,
+            emojis = emojis,
+            lobbyBgs = lobbyBgs,
+            bgms = bgmList,
+            battleSceneDetail = battleSceneDetail,
+        )
+    }
+
+    fun getStylePreviewBitmap(kind: String, itemId: String): Bitmap? {
+        val key = "style:$kind:$itemId"
+        previewCache.get(key)?.let { return it }
+        return try {
+            val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+            val (bn, itemName) = when (kind) {
+                "namecard" -> StyleTables.NAMECARD_SMALL_BUNDLE to itemId
+                "avatar_head" -> StyleTables.AVATAR_HEAD_BUNDLE to itemId
+                "avatar_frame" -> StyleTables.AVATAR_FRAME_BUNDLE to itemId
+                "emoji" -> StyleTables.EXPRESSION_BUNDLE to itemId
+                "lobby_bg" -> StyleTables.LOBBY_THUMB_BUNDLE to (StyleTables.LOBBY_BG_SLOTS.firstOrNull { it.id == itemId }?.thumbItem ?: "0")
+                "battle_scene" -> StyleTables.BATTLE_ENV_TEX_BUNDLE to "beijing_02"
+                "mintmark_frame" -> StyleTables.COMMON_UI_BUNDLE to itemId
+                "mintmark" -> {
+                    val targetPath = "${StyleTables.MINTMARK_ICON_PREFIX}${itemId.lowercase()}.png"
+                    val bid = lm.parsed.assets.firstOrNull { it.first.equals(targetPath, ignoreCase = true) }?.second ?: return null
+                    val mmBn = lm.parsed.bundles.getOrNull(bid)?.name ?: return null
+                    mmBn to itemId
+                }
+                else -> return null
+            }
+            val b = lm.parsed.bundleByName[bn] ?: return null
+            val raw = skinEngine.readBundleBytesOrApk(ModesTables.DEFAULT_PKG, b.fhash) ?: return null
+            val rgba = StyleBundlePatcher.extractSpriteOrTextureRgba(raw, itemName)
+            val maxDim = if (kind == "battle_scene" || kind == "lobby_bg") 480 else 200
+            val scaled = if (rgba.width > maxDim || rgba.height > maxDim) {
+                val sc = maxDim.toDouble() / maxOf(rgba.width, rgba.height)
+                StyleBundlePatcher.resizeRgba(rgba, (rgba.width * sc).toInt().coerceAtLeast(1), (rgba.height * sc).toInt().coerceAtLeast(1), "stretch")
+            } else {
+                rgba
+            }
+            val bmp = rgbaImageToBitmap(scaled)
+            previewCache.put(key, bmp)
+            bmp
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun setMintmarkRarity(
+        markId: Int,
+        markName: String,
+        targetRarity: Int,
+        sameNameIds: List<Int>,
+        syncSameName: Boolean,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val ids = if (syncSameName && sameNameIds.size > 1) sameNameIds.distinct() else listOf(markId)
+        val tierLbl = StyleTables.RARITY_BY_VALUE[targetRarity]?.shortLabel ?: "${targetRarity}档"
+        val recId = if (ids.size > 1) "style_mm_name::${markName.trim()}" else "style_mm::$markId"
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = recId,
+                domain = "style",
+                kind = "style_mintmark_rarity",
+                targetKey = markId.toString(),
+                label = "刻印品质：$markName",
+                detail = "→ $tierLbl" + if (ids.size > 1) "（同步 ${ids.size} 个同名 ID）" else " (#$markId)",
+                paramsJson = JSONObject().apply {
+                    put("rarity", targetRarity)
+                    put("ids", JSONArray(ids))
+                    put("name", markName)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileConfigPackage(log)
+        log("[刻印品质] 已将「$markName」(${ids.size} 个 ID) 品质改写为 $tierLbl")
+        "已将「$markName」改为 $tierLbl"
+    }
+
+    /**
+     * Replace one mintmark icon (or all same-name sibling IDs) with a custom 128x128 cropped Bitmap.
+     */
+    fun replaceMintmarkIcon(
+        markId: Int,
+        markName: String,
+        sameNameIds: List<Int>,
+        syncSameName: Boolean,
+        bitmap: Bitmap,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val ids = if (syncSameName && sameNameIds.size > 1) sameNameIds.distinct() else listOf(markId)
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val idToBundle = HashMap<Int, String>()
+        for ((ap, bid) in lm.parsed.assets) {
+            val low = ap.lowercase()
+            if (low.startsWith(StyleTables.MINTMARK_ICON_PREFIX) && low.endsWith(".png")) {
+                val stem = low.substring(StyleTables.MINTMARK_ICON_PREFIX.length, low.length - 4)
+                stem.toIntOrNull()?.let { mid ->
+                    if (mid in ids) lm.parsed.bundles.getOrNull(bid)?.name?.let { idToBundle[mid] = it }
+                }
+            }
+        }
+        if (idToBundle.isEmpty()) throw IllegalStateException("未在 DefaultPackage 中找到刻印 #$markId 的图标资源包")
+        val f = saveCustomPngFile("style_mm_icon_$markId", bitmap)
+        val touchedBundles = LinkedHashSet<String>()
+        for (mid in ids) {
+            val bn = idToBundle[mid] ?: continue
+            touchedBundles.add(bn)
+            upsertModeRecord(
+                ActiveModeRecord(
+                    id = "style_img::mintmark_icon::$mid",
+                    domain = "style",
+                    kind = "style_atlas_img",
+                    targetKey = mid.toString(),
+                    label = "刻印贴图：$markName (#$mid)",
+                    detail = "自定义刻印图标",
+                    paramsJson = JSONObject().apply {
+                        put("category", "mintmark_icon")
+                        put("bundleName", bn)
+                        put("itemName", mid.toString())
+                        put("pngPath", f.absolutePath)
+                    }.toString(),
+                    bundles = emptyList(),
+                    timestamp = nowStr(),
+                )
+            )
+        }
+        for (bn in touchedBundles) {
+            reconcileStyleAtlasBundle(bn, log)
+        }
+        clearPreviewCache()
+        log("[刻印贴图] 已替换「$markName」(${touchedBundles.size} 个资源包，${idToBundle.size} 个 ID)")
+        "已替换「$markName」刻印贴图" + if (idToBundle.size > 1) "（同步 ${idToBundle.size} 个同名 ID）" else ""
+    }
+
+    /**
+     * Swap one mintmark's icon to another official mintmark's icon (supports cross-bundle & same-name sync!).
+     */
+    fun swapMintmarkIconOfficial(
+        targetId: Int,
+        targetName: String,
+        targetSameNameIds: List<Int>,
+        syncSameName: Boolean,
+        sourceId: Int,
+        sourceName: String,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val srcPath = "${StyleTables.MINTMARK_ICON_PREFIX}$sourceId.png"
+        val srcBid = lm.parsed.assets.firstOrNull { it.first.equals(srcPath, ignoreCase = true) }?.second
+            ?: throw IllegalStateException("未找到源刻印 #$sourceId 的图标包")
+        val srcBn = lm.parsed.bundles.getOrNull(srcBid)?.name
+            ?: throw IllegalStateException("源刻印图标包无效")
+        val (_, srcBundleBytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, srcBn, log)
+        val srcRgba = StyleBundlePatcher.extractSpriteOrTextureRgba(srcBundleBytes, sourceId.toString())
+        val srcBmp = rgbaImageToBitmap(srcRgba)
+        try {
+            val msg = replaceMintmarkIcon(targetId, targetName, targetSameNameIds, syncSameName, srcBmp, log)
+            // Annotate detail with official swap source name
+            val ids = if (syncSameName && targetSameNameIds.size > 1) targetSameNameIds.distinct() else listOf(targetId)
+            val idSet = ids.map { "style_img::mintmark_icon::$it" }.toSet()
+            saveActiveModes(
+                loadActiveModes().map { r ->
+                    if (r.id in idSet) r.copy(detail = "🔄 官方互换 ← $sourceName (#$sourceId)") else r
+                }
+            )
+            msg.replace("已替换", "已互换") + " ← $sourceName"
+        } finally {
+            if (!srcBmp.isRecycled) srcBmp.recycle()
+        }
+    }
+
+    /**
+     * Replace one of the 7 mintmark quality frames (`rarity_item_0..6`) in `art_ui_common`.
+     */
+    fun replaceMintmarkQualityFrame(
+        spriteName: String,
+        label: String,
+        bitmap: Bitmap,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val f = saveCustomPngFile("style_mm_frame_$spriteName", bitmap)
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_img::mintmark_frame::$spriteName",
+                domain = "style",
+                kind = "style_atlas_img",
+                targetKey = spriteName,
+                label = "刻印品质底框：$label",
+                detail = "自定义品质底框",
+                paramsJson = JSONObject().apply {
+                    put("category", "mintmark_frame")
+                    put("bundleName", StyleTables.COMMON_UI_BUNDLE)
+                    put("itemName", spriteName)
+                    put("pngPath", f.absolutePath)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileStyleAtlasBundle(StyleTables.COMMON_UI_BUNDLE, log)
+        clearPreviewCache()
+        log("[刻印底框] 已替换 $label ($spriteName)")
+        "已替换「$label」，重启游戏生效！"
+    }
+
+    fun bindProfileDynamicSpine(
+        category: String,
+        iconId: String,
+        itemName: String,
+        targetSpineKey: String,
+        targetSpineLabel: String,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val catLabel = when (category) {
+            "namecard" -> "动态名片"
+            "avatar_head" -> "动态头像"
+            "avatar_frame" -> "动态头像框"
+            "emoji" -> "动态表情"
+            else -> "动态装扮"
+        }
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_dyn::$category::$iconId",
+                domain = "style",
+                kind = "style_dynamic_bind",
+                targetKey = iconId,
+                label = "$catLabel：$itemName",
+                detail = "✨ 升动态 → $targetSpineLabel",
+                paramsJson = JSONObject().apply {
+                    put("category", category)
+                    put("iconId", iconId)
+                    put("spineKey", targetSpineKey)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileConfigPackage(log)
+        log("[动态装扮] 已将「$itemName」升级为官方动态 Spine：$targetSpineLabel ($targetSpineKey)")
+        "已将「$itemName」升级为「$targetSpineLabel」！"
+    }
+
+    fun replaceProfileItemImage(
+        category: String,
+        iconId: String,
+        itemName: String,
+        bitmap: Bitmap,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val f = saveCustomPngFile("style_${category}_$iconId", bitmap)
+        if (category == "namecard") {
+            val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+            val cardBn = "art_ui_namecard_cardbg_$iconId"
+            val existingOrig = loadActiveModes().flatMap { it.bundles }.firstOrNull { it.bundleName == cardBn }
+            val (bCard, pristineCard) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, cardBn, log)
+            val rgba = bitmapToRgbaImage(bitmap)
+            val patchedCard = StyleBundlePatcher.patchSpritesOrTexturesInBundle(
+                origBundleBytes = pristineCard,
+                customItems = mapOf(iconId to rgba),
+                fitMode = "cover",
+            )
+            val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patchedCard)
+            skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(cardBn to Triple(nh, nc, ns)))
+            val mbCard = ModeBundleRecord(
+                ModesTables.DEFAULT_PKG, cardBn,
+                existingOrig?.origFhash ?: bCard.fhash,
+                existingOrig?.origFcrc ?: bCard.fcrc,
+                existingOrig?.origFsize ?: bCard.fsize,
+                nh, nc, ns,
+            )
+            upsertModeRecord(
+                ActiveModeRecord(
+                    id = "style_img::namecard::$iconId",
+                    domain = "style",
+                    kind = "style_namecard_img",
+                    targetKey = iconId,
+                    label = "名片换图：$itemName",
+                    detail = "自定义高清名片（已同步小卡）",
+                    paramsJson = JSONObject().apply {
+                        put("category", "namecard")
+                        put("bundleName", StyleTables.NAMECARD_SMALL_BUNDLE)
+                        put("itemName", iconId)
+                        put("pngPath", f.absolutePath)
+                    }.toString(),
+                    bundles = listOf(mbCard),
+                    timestamp = nowStr(),
+                )
+            )
+            reconcileStyleAtlasBundle(StyleTables.NAMECARD_SMALL_BUNDLE, log)
+        } else {
+            val bn = when (category) {
+                "avatar_head" -> StyleTables.AVATAR_HEAD_BUNDLE
+                "avatar_frame" -> StyleTables.AVATAR_FRAME_BUNDLE
+                "emoji" -> StyleTables.EXPRESSION_BUNDLE
+                else -> throw IllegalArgumentException("未知装扮类型：$category")
+            }
+            val catLbl = when (category) {
+                "avatar_head" -> "玩家头像"
+                "avatar_frame" -> "头像框"
+                else -> "游戏表情"
+            }
+            upsertModeRecord(
+                ActiveModeRecord(
+                    id = "style_img::$category::$iconId",
+                    domain = "style",
+                    kind = "style_atlas_img",
+                    targetKey = iconId,
+                    label = "$catLbl：$itemName",
+                    detail = "自定义图片",
+                    paramsJson = JSONObject().apply {
+                        put("category", category)
+                        put("bundleName", bn)
+                        put("itemName", iconId)
+                        put("pngPath", f.absolutePath)
+                    }.toString(),
+                    bundles = emptyList(),
+                    timestamp = nowStr(),
+                )
+            )
+            reconcileStyleAtlasBundle(bn, log)
+        }
+        clearPreviewCache()
+        log("[装扮换图] 已替换 $category #$iconId ($itemName)")
+        "已替换「$itemName」，重启游戏生效！"
+    }
+
+    private fun reconcileStyleAtlasBundle(bundleName: String, log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val matching = list.filter {
+            (it.kind == "style_atlas_img" || it.kind == "style_namecard_img") &&
+                JSONObject(it.paramsJson).optString("bundleName") == bundleName
+        }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val b = lm.parsed.bundleByName[bundleName] ?: return
+        val existingOrig = list.flatMap { it.bundles }.firstOrNull { it.bundleName == bundleName }
+
+        if (matching.isEmpty()) {
+            if (existingOrig != null) {
+                skinEngine.commitManifestRebuilt(
+                    lm,
+                    bundleUpdates = mapOf(bundleName to Triple(existingOrig.origFhash, existingOrig.origFcrc, existingOrig.origFsize)),
+                )
+            }
+            return
+        }
+
+        val (_, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, bundleName, log)
+        val customs = LinkedHashMap<String, StyleBundlePatcher.RgbaImage>()
+        for (r in matching) {
+            val p = JSONObject(r.paramsJson)
+            val pngFile = File(p.optString("pngPath", ""))
+            if (!pngFile.isFile) continue
+            val bmp = BitmapFactory.decodeFile(pngFile.absolutePath) ?: continue
+            try {
+                customs[p.optString("itemName", r.targetKey)] = bitmapToRgbaImage(bmp)
+            } finally {
+                bmp.recycle()
+            }
+        }
+        if (customs.isEmpty()) return
+        val patched = StyleBundlePatcher.patchSpritesOrTexturesInBundle(
+            origBundleBytes = pristine,
+            customItems = customs,
+            fitMode = "cover",
+        )
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patched)
+        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(bundleName to Triple(nh, nc, ns)))
+        val mb = ModeBundleRecord(
+            ModesTables.DEFAULT_PKG, bundleName,
+            existingOrig?.origFhash ?: b.fhash,
+            existingOrig?.origFcrc ?: b.fcrc,
+            existingOrig?.origFsize ?: b.fsize,
+            nh, nc, ns,
+        )
+        saveActiveModes(
+            list.map { r ->
+                if ((r.kind == "style_atlas_img" || r.kind == "style_namecard_img") &&
+                    JSONObject(r.paramsJson).optString("bundleName") == bundleName
+                ) {
+                    val others = r.bundles.filterNot { it.bundleName == bundleName }
+                    r.copy(bundles = others + mb)
+                } else r
+            }
+        )
+    }
+
+    fun replaceBattleSceneBg(
+        bitmap: Bitmap,
+        label: String = "自定义全屏 2D 壁纸",
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val prevBundles = loadActiveModes().filter { it.kind == "style_battle_scene" }.flatMap { it.bundles }
+        fun origOf(bn: String) = prevBundles.firstOrNull { it.bundleName == bn }
+
+        log("[对战背景] 读取战斗场景原包并构建 1920×1080 全屏 2D 画布...")
+        val (bTex, pTex) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, StyleTables.BATTLE_ENV_TEX_BUNDLE, log)
+        val (bMat, pMat) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, StyleTables.BATTLE_ENV_MAT_BUNDLE, log)
+        val (bScn, pScn) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, StyleTables.BATTLE_SCENE_BUNDLE, log)
+
+        val rgba = bitmapToRgbaImage(bitmap)
+        val newTex = StyleBundlePatcher.patchSpritesOrTexturesInBundle(
+            origBundleBytes = pTex,
+            customItems = mapOf("beijing_02" to rgba),
+            fitMode = "cover",
+            overrideTargetSize = 1920 to 1080,
+        )
+        val newMat = StyleBundlePatcher.patchBattleEnvMaterialToUnlit2D(pMat)
+        val newScn = StyleBundlePatcher.patchBattleScenePveTo2DWallpaper(pScn)
+
+        val (nhTex, ncTex, nsTex) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, newTex)
+        val (nhMat, ncMat, nsMat) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, newMat)
+        val (nhScn, ncScn, nsScn) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, newScn)
+
+        skinEngine.commitManifestRebuilt(
+            lm,
+            bundleUpdates = mapOf(
+                StyleTables.BATTLE_ENV_TEX_BUNDLE to Triple(nhTex, ncTex, nsTex),
+                StyleTables.BATTLE_ENV_MAT_BUNDLE to Triple(nhMat, ncMat, nsMat),
+                StyleTables.BATTLE_SCENE_BUNDLE to Triple(nhScn, ncScn, nsScn),
+            ),
+        )
+
+        val f = saveCustomPngFile("style_battle_scene", bitmap)
+        val mbs = listOf(
+            ModeBundleRecord(
+                ModesTables.DEFAULT_PKG, StyleTables.BATTLE_ENV_TEX_BUNDLE,
+                origOf(StyleTables.BATTLE_ENV_TEX_BUNDLE)?.origFhash ?: bTex.fhash,
+                origOf(StyleTables.BATTLE_ENV_TEX_BUNDLE)?.origFcrc ?: bTex.fcrc,
+                origOf(StyleTables.BATTLE_ENV_TEX_BUNDLE)?.origFsize ?: bTex.fsize,
+                nhTex, ncTex, nsTex,
+            ),
+            ModeBundleRecord(
+                ModesTables.DEFAULT_PKG, StyleTables.BATTLE_ENV_MAT_BUNDLE,
+                origOf(StyleTables.BATTLE_ENV_MAT_BUNDLE)?.origFhash ?: bMat.fhash,
+                origOf(StyleTables.BATTLE_ENV_MAT_BUNDLE)?.origFcrc ?: bMat.fcrc,
+                origOf(StyleTables.BATTLE_ENV_MAT_BUNDLE)?.origFsize ?: bMat.fsize,
+                nhMat, ncMat, nsMat,
+            ),
+            ModeBundleRecord(
+                ModesTables.DEFAULT_PKG, StyleTables.BATTLE_SCENE_BUNDLE,
+                origOf(StyleTables.BATTLE_SCENE_BUNDLE)?.origFhash ?: bScn.fhash,
+                origOf(StyleTables.BATTLE_SCENE_BUNDLE)?.origFcrc ?: bScn.fcrc,
+                origOf(StyleTables.BATTLE_SCENE_BUNDLE)?.origFsize ?: bScn.fsize,
+                nhScn, ncScn, nsScn,
+            ),
+        )
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_battle_scene",
+                domain = "style",
+                kind = "style_battle_scene",
+                targetKey = "Scene_SC_PVE",
+                label = "实机对战擂台背景",
+                detail = "🖼️ 全屏 2D 壁纸 · $label",
+                paramsJson = JSONObject().apply { put("pngPath", f.absolutePath) }.toString(),
+                bundles = mbs,
+                timestamp = nowStr(),
+            )
+        )
+        clearPreviewCache()
+        log("[对战背景] 已写入实机 Scene_SC_PVE 全屏 2D 对战背景！")
+        "实机对战背景已替换成功，重启游戏进战斗生效！"
+    }
+
+    fun replaceLobbyBgWallpaper(
+        slotId: String,
+        bitmap: Bitmap,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val sl = StyleTables.LOBBY_BG_SLOTS.firstOrNull { it.id == slotId }
+            ?: throw IllegalArgumentException("未知主页背景槽位：$slotId")
+        val f = saveCustomPngFile("style_lobby_$slotId", bitmap)
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_lobby::$slotId",
+                domain = "style",
+                kind = "style_lobby_bg",
+                targetKey = slotId,
+                label = "主页背景：${sl.name}",
+                detail = "🖼️ 自定义 1724×798 高清壁纸",
+                paramsJson = JSONObject().apply {
+                    put("mode", "wallpaper")
+                    put("slotId", slotId)
+                    put("prefix", sl.prefix)
+                    put("pngPath", f.absolutePath)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileLobbyBgBundle(log)
+        clearPreviewCache()
+        "已将「${sl.name}」替换为自定义高清壁纸！"
+    }
+
+    fun swapLobbyBgOfficial(
+        targetSlotId: String,
+        sourceSlotId: String,
+        syncBgm: Boolean = true,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val tSl = StyleTables.LOBBY_BG_SLOTS.firstOrNull { it.id == targetSlotId }
+            ?: throw IllegalArgumentException("无效目标槽位")
+        val sSl = StyleTables.LOBBY_BG_SLOTS.firstOrNull { it.id == sourceSlotId }
+            ?: throw IllegalArgumentException("无效源槽位")
+        require(tSl.id != sSl.id) { "目标和源主页背景相同" }
+
+        val extraBundles = ArrayList<ModeBundleRecord>()
+        var bgmSynced = false
+        if (syncBgm) {
+            try {
+                val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+                val (bt, _) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, tSl.bgmBundle, log)
+                val (_, srcBytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, sSl.bgmBundle, log)
+                val srcUnpacked = UnityFsBundle.unpack(srcBytes)
+                val srcRes = srcUnpacked.findNodeBySuffix(".resource")?.data
+                if (srcRes != null && srcRes.isNotEmpty()) {
+                    val (_, tgtBytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, tSl.bgmBundle, log)
+                    val tgtUnpacked = UnityFsBundle.unpack(tgtBytes)
+                    val tgtRes = tgtUnpacked.findNodeBySuffix(".resource")
+                    if (tgtRes != null) {
+                        tgtRes.data = srcRes
+                        val patchedBgm = UnityFsBundle.pack(tgtUnpacked)
+                        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patchedBgm)
+                        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(tSl.bgmBundle to Triple(nh, nc, ns)))
+                        extraBundles.add(ModeBundleRecord(ModesTables.DEFAULT_PKG, tSl.bgmBundle, bt.fhash, bt.fcrc, bt.fsize, nh, nc, ns))
+                        bgmSynced = true
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_lobby::$targetSlotId",
+                domain = "style",
+                kind = "style_lobby_bg",
+                targetKey = targetSlotId,
+                label = "主页背景：${tSl.name}",
+                detail = "✨ 切换为「${sSl.name}」" + if (bgmSynced) "（含专属BGM）" else "",
+                paramsJson = JSONObject().apply {
+                    put("mode", "swap")
+                    put("slotId", targetSlotId)
+                    put("prefix", tSl.prefix)
+                    put("sourcePrefix", sSl.prefix)
+                    if (bgmSynced) put("syncedBgmBundle", tSl.bgmBundle)
+                }.toString(),
+                bundles = extraBundles,
+                timestamp = nowStr(),
+            )
+        )
+        reconcileLobbyBgBundle(log)
+        clearPreviewCache()
+        "已将「${tSl.name}」切换为「${sSl.name}」" + if (bgmSynced) "（并同步专属 BGM）" else ""
+    }
+
+    private fun reconcileLobbyBgBundle(log: (String) -> Unit) {
+        val list = loadActiveModes()
+        val lobbyRecs = list.filter { it.kind == "style_lobby_bg" }
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val b = lm.parsed.bundleByName[StyleTables.LOBBY_SPINE_BUNDLE] ?: return
+        val existingOrig = list.flatMap { it.bundles }.firstOrNull { it.bundleName == StyleTables.LOBBY_SPINE_BUNDLE }
+
+        if (lobbyRecs.isEmpty()) {
+            if (existingOrig != null) {
+                skinEngine.commitManifestRebuilt(
+                    lm,
+                    bundleUpdates = mapOf(StyleTables.LOBBY_SPINE_BUNDLE to Triple(existingOrig.origFhash, existingOrig.origFcrc, existingOrig.origFsize)),
+                )
+            }
+            return
+        }
+
+        val (_, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, StyleTables.LOBBY_SPINE_BUNDLE, log)
+        var curBytes = pristine
+        for (r in lobbyRecs) {
+            val p = JSONObject(r.paramsJson)
+            val mode = p.optString("mode", "wallpaper")
+            val prefix = p.optString("prefix", "BG1")
+            if (mode == "swap") {
+                val srcPrefix = p.optString("sourcePrefix", "BG2")
+                curBytes = StyleBundlePatcher.swapLobbyBgOfficialInBundle(curBytes, pristine, prefix, srcPrefix)
+            } else {
+                val pngFile = File(p.optString("pngPath", ""))
+                if (!pngFile.isFile) continue
+                val bmp = BitmapFactory.decodeFile(pngFile.absolutePath) ?: continue
+                try {
+                    curBytes = StyleBundlePatcher.patchLobbyBgWallpaperInBundle(
+                        curBundleBytes = curBytes,
+                        prefix = prefix,
+                        slotId = p.optString("slotId", r.targetKey),
+                        wallpaper = bitmapToRgbaImage(bmp),
+                    )
+                } finally {
+                    bmp.recycle()
+                }
+            }
+        }
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, curBytes)
+        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(StyleTables.LOBBY_SPINE_BUNDLE to Triple(nh, nc, ns)))
+        val mb = ModeBundleRecord(
+            ModesTables.DEFAULT_PKG, StyleTables.LOBBY_SPINE_BUNDLE,
+            existingOrig?.origFhash ?: b.fhash,
+            existingOrig?.origFcrc ?: b.fcrc,
+            existingOrig?.origFsize ?: b.fsize,
+            nh, nc, ns,
+        )
+        saveActiveModes(
+            list.map { r ->
+                if (r.kind == "style_lobby_bg") {
+                    val others = r.bundles.filterNot { it.bundleName == StyleTables.LOBBY_SPINE_BUNDLE }
+                    r.copy(bundles = others + mb)
+                } else r
+            }
+        )
+    }
+
+    fun replaceGameBgmFromUri(
+        bundleName: String,
+        title: String,
+        audioUri: Uri,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        log("[游戏BGM] 正在将本地音频转码为 PCM16 FSB5...")
+        val (fsb5, meta) = decodeUriToPcm16Fsb5(audioUri)
+        val (ch, sr, dur) = meta
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val existingOrig = loadActiveModes().flatMap { it.bundles }.firstOrNull { it.bundleName == bundleName }
+        val (b, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, bundleName, log)
+        val unpacked = UnityFsBundle.unpack(pristine)
+        val sf = UnityFsBundle.parseSerializedFile(unpacked.mainSerializedNode().data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(unpacked.mainSerializedNode().data)
+        val clipName = sf.objects.firstOrNull { it.classId == 83 }?.let { o ->
+            types.getOrNull(o.typeId)?.rootNode?.let { r ->
+                runCatching { UnityTypeTree.readObject(r, sf.objectBytes(o))["m_Name"] as? String }.getOrNull()
+            }
+        } ?: throw IllegalStateException("BGM 资源包 $bundleName 中未找到 AudioClip")
+
+        val patched = UnityFsBundle.patchAudioClipsInBundle(
+            origBundleBytes = pristine,
+            clipFsb5Overrides = mapOf(clipName to (fsb5 to Triple(ch, sr, dur))),
+        )
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patched)
+        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(bundleName to Triple(nh, nc, ns)))
+        val mb = ModeBundleRecord(
+            ModesTables.DEFAULT_PKG, bundleName,
+            existingOrig?.origFhash ?: b.fhash,
+            existingOrig?.origFcrc ?: b.fcrc,
+            existingOrig?.origFsize ?: b.fsize,
+            nh, nc, ns,
+        )
+        val fsbFile = File(customAssetsDir, "style_bgm_${bundleName.replace(Regex("[^A-Za-z0-9_.-]"), "_")}.fsb5")
+        fsbFile.writeBytes(fsb5)
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_bgm::$bundleName",
+                domain = "style",
+                kind = "style_bgm",
+                targetKey = bundleName,
+                label = "游戏 BGM：$title",
+                detail = "🎵 自定义音乐（${"%.1f".format(dur)}s）",
+                paramsJson = JSONObject().apply {
+                    put("bundleName", bundleName)
+                    put("title", title)
+                    put("fsbPath", fsbFile.absolutePath)
+                    put("channels", ch)
+                    put("sampleRate", sr)
+                    put("duration", dur.toDouble())
+                }.toString(),
+                bundles = listOf(mb),
+                timestamp = nowStr(),
+            )
+        )
+        log("[游戏BGM] 已替换 $title (${"%.1f".format(dur)}s)")
+        "已替换「$title」(${"%.1f".format(dur)}s)，重启游戏生效！"
+    }
+
+    /**
+     * Re-apply a single inactive mode/style record cleanly on top of the latest official bundles.
+     */
+    fun reloadModeRecord(recordId: String, log: (String) -> Unit = {}): String = synchronized(lock) {
+        val list = loadActiveModes()
+        val r = list.firstOrNull { it.id == recordId } ?: return "未找到记录：$recordId"
+        val p = try { JSONObject(r.paramsJson) } catch (_: Throwable) { JSONObject() }
+        when (r.kind) {
+            "style_mintmark_rarity", "style_dynamic_bind", "sumo_dialogues" -> {
+                reconcileConfigPackage(log)
+            }
+            "sumo_diy" -> {
+                reconcileSumoMasterAndConfig(log)
+                cachedMasterFhash = ""; cachedMasterBundle = null; cachedMasterMeta = null
+            }
+            "sumo_portrait" -> reconcileSumoPortraitBundle(log)
+            "sumo_tuanzi" -> {
+                val tKey = p.optString("targetKey", r.targetKey)
+                val sKey = p.optString("sourceKey", "")
+                if (sKey.isEmpty()) throw IllegalStateException("缺少源团子参数，请在苏摩页重新换肤")
+                swapSumoTuanzi(
+                    targetKey = tKey,
+                    sourceKey = sKey,
+                    targetName = p.optString("targetName", r.label),
+                    sourceName = p.optString("sourceName", sKey),
+                    syncPortrait = p.optBoolean("syncPortrait", true),
+                    log = log,
+                )
+            }
+            "ac_scene" -> reconcileAutocardScenes(log)
+            "ac_player", "lh_diy", "lh_ui" -> {
+                reconcileLittleHeroAndUiBundles(log)
+                reconcileConfigPackage(log)
+            }
+            "ac_card" -> reconcileAutocardCards(log)
+            "ac_role" -> {
+                val tId = p.optString("targetId", r.targetKey)
+                val sId = p.optString("sourceId", "")
+                if (sId.isEmpty()) throw IllegalStateException("缺少源英雄参数，请在群星牌页重新换肤")
+                swapAutocardRole(
+                    targetId = tId,
+                    targetName = r.label.removePrefix("群星牌英雄："),
+                    sourceId = sId,
+                    sourceName = r.detail.removePrefix("→ ").substringBefore("（"),
+                    syncCard = p.optBoolean("syncCard", true),
+                    syncHead = p.optBoolean("syncHead", true),
+                    log = log,
+                )
+            }
+            "ac_role_card", "ac_role_head" -> reconcileRoleMediaBundles(log)
+            "lh_video" -> reconcileAutocardVideoBundle(log)
+            "lh_audio" -> {
+                val bn = p.optString("bundleName", "")
+                if (bn.isNotEmpty()) reconcileAudioBundle(bn, log)
+            }
+            "style_namecard_img" -> {
+                val pngFile = File(p.optString("pngPath", ""))
+                if (!pngFile.isFile) throw IllegalStateException("自定义名片缓存图已丢失，请重新选图替换")
+                val bmp = BitmapFactory.decodeFile(pngFile.absolutePath)
+                    ?: throw IllegalStateException("无法读取名片缓存图")
+                try {
+                    replaceProfileItemImage("namecard", r.targetKey, r.label.removePrefix("名片换图："), bmp, log)
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            "style_atlas_img" -> {
+                val bn = p.optString("bundleName", "")
+                if (bn.isNotEmpty()) reconcileStyleAtlasBundle(bn, log)
+            }
+            "style_battle_scene" -> {
+                val pngFile = File(p.optString("pngPath", ""))
+                if (!pngFile.isFile) throw IllegalStateException("自定义对战背景缓存图已丢失，请重新选图替换")
+                val bmp = BitmapFactory.decodeFile(pngFile.absolutePath)
+                    ?: throw IllegalStateException("无法读取对战背景缓存图")
+                try {
+                    replaceBattleSceneBg(bmp, r.detail.substringAfter("· ", "自定义壁纸"), log)
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            "style_lobby_bg" -> {
+                if (p.optString("mode") == "swap" && p.optString("syncedBgmBundle").isNotEmpty()) {
+                    val srcPrefix = p.optString("sourcePrefix", "")
+                    val sSl = StyleTables.LOBBY_BG_SLOTS.firstOrNull { it.prefix.equals(srcPrefix, ignoreCase = true) }
+                    if (sSl != null) {
+                        swapLobbyBgOfficial(r.targetKey, sSl.id, syncBgm = true, log = log)
+                        return "已重施：${r.label}"
+                    }
+                }
+                reconcileLobbyBgBundle(log)
+            }
+            "style_bgm" -> {
+                val bn = p.optString("bundleName", r.targetKey)
+                val fsbFile = File(p.optString("fsbPath", ""))
+                if (!fsbFile.isFile) throw IllegalStateException("自定义 BGM 缓存已丢失，请重新选歌替换")
+                val fsb5 = fsbFile.readBytes()
+                val ch = p.optInt("channels", 2)
+                val sr = p.optInt("sampleRate", 48000)
+                val dur = p.optDouble("duration", 10.0).toFloat()
+                val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+                val (b, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, bn, log)
+                val unpacked = UnityFsBundle.unpack(pristine)
+                val sf = UnityFsBundle.parseSerializedFile(unpacked.mainSerializedNode().data)
+                val types = UnityTypeTree.parseTypesFromSerializedFile(unpacked.mainSerializedNode().data)
+                val clipName = sf.objects.firstOrNull { it.classId == 83 }?.let { o ->
+                    types.getOrNull(o.typeId)?.rootNode?.let { rn ->
+                        runCatching { UnityTypeTree.readObject(rn, sf.objectBytes(o))["m_Name"] as? String }.getOrNull()
+                    }
+                } ?: throw IllegalStateException("BGM 包 $bn 中未找到 AudioClip")
+                val patched = UnityFsBundle.patchAudioClipsInBundle(pristine, mapOf(clipName to (fsb5 to Triple(ch, sr, dur))))
+                val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patched)
+                skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(bn to Triple(nh, nc, ns)))
+                val refreshed = loadActiveModes()
+                val origMb = refreshed.firstOrNull { it.id == r.id }?.bundles?.firstOrNull { it.bundleName == bn }
+                val mb = ModeBundleRecord(
+                    ModesTables.DEFAULT_PKG, bn,
+                    origMb?.origFhash ?: b.fhash, origMb?.origFcrc ?: b.fcrc, origMb?.origFsize ?: b.fsize,
+                    nh, nc, ns,
+                )
+                saveActiveModes(refreshed.map { if (it.id == r.id) it.copy(bundles = listOf(mb)) else it })
+            }
+            else -> throw IllegalStateException("暂不支持重载类型：${r.kind}")
+        }
+        clearPreviewCache()
+        log("[模式重施] 已重新生效：${r.label}")
+        "已重施生效：${r.label}"
+    }
+
+    /**
+     * Batch re-apply all inactive mode/style records after official weekly updates (coalesces shared reconciles).
+     */
+    fun reloadAllInactiveModes(log: (String) -> Unit = {}): Pair<Int, Int> = synchronized(lock) {
+        val status = inspectLiveStatus()
+        val list = loadActiveModes()
+        val inactive = list.filter { status[it.id] == false }
+        if (inactive.isEmpty()) return 0 to 0
+
+        var okCount = 0
+        var needConfig = false
+        var needSumoMaster = false
+        var needLhUi = false
+        var needLobby = false
+        val doneBundles = HashSet<String>()
+
+        for (r in inactive) {
+            try {
+                when (r.kind) {
+                    "style_mintmark_rarity", "style_dynamic_bind", "sumo_dialogues" -> {
+                        needConfig = true
+                        okCount++
+                    }
+                    "sumo_diy" -> {
+                        needSumoMaster = true
+                        okCount++
+                    }
+                    "ac_player", "lh_diy", "lh_ui" -> {
+                        needLhUi = true
+                        needConfig = true
+                        okCount++
+                    }
+                    "style_lobby_bg" -> {
+                        val p = try { JSONObject(r.paramsJson) } catch (_: Throwable) { JSONObject() }
+                        if (p.optString("mode") == "swap" && p.optString("syncedBgmBundle").isNotEmpty()) {
+                            reloadModeRecord(r.id, log)
+                        } else {
+                            needLobby = true
+                        }
+                        okCount++
+                    }
+                    "style_atlas_img" -> {
+                        val bn = try { JSONObject(r.paramsJson).optString("bundleName", "") } catch (_: Throwable) { "" }
+                        if (bn.isNotEmpty() && doneBundles.add("atlas:$bn")) {
+                            reconcileStyleAtlasBundle(bn, log)
+                        }
+                        okCount++
+                    }
+                    else -> {
+                        reloadModeRecord(r.id, log)
+                        okCount++
+                    }
+                }
+            } catch (e: Throwable) {
+                log("[模式重施失败] ${r.label}: ${e.message}")
+            }
+        }
+        if (needSumoMaster) {
+            try {
+                reconcileSumoMasterAndConfig(log)
+                cachedMasterFhash = ""; cachedMasterBundle = null; cachedMasterMeta = null
+            } catch (e: Throwable) {
+                log("[苏摩DIY重施失败] ${e.message}")
+            }
+        }
+        if (needLhUi) {
+            try {
+                reconcileLittleHeroAndUiBundles(log)
+            } catch (e: Throwable) {
+                log("[小小精灵DIY重施失败] ${e.message}")
+            }
+        }
+        if (needLobby) {
+            try {
+                reconcileLobbyBgBundle(log)
+            } catch (e: Throwable) {
+                log("[主页背景重施失败] ${e.message}")
+            }
+        }
+        if (needConfig) {
+            try {
+                reconcileConfigPackage(log)
+            } catch (e: Throwable) {
+                log("[配置表重施失败] ${e.message}")
+            }
+        }
+        clearPreviewCache()
+        // Re-check exact live count after coalesced reconciles
+        val after = inspectLiveStatus()
+        val nowLive = inactive.count { after[it.id] == true }
+        nowLive to inactive.size
     }
 
     fun restoreAllModes(log: (String) -> Unit = {}): String = synchronized(lock) {

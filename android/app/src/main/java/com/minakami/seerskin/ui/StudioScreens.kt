@@ -543,8 +543,8 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                         lineHeight = 18.sp,
                     )
                     Text(
-                        "• v1.6.4 经典/复用皮肤大招穿透 & 装入动态绑定：彻底修复经典/复用皮肤（如 #1400847 艾丽娅、#1400840 星际领航员等）绑定大招报错的问题，自动沿 RealId 穿透挂载模型包并注册多路径别名；选源模型（如 #1400812 / #3403）也自动合并列出共用该模型的真实精灵技能（标注 [复用·精灵名]），点哪只都能绑！同步支持自由换肤与 SWF 装入本体/皮肤时自动动态绑定目标真实第五技能及共享模型包单条还原！\n" +
-                        "• v1.6.3 残留头像急救 + 赛计 99 支大招影院：修复共享 300 头像合包单只还原与历史残留问题，在「管理 → 已生效」新增「🩺 残留头像急救箱」（单只或一键联网从官服恢复原版头像）；「工坊 → 🎬 赛计大招 (99)」支持国内 5 路免梯按需下载、原生试看与多选精灵/皮肤一键绑定最新第五技能！",
+                        "• v1.7.0 界面与装扮大升级（「工坊 → 🎨 界面·装扮」）：① 新增名片/头像/头像框/81 表情工坊，支持普通静态款 0.2 秒一键「✨ 升动态」（双生烈阳 / 虹辉颂歌 / 流芳的微笑 / 花蔓枝桠 / 帝皇记忆及 5 款动态表情）与相册双指手势裁剪换图；② 新增「🔮 刻印贴图 & 品质」工坊，覆盖全游戏 3,848 枚刻印缩略图预览、相册裁剪换贴图、官方刻印互换、7 档品质底框自定义与 6 档品质底色修改（同名多 ID 自动同步）；③ 新增「🏟️ 实机对战背景」（Scene_SC_PVE 1920×1080 全屏 2D 壁纸）与「🎵 主页 3 套动态背景 & BGM」替换，支持周更自动静默重载与新版原包自愈，玩家自制 SWF 展厅扩充至 40 款（新增萌君索伦森）！\n" +
+                        "• v1.6.4 经典/复用皮肤大招穿透 & 装入动态绑定：彻底修复经典/复用皮肤（如 #1400847 艾丽娅、#1400840 星际领航员等）绑定大招报错，自由换肤与 SWF 装入自动动态绑定目标最新第五技能；水友交流 QQ 群：815984663。",
                         fontSize = 12.5.sp,
                         color = Color(0xFF7DD3FC),
                         lineHeight = 18.sp,
@@ -1489,9 +1489,10 @@ private fun PetCatalogCard(
 private fun WorkshopTab(vm: StudioViewModel) {
     // Beginner-friendly order: Community SWF gallery -> SWF Converter -> SeerPlan Theater (99) -> Video Speed/Bind
     val subTab = vm.selectedWorkshopSubTab
-    val commCnt = vm.communitySnapshot?.items?.size ?: 39
+    val commCnt = vm.communitySnapshot?.items?.size ?: 40
     val spCnt = vm.seerPlanItems.size.let { if (it > 0) it else 99 }
     val tabs = listOf(
+        "🎨 界面·装扮",
         "🎭 玩家自制 ($commCnt)",
         "⚡ SWF 转换",
         "🎬 赛计大招 ($spCnt)",
@@ -1516,12 +1517,13 @@ private fun WorkshopTab(vm: StudioViewModel) {
             }
         }
         when (subTab) {
-            0 -> CommunitySwfSubTab(vm)
-            1 -> SwfWorkshopSubTab(vm)
-            2 -> SeerPlanTheaterSubTab(vm)
-            3 -> PetVideosSpeedSubTab(vm)
-            4 -> SpecialCallSubTab(vm)
-            5 -> CustomImportSubTab(vm)
+            0 -> StyleStudioSubTab(vm)
+            1 -> CommunitySwfSubTab(vm)
+            2 -> SwfWorkshopSubTab(vm)
+            3 -> SeerPlanTheaterSubTab(vm)
+            4 -> PetVideosSpeedSubTab(vm)
+            5 -> SpecialCallSubTab(vm)
+            6 -> CustomImportSubTab(vm)
             else -> BuiltinAuthorSkinsSubTab(vm)
         }
     }
@@ -2828,20 +2830,22 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
         }
 
         item {
+            val modeInactiveCount = vm.activeModes.count { vm.modeLiveStatusMap[it.id] == false }
+            val totalInactive = inactiveCount + modeInactiveCount
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("当前已生效修改（${grouped.size} 项）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("当前已生效修改（${grouped.size} 项精灵 + ${vm.activeModes.size} 项装扮/模式）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(
                         onClick = { vm.reloadAllInactive() },
-                        enabled = vm.gameValid && inactiveCount > 0 && !vm.isBusy,
+                        enabled = vm.gameValid && totalInactive > 0 && !vm.isBusy,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (inactiveCount > 0) "重载失效项 ($inactiveCount)" else "全部生效中", fontSize = 12.sp)
+                        Text(if (totalInactive > 0) "一键重载全部失效 ($totalInactive)" else "全部生效中", fontSize = 12.sp)
                     }
                     Button(
                         onClick = { vm.restoreAll() },
@@ -2874,6 +2878,7 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
             items(grouped, key = { it.key }) { (gKey, recs) ->
                 val first = recs.first()
                 val isVideo = first.kind == "pet_video"
+                val isBattleAudio = first.kind == "battle_audio"
                 val pid = first.targetPid
                 val live = vm.liveStatusMap[gKey]
                 Card(
@@ -2889,7 +2894,11 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    (if (isVideo) "🎬 " else "") + "#$pid ${vm.engine.getPetName(pid)} ← ${first.skinLabel}",
+                                    when {
+                                        isBattleAudio -> "🔊 战斗视频直出声音（game_ui_battle）"
+                                        isVideo -> "🎬 #$pid ${vm.engine.getPetName(pid)} ← ${first.skinLabel}"
+                                        else -> "#$pid ${vm.engine.getPetName(pid)} ← ${first.skinLabel}"
+                                    },
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.5.sp,
                                     color = TextPrimary,
@@ -2916,7 +2925,7 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (!isVideo) {
+                            if (!isVideo && !isBattleAudio) {
                                 FilledTonalButton(
                                     onClick = { editAvatarPid = pid },
                                     enabled = vm.gameValid && !vm.isBusy,
@@ -2949,16 +2958,25 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
 
         if (vm.activeModes.isNotEmpty()) {
             item {
+                val modeBadCnt = vm.activeModes.count { vm.modeLiveStatusMap[it.id] == false }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("🍡 苏摩 / 🃏 群星牌已生效（${vm.activeModes.size} 项）", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = AccentPurple)
-                    TextButton(
-                        enabled = vm.gameValid && !vm.isBusy,
-                        onClick = { vm.restoreAllModes() },
-                    ) { Text("↩️ 全部还原", color = AccentDanger, fontSize = 12.sp) }
+                    Text("🎨 装扮 / 🍡 苏摩 / 🃏 群星牌已生效（${vm.activeModes.size} 项）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = AccentPurple, modifier = Modifier.weight(1f))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (modeBadCnt > 0) {
+                            TextButton(
+                                enabled = vm.gameValid && !vm.isBusy,
+                                onClick = { vm.reloadAllInactiveModes() },
+                            ) { Text("🔄 重施($modeBadCnt)", color = AccentTeal, fontSize = 12.sp) }
+                        }
+                        TextButton(
+                            enabled = vm.gameValid && !vm.isBusy,
+                            onClick = { vm.restoreAllModes() },
+                        ) { Text("↩️ 全部还原", color = AccentDanger, fontSize = 12.sp) }
+                    }
                 }
             }
             items(vm.activeModes, key = { it.id }) { m ->
@@ -2983,6 +3001,13 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
                                 if (isLive) Color(0xFF4ADE80) else AccentAmber,
                                 if (isLive) Color(0x224ADE80) else Color(0x22F59E0B),
                             )
+                            if (!isLive) {
+                                FilledTonalButton(
+                                    enabled = vm.gameValid && !vm.isBusy,
+                                    onClick = { vm.reloadModeRecord(m.id) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) { Text("🔄 重施", fontSize = 11.5.sp) }
+                            }
                             OutlinedButton(
                                 enabled = vm.gameValid && !vm.isBusy,
                                 onClick = { vm.restoreModeRecord(m.id) },
