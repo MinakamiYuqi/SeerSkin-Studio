@@ -28,6 +28,20 @@ object StyleBundlePatcher {
     private const val CLASS_MONO_BEHAVIOUR = 114
     private const val CLASS_ASSET_BUNDLE = 142
     private const val CLASS_SPRITE = 213
+    private const val CLASS_SPRITE_ATLAS = 687078895
+
+    @Suppress("UNCHECKED_CAST")
+    private fun normRdk(rdk: Any?): String {
+        val pair = rdk as? List<Any?> ?: return ""
+        if (pair.size < 2) return ""
+        val first = pair[0] as? Map<String, Any?> ?: return ""
+        val sb = StringBuilder()
+        for (i in 0..3) {
+            sb.append(((first["data[$i]"] as? Number)?.toLong() ?: 0L)).append(':')
+        }
+        sb.append((pair[1] as? Number)?.toLong() ?: 0L)
+        return sb.toString()
+    }
 
     data class SpriteRectInfo(
         val name: String,
@@ -54,6 +68,28 @@ object StyleBundlePatcher {
         val mainNode = bundle.mainSerializedNode()
         val sf = UnityFsBundle.parseSerializedFile(mainNode.data)
         val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+
+        // 1) Read SpriteAtlas (ClassID 687078895) m_RenderDataMap for true packed texture & rect!
+        //    In Unity 2022 SpriteAtlas bundles, Sprite.m_RD.textureRect is often (0,0,w,h) with texPid=0;
+        //    the REAL atlas page & coordinates live in SpriteAtlas.m_RenderDataMap keyed by m_RenderDataKey!
+        val atlasMap = HashMap<String, Map<String, Any?>>()
+        for (obj in sf.objects) {
+            if (obj.classId != CLASS_SPRITE_ATLAS) continue
+            val root = types.getOrNull(obj.typeId)?.rootNode ?: continue
+            val tt = try {
+                UnityTypeTree.readObject(root, sf.objectBytes(obj))
+            } catch (_: Throwable) {
+                continue
+            }
+            val rdm = tt["m_RenderDataMap"] as? List<Any?> ?: continue
+            for (ent in rdm) {
+                val pair = ent as? List<Any?> ?: continue
+                val key = normRdk(pair.getOrNull(0))
+                val v = pair.getOrNull(1) as? Map<String, Any?> ?: continue
+                if (key.isNotEmpty()) atlasMap[key] = v
+            }
+        }
+
         val out = ArrayList<SpriteRectInfo>()
         for (obj in sf.objects) {
             if (obj.classId != CLASS_SPRITE) continue
@@ -65,7 +101,10 @@ object StyleBundlePatcher {
             }
             val name = (tt["m_Name"] as? String).orEmpty()
             if (name.isEmpty()) continue
-            val rd = tt["m_RD"] as? Map<String, Any?> ?: continue
+            val rdk = normRdk(tt["m_RenderDataKey"])
+            val atlasEntry = if (rdk.isNotEmpty()) atlasMap[rdk] else null
+            val rd = atlasEntry ?: (tt["m_RD"] as? Map<String, Any?>) ?: continue
+
             val texPtr = rd["texture"] as? Map<String, Any?>
             val texPid = (texPtr?.get("m_PathID") as? Number)?.toLong() ?: 0L
             val rect = (rd["textureRect"] as? Map<String, Any?>)
@@ -112,6 +151,72 @@ object StyleBundlePatcher {
         return cropAtlasRect(atlasRgba, atlasTex.width, atlasTex.height, sp)
     }
 
+    private fun unrotatePackedCrop(img: RgbaImage, packedRot: Int): RgbaImage {
+        val w = img.width
+        val h = img.height
+        val src = img.rgba
+        return when (packedRot) {
+            1 -> { // FlipH
+                val out = ByteArray(src.size)
+                for (y in 0 until h) for (x in 0 until w) {
+                    val si = (y * w + (w - 1 - x)) * 4
+                    val di = (y * w + x) * 4
+                    System.arraycopy(src, si, out, di, 4)
+                }
+                RgbaImage(out, w, h)
+            }
+            2 -> { // FlipV
+                val out = ByteArray(src.size)
+                for (y in 0 until h) {
+                    System.arraycopy(src, (h - 1 - y) * w * 4, out, y * w * 4, w * 4)
+                }
+                RgbaImage(out, w, h)
+            }
+            3 -> { // Rotate 180
+                val out = ByteArray(src.size)
+                for (y in 0 until h) for (x in 0 until w) {
+                    val si = ((h - 1 - y) * w + (w - 1 - x)) * 4
+                    val di = (y * w + x) * 4
+                    System.arraycopy(src, si, out, di, 4)
+                }
+                RgbaImage(out, w, h)
+            }
+            4 -> { // PIL rotate(90, expand=True) = 90 deg CCW -> dst(w'=h, h'=w): dst(x', y') = src(w-1-y', x')
+                val dw = h
+                val dh = w
+                val out = ByteArray(src.size)
+                for (dy in 0 until dh) for (dx in 0 until dw) {
+                    val sx = w - 1 - dy
+                    val sy = dx
+                    System.arraycopy(src, (sy * w + sx) * 4, out, (dy * dw + dx) * 4, 4)
+                }
+                RgbaImage(out, dw, dh)
+            }
+            else -> img
+        }
+    }
+
+    private fun rerotateForAtlas(img: RgbaImage, packedRot: Int): RgbaImage {
+        val w = img.width
+        val h = img.height
+        val src = img.rgba
+        return when (packedRot) {
+            1, 2, 3 -> unrotatePackedCrop(img, packedRot)
+            4 -> { // PIL rotate(-90, expand=True) = 90 deg CW -> dst(w'=h, h'=w): dst(x', y') = src(y', h-1-x')
+                val dw = h
+                val dh = w
+                val out = ByteArray(src.size)
+                for (dy in 0 until dh) for (dx in 0 until dw) {
+                    val sx = dy
+                    val sy = h - 1 - dx
+                    System.arraycopy(src, (sy * w + sx) * 4, out, (dy * dw + dx) * 4, 4)
+                }
+                RgbaImage(out, dw, dh)
+            }
+            else -> img
+        }
+    }
+
     private fun cropAtlasRect(
         atlasRgba: ByteArray,
         atlasW: Int,
@@ -128,7 +233,7 @@ object StyleBundlePatcher {
             val dstOff = y * w * 4
             System.arraycopy(atlasRgba, srcOff, out, dstOff, w * 4)
         }
-        return RgbaImage(out, w, h)
+        return unrotatePackedCrop(RgbaImage(out, w, h), sp.packedRotation)
     }
 
     /**
@@ -258,8 +363,11 @@ object StyleBundlePatcher {
                 ?: allTex.firstOrNull { it.name.startsWith("sactx-", ignoreCase = true) }
                 ?: allTex.firstOrNull()
                 ?: throw IllegalStateException("找不到精灵 '$targetName' 所属图集")
-            val fitted = resizeRgba(img, sp.rectW, sp.rectH, fitMode)
-            atlasEdits.getOrPut(atlasTex.obj.pathId) { ArrayList() }.add(sp to fitted)
+            val uprightW = if (sp.packedRotation == 4) sp.rectH else sp.rectW
+            val uprightH = if (sp.packedRotation == 4) sp.rectW else sp.rectH
+            val fittedUpright = resizeRgba(img, uprightW, uprightH, fitMode)
+            val packedImg = rerotateForAtlas(fittedUpright, sp.packedRotation)
+            atlasEdits.getOrPut(atlasTex.obj.pathId) { ArrayList() }.add(sp to packedImg)
         }
 
         // Decode atlas cache for swaps

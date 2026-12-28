@@ -402,4 +402,301 @@ object StyleTables {
             .toByteArray(Charsets.UTF_8)
         return atlasTxt to skelJson
     }
+
+    // ------------------------------------------------------------------
+    // v1.8.0: Pet Art (pet_half / pet_body), Battle HeadFrames & SignBuffs,
+    //         Signboard.bytes (Main-Screen Voice), PetFightSkinSkillReplace.bytes
+    // ------------------------------------------------------------------
+    const val PET_HALF_BUNDLE_PREFIX = "art_ui_assets_pet_half_"
+    const val PET_BODY_BUNDLE_PREFIX = "art_ui_assets_pet_body_"
+    const val BATTLE_HEADFRAME_BUNDLE = "art_ui_battleeffect_headframe"
+    const val BATTLE_SIGNBUFF_BUNDLE = "art_ui_battleeffect_signbuff"
+    const val PETSPEAKER_TEMPLATE_BUNDLE = "game_audios_cv_petspeaker"
+
+    data class SignIconRecord(
+        val id: Int,
+        val name: String,
+        val des: String,
+        val numDes: String,
+        val headFrames: List<String>,
+        val directPids: List<Int>,
+        val subNames: List<String>,
+    )
+
+    fun parseSignIconFightBytes(raw: ByteArray): Map<Int, SignIconRecord> {
+        if (raw.size < 6) return emptyMap()
+        val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        var p = 2
+        val cnt = bb.getInt(p); p += 4
+        fun rStr(): String {
+            if (p + 2 > raw.size) { p = raw.size; return "" }
+            val n = bb.getShort(p).toInt() and 0xFFFF; p += 2
+            val end = (p + n).coerceAtMost(raw.size)
+            val s = String(raw, p, end - p, Charsets.UTF_8)
+            p = end
+            return s
+        }
+        fun rStrArr(): List<String> {
+            if (p >= raw.size) return emptyList()
+            val flag = raw[p++].toInt() and 0xFF
+            if (flag == 0 || p + 4 > raw.size) return emptyList()
+            val n = bb.getInt(p); p += 4
+            val arr = ArrayList<String>(n.coerceIn(0, 256))
+            repeat(n.coerceAtLeast(0)) { arr.add(rStr()) }
+            return arr
+        }
+        val out = LinkedHashMap<Int, SignIconRecord>()
+        for (i in 0 until cnt) {
+            if (p + 4 > raw.size) break
+            val des = rStr()
+            val numDes = rStr()
+            if (p + 4 > raw.size) break
+            p += 4 // kind_flag
+            rStr() // s4
+            val name = rStr()
+            val headFrames = rStrArr()
+            if (p + 8 > raw.size) break
+            val recId = bb.getInt(p); p += 8 // recId + hasTips
+            val monstersArr = rStrArr()
+            if (p + 8 > raw.size) break
+            p += 8
+            rStrArr() // sub_des
+            rStrArr() // sub_icons
+            val subNames = rStrArr()
+            val tail = rStr()
+
+            val pids = LinkedHashSet<Int>()
+            for (m in monstersArr) {
+                val parts = m.split("_")
+                val cand = if (parts.size >= 2) parts[1] else parts[0]
+                cand.toIntOrNull()?.takeIf { it > 0 }?.let { pids.add(it) }
+            }
+            out[recId] = SignIconRecord(
+                id = recId,
+                name = name.ifBlank { tail.ifBlank { "印记 #$recId" } },
+                des = des,
+                numDes = numDes,
+                headFrames = headFrames,
+                directPids = pids.toList(),
+                subNames = subNames,
+            )
+        }
+        return out
+    }
+
+    data class EffectIconRecord(
+        val id: Int,
+        val title: String,
+        val des: String,
+        val tags: List<String>,
+        val petIds: List<Int>,
+    )
+
+    fun parseEffectIconBytes(raw: ByteArray): List<EffectIconRecord> {
+        if (raw.size < 6) return emptyList()
+        val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        var p = 2
+        val cnt = bb.getInt(p); p += 4
+        fun rStr(): String {
+            if (p + 2 > raw.size) { p = raw.size; return "" }
+            val n = bb.getShort(p).toInt() and 0xFFFF; p += 2
+            val end = (p + n).coerceAtMost(raw.size)
+            val s = String(raw, p, end - p, Charsets.UTF_8)
+            p = end
+            return s
+        }
+        fun rStrArr(): List<String> {
+            if (p >= raw.size) return emptyList()
+            val flag = raw[p++].toInt() and 0xFF
+            if (flag == 0 || p + 4 > raw.size) return emptyList()
+            val n = bb.getInt(p); p += 4
+            val arr = ArrayList<String>(n.coerceIn(0, 256))
+            repeat(n.coerceAtLeast(0)) { arr.add(rStr()) }
+            return arr
+        }
+        fun rIntArr(): List<Int> {
+            if (p >= raw.size) return emptyList()
+            val flag = raw[p++].toInt() and 0xFF
+            if (flag == 0 || p + 4 > raw.size) return emptyList()
+            val n = bb.getInt(p); p += 4
+            val arr = ArrayList<Int>(n.coerceIn(0, 256))
+            for (k in 0 until n.coerceAtLeast(0)) {
+                if (p + 4 > raw.size) break
+                arr.add(bb.getInt(p)); p += 4
+            }
+            return arr
+        }
+        val out = ArrayList<EffectIconRecord>()
+        for (i in 0 until cnt) {
+            if (p + 4 > raw.size) break
+            val eid = bb.getInt(p); p += 4
+            val desColor = rStr()
+            rStr() // tag
+            val title = rStr()
+            rStrArr() // tips
+            if (p + 16 > raw.size) break
+            p += 16
+            rIntArr()
+            if (p + 8 > raw.size) break
+            p += 8
+            val petIds = rIntArr().filter { it > 0 }
+            rIntArr()
+            val buffTags = rStrArr()
+            if (p + 4 > raw.size) break
+            p += 4
+            val desPlain = rStr()
+            if (p + 8 > raw.size) break
+            p += 8
+            if (petIds.isNotEmpty()) {
+                out.add(
+                    EffectIconRecord(
+                        id = eid,
+                        title = title,
+                        des = desColor.ifBlank { desPlain },
+                        tags = buffTags,
+                        petIds = petIds,
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    // ---- ConfigPackage/Signboard.bytes (Main-Screen Lobby Voice & Bubble Text) ----
+    data class SignboardRecord(
+        val id: Int,
+        val monId: Int,
+        val content: String,
+        val endTime: List<Int>? = null,
+        val month: List<Int>? = null,
+        val startTime: List<Int>? = null,
+        val voice: String = "",
+        val x: Int = 260,
+        val y: Int = 160,
+    )
+
+    fun parseSignboardBytes(raw: ByteArray): List<SignboardRecord> {
+        if (raw.size < 5 || raw[0].toInt() == 0) return emptyList()
+        val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        var p = 1
+        val cnt = bb.getInt(p); p += 4
+        fun rStr(): String {
+            val n = bb.getShort(p).toInt() and 0xFFFF; p += 2
+            val s = String(raw, p, n, Charsets.UTF_8); p += n
+            return s
+        }
+        fun rOptIntArr(): List<Int>? {
+            val f = raw[p++].toInt() and 0xFF
+            if (f == 0) return null
+            val n = bb.getInt(p); p += 4
+            val arr = ArrayList<Int>(n)
+            repeat(n) { arr.add(bb.getInt(p)); p += 4 }
+            return arr
+        }
+        val out = ArrayList<SignboardRecord>(cnt)
+        for (i in 0 until cnt) {
+            val content = rStr()
+            val endTime = rOptIntArr()
+            val recId = bb.getInt(p); val monId = bb.getInt(p + 4); p += 8
+            val month = rOptIntArr()
+            val startTime = rOptIntArr()
+            val voice = rStr()
+            val x = bb.getInt(p); val y = bb.getInt(p + 4); p += 8
+            out.add(SignboardRecord(recId, monId, content, endTime, month, startTime, voice, x, y))
+        }
+        require(p == raw.size) { "Signboard.bytes 对齐失败: $p != ${raw.size}" }
+        return out
+    }
+
+    fun buildSignboardBytes(records: List<SignboardRecord>): ByteArray {
+        val out = ByteArrayOutputStream(records.size * 48 + 16)
+        val tmp4 = ByteArray(4)
+        val bb4 = ByteBuffer.wrap(tmp4).order(ByteOrder.LITTLE_ENDIAN)
+        fun wInt(v: Int) { bb4.putInt(0, v); out.write(tmp4) }
+        fun wStr(s: String) {
+            val b = s.toByteArray(Charsets.UTF_8)
+            out.write(b.size and 0xFF); out.write((b.size ushr 8) and 0xFF)
+            out.write(b)
+        }
+        fun wOptIntArr(arr: List<Int>?) {
+            if (arr == null) {
+                out.write(0)
+            } else {
+                out.write(1)
+                wInt(arr.size)
+                for (v in arr) wInt(v)
+            }
+        }
+        out.write(1)
+        wInt(records.size)
+        for (r in records) {
+            wStr(r.content)
+            wOptIntArr(r.endTime)
+            wInt(r.id); wInt(r.monId)
+            wOptIntArr(r.month)
+            wOptIntArr(r.startTime)
+            wStr(r.voice)
+            wInt(r.x); wInt(r.y)
+        }
+        return out.toByteArray()
+    }
+
+    // ---- ConfigPackage/PetFightSkinSkillReplace.bytes ----
+    data class SkillReplaceSkill(
+        val action: String,
+        val id: Int,
+        val replaceId: Int,
+    )
+
+    data class SkillReplaceRecord(
+        val petId: Int,
+        val skill: SkillReplaceSkill?,
+        val skinId: Int,
+    )
+
+    fun parseSkillReplaceBytes(raw: ByteArray): List<SkillReplaceRecord> {
+        if (raw.size < 6 || raw[0].toInt() == 0 || raw[1].toInt() == 0) return emptyList()
+        val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        var p = 2
+        val cnt = bb.getInt(p); p += 4
+        val out = ArrayList<SkillReplaceRecord>(cnt)
+        for (i in 0 until cnt) {
+            val petId = bb.getInt(p); p += 4
+            val hasSk = (raw[p++].toInt() and 0xFF) != 0
+            val sk = if (hasSk) {
+                val alen = bb.getShort(p).toInt() and 0xFFFF; p += 2
+                val act = String(raw, p, alen, Charsets.UTF_8); p += alen
+                val sid = bb.getInt(p); val rid = bb.getInt(p + 4); p += 8
+                SkillReplaceSkill(act, sid, rid)
+            } else null
+            val skinId = bb.getInt(p); p += 4
+            out.add(SkillReplaceRecord(petId, sk, skinId))
+        }
+        require(p == raw.size) { "PetFightSkinSkillReplace.bytes 对齐失败: $p != ${raw.size}" }
+        return out
+    }
+
+    fun buildSkillReplaceBytes(records: List<SkillReplaceRecord>): ByteArray {
+        val out = ByteArrayOutputStream(records.size * 24 + 16)
+        val tmp4 = ByteArray(4)
+        val bb4 = ByteBuffer.wrap(tmp4).order(ByteOrder.LITTLE_ENDIAN)
+        fun wInt(v: Int) { bb4.putInt(0, v); out.write(tmp4) }
+        out.write(1); out.write(1)
+        wInt(records.size)
+        for (r in records) {
+            wInt(r.petId)
+            val sk = r.skill
+            if (sk != null) {
+                out.write(1)
+                val ab = sk.action.toByteArray(Charsets.UTF_8)
+                out.write(ab.size and 0xFF); out.write((ab.size ushr 8) and 0xFF)
+                out.write(ab)
+                wInt(sk.id); wInt(sk.replaceId)
+            } else {
+                out.write(0)
+            }
+            wInt(r.skinId)
+        }
+        return out.toByteArray()
+    }
 }

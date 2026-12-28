@@ -1714,12 +1714,16 @@ class ModesEngine(
         }
         val mintmarkRecs = list.filter { it.kind == "style_mintmark_rarity" }
         val dynBindRecs = list.filter { it.kind == "style_dynamic_bind" }
+        val signboardRecs = list.filter { it.kind == "style_signboard_voice" }
+        val skillVoiceRecs = list.filter { it.kind == "style_pet_skill_voice" }
 
         val lm = skinEngine.loadManifest(ModesTables.CONFIG_PKG)
         val b = lm.parsed.bundles.firstOrNull() ?: return
         val existingOrig = list.flatMap { it.bundles }.firstOrNull { it.pkg == ModesTables.CONFIG_PKG && it.bundleName == b.name }
 
-        if (diyRecs.isEmpty() && dlgRec == null && playerCfgRecs.isEmpty() && mintmarkRecs.isEmpty() && dynBindRecs.isEmpty()) {
+        if (diyRecs.isEmpty() && dlgRec == null && playerCfgRecs.isEmpty() && mintmarkRecs.isEmpty() &&
+            dynBindRecs.isEmpty() && signboardRecs.isEmpty() && skillVoiceRecs.isEmpty()
+        ) {
             if (existingOrig != null) {
                 skinEngine.commitManifestRebuilt(
                     lm,
@@ -1738,7 +1742,10 @@ class ModesEngine(
         val unpacked = UnityFsBundle.unpack(baseBytes)
         val existingTables = UnityFsBundle.readAllTextAssets(
             unpacked,
-            setOf("somuamodelconfig", "autocardplayer", "autocardvideo", "mintmark", "profilephoto"),
+            setOf(
+                "somuamodelconfig", "autocardplayer", "autocardvideo",
+                "mintmark", "profilephoto", "signboard", "petfightskinskillreplace",
+            ),
         )
         val overrides = LinkedHashMap<String, ByteArray>()
 
@@ -1874,6 +1881,60 @@ class ModesEngine(
             }
         }
 
+        // 7) Signboard.bytes: Main-screen lobby voice & custom bubble dialogue
+        if (signboardRecs.isNotEmpty()) {
+            val sbRaw = existingTables.entries.firstOrNull { it.key.equals("Signboard", ignoreCase = true) }?.value
+            if (sbRaw != null) {
+                val items = StyleTables.parseSignboardBytes(sbRaw).toMutableList()
+                var nextId = (items.maxOfOrNull { it.id } ?: 1000) + 1
+                for (r in signboardRecs) {
+                    val p = JSONObject(r.paramsJson)
+                    val monId = p.optInt("petId", 0)
+                    val text = p.optString("bubbleText", "")
+                    val voiceId = p.optString("voiceId", "")
+                    if (monId <= 0) continue
+                    val recId = p.optInt("recId", 0).takeIf { it > 0 } ?: nextId++
+                    items.removeAll { it.id == recId }
+                    items.add(
+                        StyleTables.SignboardRecord(
+                            id = recId,
+                            monId = monId,
+                            content = text.ifBlank { "……" },
+                            voice = voiceId,
+                            x = 260,
+                            y = 160,
+                        )
+                    )
+                }
+                overrides["Signboard"] = StyleTables.buildSignboardBytes(items)
+            }
+        }
+
+        // 8) PetFightSkinSkillReplace.bytes: Skill 5-slot voice routing
+        if (skillVoiceRecs.isNotEmpty()) {
+            val srRaw = existingTables.entries.firstOrNull { it.key.equals("PetFightSkinSkillReplace", ignoreCase = true) }?.value
+            if (srRaw != null) {
+                val items = StyleTables.parseSkillReplaceBytes(srRaw).toMutableList()
+                for (r in skillVoiceRecs) {
+                    val p = JSONObject(r.paramsJson)
+                    val pid = p.optInt("petId", 0)
+                    val sid = p.optInt("skillId", 0)
+                    val vsid = p.optInt("virtualSkillId", 0)
+                    val act = p.optString("actionName", "")
+                    if (pid <= 0 || sid <= 0 || vsid <= 0) continue
+                    items.removeAll { it.petId == pid && it.skill?.id == sid }
+                    items.add(
+                        StyleTables.SkillReplaceRecord(
+                            petId = pid,
+                            skill = StyleTables.SkillReplaceSkill(action = act, id = sid, replaceId = vsid),
+                            skinId = if (pid >= 1_400_000) pid else 0,
+                        )
+                    )
+                }
+                overrides["PetFightSkinSkillReplace"] = StyleTables.buildSkillReplaceBytes(items)
+            }
+        }
+
         if (overrides.isEmpty()) return
         UnityFsBundle.replaceTextAssetsInBundle(unpacked, overrides)
         val patched = UnityFsBundle.pack(unpacked)
@@ -1884,7 +1945,9 @@ class ModesEngine(
         val updated = list.map { r ->
             if (r.kind == "sumo_dialogues" || r.kind == "style_mintmark_rarity" || r.kind == "style_dynamic_bind") {
                 r.copy(bundles = listOf(mb))
-            } else if (r.kind == "sumo_diy" || r.kind == "ac_player" || r.kind == "lh_diy") {
+            } else if (r.kind == "sumo_diy" || r.kind == "ac_player" || r.kind == "lh_diy" ||
+                r.kind == "style_signboard_voice" || r.kind == "style_pet_skill_voice"
+            ) {
                 val others = r.bundles.filterNot { it.pkg == ModesTables.CONFIG_PKG }
                 r.copy(bundles = others + mb)
             } else r
@@ -2830,7 +2893,7 @@ class ModesEngine(
                 val bn = JSONObject(target.paramsJson).optString("bundleName", "")
                 if (bn.isNotEmpty()) reconcileStyleAtlasBundle(bn, log)
             }
-            "style_battle_scene", "style_bgm" -> {
+            "style_battle_scene", "style_bgm", "style_battle_result" -> {
                 val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
                 val bUpds = LinkedHashMap<String, Triple<String, String, Long>>()
                 for (b in target.bundles) {
@@ -2839,6 +2902,29 @@ class ModesEngine(
                     }
                 }
                 if (bUpds.isNotEmpty()) skinEngine.commitManifestRebuilt(lm, bundleUpdates = bUpds)
+            }
+            "style_pet_entrance_voice" -> {
+                val lm = skinEngine.loadManifest(AndroidSkinEngine.PET_PKG)
+                val bUpds = LinkedHashMap<String, Triple<String, String, Long>>()
+                for (b in target.bundles) {
+                    if (b.pkg == AndroidSkinEngine.PET_PKG && b.origFhash.isNotEmpty()) {
+                        bUpds[b.bundleName] = Triple(b.origFhash, b.origFcrc, b.origFsize)
+                    }
+                }
+                if (bUpds.isNotEmpty()) skinEngine.commitManifestRebuilt(lm, bundleUpdates = bUpds)
+            }
+            "style_signboard_voice", "style_pet_skill_voice" -> {
+                val virtBundles = target.bundles.filter { it.isVirtual && it.pkg == ModesTables.DEFAULT_PKG }
+                if (virtBundles.isNotEmpty()) {
+                    val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+                    skinEngine.commitManifestRebuilt(
+                        lm,
+                        bundleUpdates = emptyMap(),
+                        removeAssetPathsLower = virtBundles.flatMap { it.addedAssets }.map { it.lowercase() }.toSet(),
+                        removeBundleNames = virtBundles.map { it.bundleName }.toSet(),
+                    )
+                }
+                reconcileConfigPackage(log)
             }
             "style_lobby_bg" -> {
                 reconcileLobbyBgBundle(log)
@@ -3307,6 +3393,7 @@ class ModesEngine(
         itemName: String,
         targetSpineKey: String,
         targetSpineLabel: String,
+        syncCover: Boolean = true,
         log: (String) -> Unit = {},
     ): String = synchronized(lock) {
         val catLabel = when (category) {
@@ -3334,8 +3421,53 @@ class ModesEngine(
             )
         )
         reconcileConfigPackage(log)
-        log("[动态装扮] 已将「$itemName」升级为官方动态 Spine：$targetSpineLabel ($targetSpineKey)")
-        "已将「$itemName」升级为「$targetSpineLabel」！"
+
+        // Sync static selector thumbnail/cover (e.g. expression picker bar, namecard/avatar/frame list)
+        // so both the picker bar AND the sent/displayed dynamic Spine match!
+        val srcIcon = StyleTables.OFFICIAL_DYNAMIC_SPINES
+            .firstOrNull { it.category == category && it.spineKey == targetSpineKey }
+            ?.sourceIconId
+            .orEmpty()
+        var syncedCover = false
+        if (syncCover && srcIcon.isNotEmpty() && srcIcon != iconId) {
+            try {
+                val lmDef = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+                val srcRgba = when (category) {
+                    "namecard" -> {
+                        val (_, cardBytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lmDef, "art_ui_namecard_cardbg_$srcIcon", log)
+                        StyleBundlePatcher.extractSpriteOrTextureRgba(cardBytes, srcIcon)
+                    }
+                    "avatar_head" -> {
+                        val (_, bytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lmDef, StyleTables.AVATAR_HEAD_BUNDLE, log)
+                        StyleBundlePatcher.extractSpriteOrTextureRgba(bytes, srcIcon)
+                    }
+                    "avatar_frame" -> {
+                        val (_, bytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lmDef, StyleTables.AVATAR_FRAME_BUNDLE, log)
+                        StyleBundlePatcher.extractSpriteOrTextureRgba(bytes, srcIcon)
+                    }
+                    "emoji" -> {
+                        val (_, bytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lmDef, StyleTables.EXPRESSION_BUNDLE, log)
+                        StyleBundlePatcher.extractSpriteOrTextureRgba(bytes, srcIcon)
+                    }
+                    else -> null
+                }
+                if (srcRgba != null) {
+                    val srcBmp = rgbaImageToBitmap(srcRgba)
+                    try {
+                        replaceProfileItemImage(category, iconId, itemName, srcBmp, log)
+                        syncedCover = true
+                    } finally {
+                        if (!srcBmp.isRecycled) srcBmp.recycle()
+                    }
+                }
+            } catch (e: Throwable) {
+                log("[动态装扮] 静态选择栏封面同步跳过（动态效果已生效）：${e.message}")
+            }
+        }
+
+        clearPreviewCache()
+        log("[动态装扮] 已将「$itemName」升级为官方动态 Spine：$targetSpineLabel ($targetSpineKey)" + if (syncedCover) "（已同步选择栏图标）" else "")
+        "已将「$itemName」升级为「$targetSpineLabel」" + if (syncedCover) "（已同步选择栏图标）！" else "！"
     }
 
     fun replaceProfileItemImage(
@@ -3896,6 +4028,35 @@ class ModesEngine(
                 )
                 saveActiveModes(refreshed.map { if (it.id == r.id) it.copy(bundles = listOf(mb)) else it })
             }
+            "style_battle_result" -> {
+                val layObj = JSONObject(p.optString("layoutJson", "{}"))
+                val lay = BattleResultPatcher.layoutFromJson(layObj)
+                applyBattleResultLayout(lay, log = log)
+            }
+            "style_signboard_voice" -> {
+                val pid = p.optInt("petId", 0)
+                val petName = p.optString("petName", "#$pid")
+                val bubble = p.optString("bubbleText", "")
+                val audioPath = p.optString("audioPath", "")
+                val audioFile = audioPath.takeIf { it.isNotEmpty() }?.let { File(it) }?.takeIf { it.isFile }
+                applySignboardVoice(pid, petName, bubble, audioFile, existingRecId = p.optInt("recId", 0), log = log)
+            }
+            "style_pet_entrance_voice" -> {
+                val pid = p.optInt("petId", 0)
+                val petName = p.optString("petName", "#$pid")
+                val audioFile = File(p.optString("audioPath", ""))
+                if (!audioFile.isFile) throw IllegalStateException("出场语音缓存文件已丢失，请重新选音频注入")
+                applyPetEntranceVoice(pid, petName, audioFile, p.optBoolean("battleOnlyGate", true), log)
+            }
+            "style_pet_skill_voice" -> {
+                val pid = p.optInt("petId", 0)
+                val petName = p.optString("petName", "#$pid")
+                val sid = p.optInt("skillId", 0)
+                val sname = p.optString("skillName", "#$sid")
+                val audioFile = File(p.optString("audioPath", ""))
+                if (!audioFile.isFile) throw IllegalStateException("技能语音缓存文件已丢失，请重新选音频注入")
+                applyPetSkillVoice(pid, petName, sid, sname, audioFile, p.optDouble("speedGuard", 2.0).toFloat(), log)
+            }
             else -> throw IllegalStateException("暂不支持重载类型：${r.kind}")
         }
         clearPreviewCache()
@@ -4029,5 +4190,693 @@ class ModesEngine(
         clearPreviewCache()
         log("[全部还原] 已恢复全部 ${list.size} 项苏摩/群星牌修改至官方状态")
         "已还原全部 ${list.size} 项苏摩 / 群星牌修改"
+    }
+
+    // =========================================================================
+    // 10. Android v1.8.0: Battle Result Presets/ZIP, Pet Art (Half/Body),
+    //     Exclusive Battle HeadFrames & SignBuffs, 5-Slot Voice & Signboard Studio
+    // =========================================================================
+
+    private fun loadOverlayRgbaFromPath(rawPath: String): StyleBundlePatcher.RgbaImage? {
+        val p = rawPath.trim()
+        if (p.isEmpty()) return null
+        val bmp = if (p.startsWith(BattleResultPatcher.BUILTIN_PREFIX)) {
+            val fn = p.removePrefix(BattleResultPatcher.BUILTIN_PREFIX).substringAfterLast('/')
+            context.assets.open("battle_result_presets/$fn").use { BitmapFactory.decodeStream(it) }
+        } else {
+            val f = File(p)
+            if (!f.isFile) null else BitmapFactory.decodeFile(f.absolutePath)
+        } ?: return null
+        return try {
+            bitmapToRgbaImage(bmp)
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
+    fun applyBattleResultLayout(
+        layout: BattleResultPatcher.LayoutCfg,
+        overrideOverlayPngBytes: ByteArray? = null,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val finalLayout = if (overrideOverlayPngBytes != null) {
+            val outF = File(customAssetsDir, "bresult_ov_${System.currentTimeMillis()}.png").apply {
+                writeBytes(overrideOverlayPngBytes)
+            }
+            layout.copy(overlayPath = outF.absolutePath)
+        } else {
+            layout
+        }
+        val ovRgba = loadOverlayRgbaFromPath(finalLayout.overlayPath)
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val (b, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, BattleResultPatcher.RESULT_BUNDLE, log)
+        val patched = BattleResultPatcher.patchBattleResultBundle(pristine, finalLayout, ovRgba)
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patched)
+        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(b.name to Triple(nh, nc, ns)))
+
+        val existing = loadActiveModes().firstOrNull { it.id == "style_bresult::pve" }
+        val origMb = existing?.bundles?.firstOrNull { it.bundleName == b.name }
+        val mb = ModeBundleRecord(
+            ModesTables.DEFAULT_PKG, b.name,
+            origMb?.origFhash ?: b.fhash, origMb?.origFcrc ?: b.fcrc, origMb?.origFsize ?: b.fsize,
+            nh, nc, ns,
+        )
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_bresult::pve",
+                domain = "style",
+                kind = "style_battle_result",
+                targetKey = "pve",
+                label = "战斗结算排版：${finalLayout.name}",
+                detail = if (ovRgba != null) "含 1080p 真透明前景框 · 6 槽自定义" else "6 槽无框自定义版式",
+                paramsJson = JSONObject().apply {
+                    put("presetId", finalLayout.id)
+                    put("layoutJson", finalLayout.toJson().toString())
+                }.toString(),
+                bundles = listOf(mb),
+                timestamp = nowStr(),
+            )
+        )
+        log("[战斗结算] 已写入结算版式「${finalLayout.name}」")
+        "已生效战斗结算版式「${finalLayout.name}」（重启游戏生效）"
+    }
+
+    fun applyBattleResultPreset(presetId: String, log: (String) -> Unit = {}): String {
+        val preset = BattleResultPatcher.builtinPresets().firstOrNull { it.id == presetId }
+            ?: throw IllegalArgumentException("未找到内置结算预设：$presetId")
+        return applyBattleResultLayout(preset, log = log)
+    }
+
+    fun importAndApplyBattleResultZip(zipUri: Uri, log: (String) -> Unit = {}): String {
+        val zipBytes = context.contentResolver.openInputStream(zipUri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("无法读取所选模板压缩包")
+        val imported = BattleResultPatcher.parseTemplateZip(zipBytes)
+        return applyBattleResultLayout(imported.layout, overrideOverlayPngBytes = imported.overlayPngBytes, log = log)
+    }
+
+    // ---- Pet Half & Body Art Catalog & Patcher ----
+    data class PetArtItem(
+        val pid: String,
+        val name: String,
+        val hasHalf: Boolean,
+        val hasBody: Boolean,
+        val halfBundle: String,
+        val bodyBundle: String,
+        val modifiedHalf: Boolean,
+        val modifiedBody: Boolean,
+    )
+
+    fun listPetArtItems(query: String = "", limit: Int = 80): List<PetArtItem> {
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val halfBundles = HashMap<Int, String>()
+        val bodyBundles = HashMap<Int, String>()
+        for (b in lm.parsed.bundles) {
+            val low = b.name.lowercase()
+            if (low.contains(StyleTables.PET_HALF_BUNDLE_PREFIX)) {
+                halfBundles[b.index] = b.name
+            } else if (low.contains(StyleTables.PET_BODY_BUNDLE_PREFIX)) {
+                bodyBundles[b.index] = b.name
+            }
+        }
+        val halfMap = HashMap<String, String>()
+        val bodyMap = HashMap<String, String>()
+        for ((ap, bid) in lm.parsed.assets) {
+            val hb = halfBundles[bid]
+            val bb = bodyBundles[bid]
+            if (hb == null && bb == null) continue
+            val low = ap.lowercase()
+            val stem = low.substringAfterLast('/').substringBeforeLast('.')
+            if (stem.isEmpty() || !stem.all { it.isDigit() }) continue
+            if (hb != null && low.contains("/pet/half/")) halfMap[stem] = hb
+            else if (bb != null && low.contains("/pet/body/")) bodyMap[stem] = bb
+        }
+        val active = loadActiveModes()
+        val modHalf = active.filter { it.id.startsWith("style_img::pet_half::") }.map { it.targetKey }.toSet()
+        val modBody = active.filter { it.id.startsWith("style_img::pet_body::") }.map { it.targetKey }.toSet()
+        val q = query.trim().lowercase()
+        val allPids = (halfMap.keys + bodyMap.keys).sortedByDescending { it.toLongOrNull() ?: 0L }
+        val out = ArrayList<PetArtItem>(limit)
+        for (pid in allPids) {
+            val nm = skinEngine.getPetName(pid).takeIf { !it.startsWith("#") } ?: "精灵 #$pid"
+            if (q.isNotEmpty() && !pid.contains(q) && !nm.lowercase().contains(q)) continue
+            out.add(
+                PetArtItem(
+                    pid = pid,
+                    name = nm,
+                    hasHalf = halfMap.containsKey(pid),
+                    hasBody = bodyMap.containsKey(pid),
+                    halfBundle = halfMap[pid].orEmpty(),
+                    bodyBundle = bodyMap[pid].orEmpty(),
+                    modifiedHalf = pid in modHalf,
+                    modifiedBody = pid in modBody,
+                )
+            )
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    fun loadPetArtPreview(artKind: String, pid: String, bundleName: String): Bitmap? {
+        if (bundleName.isEmpty()) return null
+        val cacheKey = "petart_${artKind}_$pid"
+        previewCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
+        return try {
+            val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+            val b = lm.parsed.bundleByName[bundleName] ?: return null
+            val raw = skinEngine.readBundleBytesOrApk(ModesTables.DEFAULT_PKG, b.fhash) ?: return null
+            val rgba = StyleBundlePatcher.extractSpriteOrTextureRgba(raw, pid)
+            val bmp = rgbaImageToBitmap(rgba)
+            previewCache.put(cacheKey, bmp)
+            bmp
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun replacePetArt(
+        artKind: String, // "pet_half" | "pet_body"
+        pid: String,
+        petName: String,
+        bundleName: String,
+        bitmap: Bitmap,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val kindCn = if (artKind == "pet_half") "半身像" else "全身立绘"
+        val f = saveCustomPngFile("style_${artKind}_$pid", bitmap)
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_img::${artKind}::$pid",
+                domain = "style",
+                kind = "style_atlas_img",
+                targetKey = pid,
+                label = "精灵$kindCn：$petName (#$pid)",
+                detail = "自定义$kindCn（结算优先展示）",
+                paramsJson = JSONObject().apply {
+                    put("category", artKind)
+                    put("bundleName", bundleName)
+                    put("itemName", pid)
+                    put("pngPath", f.absolutePath)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileStyleAtlasBundle(bundleName, log)
+        clearPreviewCache()
+        log("[精灵立绘] 已替换 #$pid $petName $kindCn")
+        "已替换「$petName」$kindCn！"
+    }
+
+    fun swapPetArtOfficial(
+        artKind: String,
+        targetPid: String,
+        targetName: String,
+        targetBundle: String,
+        sourcePid: String,
+        sourceName: String,
+        sourceBundle: String,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val (_, srcRaw) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, sourceBundle, log)
+        val srcRgba = StyleBundlePatcher.extractSpriteOrTextureRgba(srcRaw, sourcePid)
+        val bmp = rgbaImageToBitmap(srcRgba)
+        try {
+            val msg = replacePetArt(artKind, targetPid, targetName, targetBundle, bmp, log)
+            val id = "style_img::${artKind}::$targetPid"
+            saveActiveModes(
+                loadActiveModes().map { r ->
+                    if (r.id == id) r.copy(detail = "🔄 官方立绘互换 ← $sourceName (#$sourcePid)") else r
+                }
+            )
+            msg + " ← $sourceName"
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
+    // ---- Battle Exclusive HeadFrames & SignBuffs Catalog & Patcher ----
+    data class BattleFxItem(
+        val kind: String, // "headframe" | "signbuff"
+        val bundleName: String,
+        val spriteName: String,
+        val title: String,
+        val petNames: String,
+        val desc: String,
+        val modified: Boolean,
+    )
+
+    fun listBattleFxItems(kind: String, query: String = "", limit: Int = 80): List<BattleFxItem> {
+        val bundleName = if (kind == "headframe") StyleTables.BATTLE_HEADFRAME_BUNDLE else StyleTables.BATTLE_SIGNBUFF_BUNDLE
+        val lmDef = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val b = lmDef.parsed.bundleByName[bundleName] ?: return emptyList()
+        val raw = skinEngine.readBundleBytesOrApk(ModesTables.DEFAULT_PKG, b.fhash) ?: return emptyList()
+        val sprites = StyleBundlePatcher.listSpritesInBundle(raw)
+
+        // Enrich from ConfigPackage signIcon_fight + effectIcon
+        val signById = HashMap<Int, StyleTables.SignIconRecord>()
+        val petNamesBySignId = HashMap<Int, LinkedHashSet<String>>()
+        try {
+            val lmCfg = skinEngine.loadManifest(ModesTables.CONFIG_PKG)
+            val cb = lmCfg.parsed.bundles.firstOrNull()
+            val cRaw = cb?.let { skinEngine.readBundleBytesOrApk(ModesTables.CONFIG_PKG, it.fhash) }
+            if (cRaw != null) {
+                val tbls = UnityFsBundle.readAllTextAssets(UnityFsBundle.unpack(cRaw), setOf("signicon_fight", "effecticon"))
+                tbls.entries.firstOrNull { it.key.equals("signIcon_fight", ignoreCase = true) }?.value?.let {
+                    signById.putAll(StyleTables.parseSignIconFightBytes(it))
+                }
+                val eiList = tbls.entries.firstOrNull { it.key.equals("effectIcon", ignoreCase = true) }?.value?.let {
+                    StyleTables.parseEffectIconBytes(it)
+                } ?: emptyList()
+                for ((rid, rec) in signById) {
+                    val set = petNamesBySignId.getOrPut(rid) { LinkedHashSet() }
+                    for (pid in rec.directPids) set.add(skinEngine.getPetName(pid.toString()))
+                    if (set.isEmpty() && rec.name.length >= 2) {
+                        for (ei in eiList) {
+                            if (ei.tags.any { it == rec.name } || ei.title == rec.name) {
+                                ei.petIds.take(4).forEach { pid -> set.add(skinEngine.getPetName(pid.toString())) }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
+
+        val activeIds = loadActiveModes().filter { it.id.startsWith("style_img::bfx_${kind}::") }.map { it.targetKey }.toSet()
+        val q = query.trim().lowercase()
+        val out = ArrayList<BattleFxItem>(limit)
+        for (sp in sprites) {
+            val numMatch = Regex("(\\d+)").find(sp.name)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val rec = numMatch?.let { signById[it] }
+            val pNames = numMatch?.let { petNamesBySignId[it]?.take(4)?.joinToString(" / ") }.orEmpty()
+            val title = rec?.name?.let { "$it (${sp.name})" } ?: sp.name
+            val desc = rec?.des.orEmpty()
+            if (q.isNotEmpty()) {
+                val hay = "${sp.name} $title $pNames $desc".lowercase()
+                if (!hay.contains(q)) continue
+            }
+            out.add(
+                BattleFxItem(
+                    kind = kind,
+                    bundleName = bundleName,
+                    spriteName = sp.name,
+                    title = title,
+                    petNames = pNames,
+                    desc = desc,
+                    modified = sp.name in activeIds,
+                )
+            )
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    fun loadBattleFxPreview(bundleName: String, spriteName: String): Bitmap? {
+        val key = "bfx_${bundleName}_$spriteName"
+        previewCache.get(key)?.let { if (!it.isRecycled) return it }
+        return try {
+            val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+            val b = lm.parsed.bundleByName[bundleName] ?: return null
+            val raw = skinEngine.readBundleBytesOrApk(ModesTables.DEFAULT_PKG, b.fhash) ?: return null
+            val rgba = StyleBundlePatcher.extractSpriteOrTextureRgba(raw, spriteName)
+            val bmp = rgbaImageToBitmap(rgba)
+            previewCache.put(key, bmp)
+            bmp
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun replaceBattleFxSprite(
+        kind: String,
+        bundleName: String,
+        spriteName: String,
+        title: String,
+        bitmap: Bitmap,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val f = saveCustomPngFile("style_bfx_${kind}_$spriteName", bitmap)
+        val kindCn = if (kind == "headframe") "专属战斗头像框" else "专属印记图标"
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_img::bfx_${kind}::$spriteName",
+                domain = "style",
+                kind = "style_atlas_img",
+                targetKey = spriteName,
+                label = "$kindCn：$title",
+                detail = "自定义替换 ($spriteName)",
+                paramsJson = JSONObject().apply {
+                    put("category", "bfx_$kind")
+                    put("bundleName", bundleName)
+                    put("itemName", spriteName)
+                    put("pngPath", f.absolutePath)
+                }.toString(),
+                bundles = emptyList(),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileStyleAtlasBundle(bundleName, log)
+        clearPreviewCache()
+        log("[战斗图标] 已替换 $kindCn $title")
+        "已替换「$title」！"
+    }
+
+    // ---- Signboard (Main-Screen Lobby Voice & Bubble Text) & 5-Slot Pet Voice Studio ----
+    data class SignboardItemView(
+        val id: Int,
+        val petId: Int,
+        val petName: String,
+        val content: String,
+        val voice: String,
+        val isCustom: Boolean,
+    )
+
+    fun listSignboardEntries(query: String = ""): List<SignboardItemView> {
+        val lm = skinEngine.loadManifest(ModesTables.CONFIG_PKG)
+        val b = lm.parsed.bundles.firstOrNull() ?: return emptyList()
+        val raw = skinEngine.readBundleBytesOrApk(ModesTables.CONFIG_PKG, b.fhash) ?: return emptyList()
+        val sbRaw = UnityFsBundle.readAllTextAssets(UnityFsBundle.unpack(raw), setOf("signboard"))
+            .entries.firstOrNull { it.key.equals("Signboard", ignoreCase = true) }?.value ?: return emptyList()
+        val rows = StyleTables.parseSignboardBytes(sbRaw)
+        val customIds = loadActiveModes().filter { it.kind == "style_signboard_voice" }
+            .mapNotNull { runCatching { JSONObject(it.paramsJson).optInt("recId", 0) }.getOrNull() }.toSet()
+        val q = query.trim().lowercase()
+        return rows.map { r ->
+            val nm = skinEngine.getPetName(r.monId.toString()).takeIf { !it.startsWith("#") } ?: "精灵 #${r.monId}"
+            SignboardItemView(r.id, r.monId, nm, r.content, r.voice, r.id in customIds)
+        }.filter {
+            q.isEmpty() || it.petName.lowercase().contains(q) || it.petId.toString().contains(q) || it.content.lowercase().contains(q)
+        }.reversed()
+    }
+
+    private fun copyUriToCustomAudio(uri: Uri, prefix: String): File {
+        val out = File(customAssetsDir, "${prefix}_${System.currentTimeMillis()}.aud")
+        context.contentResolver.openInputStream(uri)?.use { inp ->
+            out.outputStream().use { inp.copyTo(it) }
+        } ?: throw IllegalStateException("无法读取所选音频文件")
+        return out
+    }
+
+    fun applySignboardVoiceFromUri(
+        petId: Int,
+        petName: String,
+        bubbleText: String,
+        audioUri: Uri?,
+        log: (String) -> Unit = {},
+    ): String {
+        val audioFile = audioUri?.let { copyUriToCustomAudio(it, "signboard_$petId") }
+        return applySignboardVoice(petId, petName, bubbleText, audioFile, existingRecId = 0, log = log)
+    }
+
+    fun applySignboardVoice(
+        petId: Int,
+        petName: String,
+        bubbleText: String,
+        audioFile: File?,
+        existingRecId: Int = 0,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        require(petId > 0) { "请选择有效的精灵" }
+        val recId = if (existingRecId > 0) existingRecId else (800000 + (petId % 90000))
+        val voiceId = if (audioFile != null && audioFile.isFile) "seerskin_sb_${petId}_$recId" else ""
+        val extraBundles = ArrayList<ModeBundleRecord>()
+
+        if (audioFile != null && audioFile.isFile) {
+            val (pcm, sr, ch) = decodeAudioFileToPcm16(audioFile)
+            val lmDef = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+            val tplName = if (lmDef.parsed.bundleByName.containsKey(StyleTables.PETSPEAKER_TEMPLATE_BUNDLE)) {
+                StyleTables.PETSPEAKER_TEMPLATE_BUNDLE
+            } else {
+                lmDef.parsed.bundles.firstOrNull { it.name.startsWith("game_audios_bgm_") }?.name
+                    ?: throw IllegalStateException("未找到可用的 AudioClip 模板包")
+            }
+            val (_, tplBytes) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lmDef, tplName, log)
+            val built = VoiceStudioPatcher.buildVirtualPetSpeakerBundle(tplBytes, voiceId, pcm, sr, ch)
+            val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, built.bundleBytes)
+            val existingB = lmDef.parsed.bundleByName[built.bundleName]
+            val rmAssets = if (lmDef.parsed.assets.any { it.first.equals(built.assetPath, ignoreCase = true) }) {
+                setOf(built.assetPath.lowercase())
+            } else emptySet()
+            if (existingB != null) {
+                skinEngine.commitManifestRebuilt(
+                    lmDef,
+                    bundleUpdates = mapOf(built.bundleName to Triple(nh, nc, ns)),
+                    removeAssetPathsLower = rmAssets,
+                    extraAssets = listOf(YooManifest.AssetRecord("", built.assetPath, "", existingB.index, IntArray(0))),
+                )
+            } else {
+                val bIdx = lmDef.parsed.bundles.size
+                skinEngine.commitManifestRebuilt(
+                    lmDef,
+                    bundleUpdates = emptyMap(),
+                    removeAssetPathsLower = rmAssets,
+                    extraBundles = listOf(
+                        YooManifest.BundleRecord(
+                            index = bIdx, name = built.bundleName, unityCrc = 0,
+                            fhash = nh, fcrc = nc, fsize = ns, isRaw = false, loadMethod = 0,
+                            tags = emptyList(), refIds = IntArray(0),
+                            off = 0, fhashOff = 0, fcrcOff = 0, fsizeOff = 0,
+                        )
+                    ),
+                    extraAssets = listOf(YooManifest.AssetRecord("", built.assetPath, "", bIdx, IntArray(0))),
+                )
+            }
+            extraBundles.add(
+                ModeBundleRecord(
+                    pkg = ModesTables.DEFAULT_PKG,
+                    bundleName = built.bundleName,
+                    origFhash = "", origFcrc = "", origFsize = 0L,
+                    newFhash = nh, newFcrc = nc, newFsize = ns,
+                    isVirtual = true,
+                    addedAssets = listOf(built.assetPath),
+                )
+            )
+        }
+
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_signboard::$petId",
+                domain = "style",
+                kind = "style_signboard_voice",
+                targetKey = petId.toString(),
+                label = "看板语音：$petName (#$petId)",
+                detail = (if (voiceId.isNotEmpty()) "🗣️ 自定义语音 · " else "💬 气泡台词 · ") + bubbleText.take(26),
+                paramsJson = JSONObject().apply {
+                    put("petId", petId)
+                    put("petName", petName)
+                    put("recId", recId)
+                    put("bubbleText", bubbleText)
+                    put("voiceId", voiceId)
+                    put("audioPath", audioFile?.absolutePath ?: "")
+                }.toString(),
+                bundles = extraBundles,
+                timestamp = nowStr(),
+            )
+        )
+        reconcileConfigPackage(log)
+        log("[看板语音] 已为 #$petId $petName 写入看板台词" + if (voiceId.isNotEmpty()) "与语音" else "")
+        "已写入「$petName」主界面看板" + if (voiceId.isNotEmpty()) "台词与语音！" else "台词！"
+    }
+
+    private fun loadAudioSourceAndClipTemplates(log: (String) -> Unit): Pair<
+        Pair<VoiceStudioPatcher.RawSerializedTypeBlob, MutableMap<String, Any?>>,
+        Pair<VoiceStudioPatcher.RawSerializedTypeBlob, MutableMap<String, Any?>>,
+    > {
+        val lmDef = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        // Official AudioSource (82) lives in `game_scenes_map_2168` and AudioClip (83) in `game_audios_cv_petspeaker`
+        // (auto-fetches from official Android CDN if not yet cached locally!)
+        val asRaw = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lmDef, "game_scenes_map_2168", log).second
+        val acRaw = readPristineBundleBytes(
+            ModesTables.DEFAULT_PKG,
+            lmDef,
+            if (lmDef.parsed.bundleByName.containsKey(StyleTables.PETSPEAKER_TEMPLATE_BUNDLE)) {
+                StyleTables.PETSPEAKER_TEMPLATE_BUNDLE
+            } else {
+                lmDef.parsed.bundles.firstOrNull { it.name.startsWith("game_audios_bgm_") }?.name
+                    ?: throw IllegalStateException("未找到可用的 AudioClip 模板包")
+            },
+            log,
+        ).second
+        val asTpl = VoiceStudioPatcher.extractTemplateFromBundle(asRaw, 82)
+        val acTpl = VoiceStudioPatcher.extractTemplateFromBundle(acRaw, 83)
+        return asTpl to acTpl
+    }
+
+    fun applyPetEntranceVoiceFromUri(
+        petId: Int,
+        petName: String,
+        audioUri: Uri,
+        battleOnlyGate: Boolean = true,
+        log: (String) -> Unit = {},
+    ): String {
+        val f = copyUriToCustomAudio(audioUri, "entrance_$petId")
+        return applyPetEntranceVoice(petId, petName, f, battleOnlyGate, log)
+    }
+
+    fun applyPetEntranceVoice(
+        petId: Int,
+        petName: String,
+        audioFile: File,
+        battleOnlyGate: Boolean = true,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val (pcm, sr, ch) = decodeAudioFileToPcm16(audioFile)
+        val (asTpl, acTpl) = loadAudioSourceAndClipTemplates(log)
+        val lmPet = skinEngine.loadManifest(AndroidSkinEngine.PET_PKG)
+        val bn = "ppets_$petId"
+        val (b, pristine) = readPristineBundleBytes(AndroidSkinEngine.PET_PKG, lmPet, bn, log)
+        val patched = VoiceStudioPatcher.injectAudioSourceIntoBundle(
+            targetBundleBytes = pristine,
+            asTemplate = asTpl,
+            acTemplate = acTpl,
+            pcmBytes = pcm,
+            sampleRate = sr,
+            channels = ch,
+            clipName = "seerskin_appear_voice",
+            volume = 1.0f,
+            battleOnlyGate = battleOnlyGate,
+        )
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(AndroidSkinEngine.PET_PKG, patched)
+        skinEngine.commitManifestRebuilt(lmPet, bundleUpdates = mapOf(bn to Triple(nh, nc, ns)))
+
+        val existing = loadActiveModes().firstOrNull { it.id == "style_voice_appear::$petId" }
+        val origMb = existing?.bundles?.firstOrNull { it.bundleName == bn }
+        val mb = ModeBundleRecord(
+            AndroidSkinEngine.PET_PKG, bn,
+            origMb?.origFhash ?: b.fhash, origMb?.origFcrc ?: b.fcrc, origMb?.origFsize ?: b.fsize,
+            nh, nc, ns,
+        )
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_voice_appear::$petId",
+                domain = "style",
+                kind = "style_pet_entrance_voice",
+                targetKey = petId.toString(),
+                label = "登场语音：$petName (#$petId)",
+                detail = if (battleOnlyGate) "🎙️ 3D 战斗门控（背包静音）" else "🎙️ 全场景登场触发",
+                paramsJson = JSONObject().apply {
+                    put("petId", petId)
+                    put("petName", petName)
+                    put("audioPath", audioFile.absolutePath)
+                    put("battleOnlyGate", battleOnlyGate)
+                }.toString(),
+                bundles = listOf(mb),
+                timestamp = nowStr(),
+            )
+        )
+        log("[登场语音] 已注入 #$petId $petName 原生 AudioSource")
+        "已为「$petName」注入登场语音！"
+    }
+
+    fun applyPetSkillVoiceFromUri(
+        petId: Int,
+        petName: String,
+        skillId: Int,
+        skillName: String,
+        audioUri: Uri,
+        speedGuard: Float = 2.0f,
+        log: (String) -> Unit = {},
+    ): String {
+        val f = copyUriToCustomAudio(audioUri, "skill_${petId}_$skillId")
+        return applyPetSkillVoice(petId, petName, skillId, skillName, f, speedGuard, log)
+    }
+
+    fun applyPetSkillVoice(
+        petId: Int,
+        petName: String,
+        skillId: Int,
+        skillName: String,
+        audioFile: File,
+        speedGuard: Float = 2.0f,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val (pcm, sr, ch) = decodeAudioFileToPcm16(audioFile)
+        val (asTpl, acTpl) = loadAudioSourceAndClipTemplates(log)
+        val lmPet = skinEngine.loadManifest(AndroidSkinEngine.PET_PKG)
+        // Borrow any small cached ppets_* bundle as clean FTRuntime skeleton
+        val skelBundle = lmPet.parsed.bundles
+            .filter { it.name.startsWith("ppets_") && it.fsize in 20_000L..2_500_000L }
+            .sortedBy { it.fsize }
+            .firstNotNullOfOrNull { cand ->
+                skinEngine.readBundleBytesOrApk(AndroidSkinEngine.PET_PKG, cand.fhash)
+            } ?: throw IllegalStateException("未找到可用的 ppets 基础骨架包")
+
+        val hashInt = ("${petId}_$skillId".hashCode() and 0x7FFFFFFF) % 900000
+        val vsid = 88000000 + hashInt
+        val built = VoiceStudioPatcher.buildVirtualSkillVoiceBundle(
+            ppetsSkeletonBundleBytes = skelBundle,
+            asTemplate = asTpl,
+            acTemplate = acTpl,
+            virtualSkillId = vsid,
+            pcmBytes = pcm,
+            sampleRate = sr,
+            channels = ch,
+            speedGuard = speedGuard,
+        )
+
+        val lmDef = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, built.bundleBytes)
+        val existingB = lmDef.parsed.bundleByName[built.bundleName]
+        val rmAssets = if (lmDef.parsed.assets.any { it.first.equals(built.assetPath, ignoreCase = true) }) {
+            setOf(built.assetPath.lowercase())
+        } else emptySet()
+        if (existingB != null) {
+            skinEngine.commitManifestRebuilt(
+                lmDef,
+                bundleUpdates = mapOf(built.bundleName to Triple(nh, nc, ns)),
+                removeAssetPathsLower = rmAssets,
+                extraAssets = listOf(YooManifest.AssetRecord("", built.assetPath, "", existingB.index, IntArray(0))),
+            )
+        } else {
+            val bIdx = lmDef.parsed.bundles.size
+            skinEngine.commitManifestRebuilt(
+                lmDef,
+                bundleUpdates = emptyMap(),
+                removeAssetPathsLower = rmAssets,
+                extraBundles = listOf(
+                    YooManifest.BundleRecord(
+                        index = bIdx, name = built.bundleName, unityCrc = 0,
+                        fhash = nh, fcrc = nc, fsize = ns, isRaw = false, loadMethod = 0,
+                        tags = emptyList(), refIds = IntArray(0),
+                        off = 0, fhashOff = 0, fcrcOff = 0, fsizeOff = 0,
+                    )
+                ),
+                extraAssets = listOf(YooManifest.AssetRecord("", built.assetPath, "", bIdx, IntArray(0))),
+            )
+        }
+
+        val vmb = ModeBundleRecord(
+            pkg = ModesTables.DEFAULT_PKG,
+            bundleName = built.bundleName,
+            origFhash = "", origFcrc = "", origFsize = 0L,
+            newFhash = nh, newFcrc = nc, newFsize = ns,
+            isVirtual = true,
+            addedAssets = listOf(built.assetPath),
+        )
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_voice_skill::${petId}::$skillId",
+                domain = "style",
+                kind = "style_pet_skill_voice",
+                targetKey = "${petId}_$skillId",
+                label = "技能配音：$petName · $skillName",
+                detail = "🎙️ 技能 #$skillId · ${speedGuard}x 倍速保护",
+                paramsJson = JSONObject().apply {
+                    put("petId", petId)
+                    put("petName", petName)
+                    put("skillId", skillId)
+                    put("skillName", skillName)
+                    put("virtualSkillId", vsid)
+                    put("actionName", "")
+                    put("audioPath", audioFile.absolutePath)
+                    put("speedGuard", speedGuard.toDouble())
+                }.toString(),
+                bundles = listOf(vmb),
+                timestamp = nowStr(),
+            )
+        )
+        reconcileConfigPackage(log)
+        log("[技能配音] 已为 #$petId $petName 技能「$skillName (#$skillId)」绑定语音")
+        "已为「$petName · $skillName」绑定技能语音！"
     }
 }

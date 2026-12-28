@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import math
@@ -30,6 +31,7 @@ from UnityPy.enums import TextureFormat
 from . import game_env as ge
 from . import littlehero_studio as lhs
 from . import skill_fx_studio as sfx
+from . import tier2_studio as t2
 from . import ui_atlas_patcher as uap
 from . import yoo_manifest as ym
 
@@ -40,6 +42,25 @@ CFG_PKG = "ConfigPackage"
 BATTLE_SCENE_BUNDLE = "game_scenes_scene_sc_pve"
 BATTLE_ENV_MAT_BUNDLE = "defaultpackage_share_assets_art_environmental_model_materials.bundle"
 BATTLE_ENV_TEX_BUNDLE = "defaultpackage_share_assets_art_environmental_texture.bundle"
+LOBBY_UI_BUNDLE = "game_ui_mainpanel"
+
+# Deterministic PathIDs for injected full-screen Lobby MP4 VideoPlayer node inside MainPanel.prefab
+_LOBBY_VID_PID_GO = 770010000000000101
+_LOBBY_VID_PID_RECT = 770010000000000102
+_LOBBY_VID_PID_CR = 770010000000000103
+_LOBBY_VID_PID_RAWIMG = 770010000000000104
+_LOBBY_VID_PID_VP = 770010000000000105
+_LOBBY_VID_PID_RT = 770010000000000106
+_LOBBY_VID_PID_VC = 770010000000000107
+_LOBBY_VID_ALL_PIDS = (
+    _LOBBY_VID_PID_GO,
+    _LOBBY_VID_PID_RECT,
+    _LOBBY_VID_PID_CR,
+    _LOBBY_VID_PID_RAWIMG,
+    _LOBBY_VID_PID_VP,
+    _LOBBY_VID_PID_RT,
+    _LOBBY_VID_PID_VC,
+)
 
 LogFn = Callable[[str], None]
 _LOCK = threading.RLock()
@@ -63,11 +84,18 @@ class _ResourceBlob:
 # Curated startup / login / loading slots
 STARTUP_VIDEO_SLOTS: List[Dict[str, Any]] = [
     {
+        "id": "welcome_loop",
+        "pkg": DEF_PKG,
+        "bundle": "game_videos_welcome_loop",
+        "label": "登录页周更主动态封面（当前实机登录背景）",
+        "desc": "每周更新的登录界面循环动态主封面视频（game_videos_welcome_loop，含活动标题与立绘动画）",
+    },
+    {
         "id": "login_v25",
         "pkg": STARTUP_PKG,
         "bundle": "startuppackage_assets_game_startup_v250321",
         "label": "首页启动动态视频（新版 V250321 主画面）",
-        "desc": "登录界面新版动态循环封面（Login_Loop_1.mp4）",
+        "desc": "登录界面新版启动期动态循环封面（Login_Loop_1.mp4）",
     },
     {
         "id": "login_startup",
@@ -89,6 +117,13 @@ STARTUP_VIDEO_SLOTS: List[Dict[str, Any]] = [
         "bundle": "game_videos_login_loop_2",
         "label": "登录界面备用动态视频 2",
         "desc": "DefaultPackage 内的 Login_Loop_2.mp4",
+    },
+    {
+        "id": "peak_first_video",
+        "pkg": DEF_PKG,
+        "bundle": "game_videos_dianfeng",
+        "label": "巅峰圣战首页 · 神光赛季动态背景视频",
+        "desc": "巅峰圣战主界面循环播放的动态视频背景（game_videos_dianfeng / dianfeng.mp4）",
     },
 ]
 
@@ -259,6 +294,9 @@ UI_PACK_TARGETS: Dict[str, Dict[str, Any]] = {
         "quick_items": [],
     },
 }
+
+FEATURED_BGMS.extend(t2.EXTRA_FEATURED_BGMS)
+UI_PACK_TARGETS.update(t2.TIER2_UI_PACK_TARGETS)
 
 
 def _now_str() -> str:
@@ -582,7 +620,36 @@ def replace_startup_video(
         if not applied:
             raise MediaUiError("未能替换任何目标启动视频（请确认对应资源包已缓存）")
         save_media_ui_state(data_root, st)
-        return {"applied": applied, "mp4_name": mp4_name}
+
+        # Login screen plays video visuals (`welcome_loop` / `Login_Loop_1`) separately from its dedicated BGM
+        # (`game_audios_bgm_bgm_login` & `game_audios_bgm_sound_bgm_login`, used ONLY on the login screen).
+        # When `enable_audio` is checked and any login slot was replaced, extract the MP4's audio track via native
+        # Windows Media Foundation and sync both login BGM bundles automatically (zero impact on lobby/battle)!
+        login_slot_ids = {"welcome_loop", "v250321", "startup_main", "login_def1", "login_def2"}
+        synced_login_bgm = False
+        bgm_sync_note = ""
+        if enable_audio and any(sid in login_slot_ids for sid in applied):
+            try:
+                bgm_res = replace_bgm_audio(
+                    norm,
+                    data_root,
+                    ["game_audios_bgm_bgm_login", "game_audios_bgm_sound_bgm_login"],
+                    mp4_path,
+                    log=log,
+                )
+                synced_login_bgm = bool(bgm_res.get("applied"))
+                if synced_login_bgm:
+                    bgm_sync_note = f"已同步提取视频原声替换登录 BGM ({bgm_res.get('duration', 0):.1f}s，仅影响登录页)"
+            except Exception as exc:
+                bgm_sync_note = f"该 MP4 未检测到可提取音轨（登录 BGM 保持原样）：{exc}"
+                log(f"[首页启动视频] {bgm_sync_note}")
+
+        return {
+            "applied": applied,
+            "mp4_name": mp4_name,
+            "synced_login_bgm": synced_login_bgm,
+            "bgm_sync_note": bgm_sync_note,
+        }
 
 
 def replace_startup_image(
@@ -670,6 +737,7 @@ def list_game_bgms(
     data_root: str,
     *,
     query: str = "",
+    scene_filter: str = "",
     only_featured: bool = False,
     only_modified: bool = False,
     limit: int = 80,
@@ -685,6 +753,7 @@ def list_game_bgms(
     }
     feat_map = {f["bundle"]: f for f in FEATURED_BGMS}
     feat_order = {f["bundle"]: idx for idx, f in enumerate(FEATURED_BGMS)}
+    map_bgms = t2.parse_map_bgm_names(norm)
 
     # Build quick lookup from bundle index -> first asset path
     first_asset: Dict[int, str] = {}
@@ -693,6 +762,7 @@ def list_game_bgms(
             first_asset[bid] = ap
 
     q = str(query or "").strip().lower()
+    sf = str(scene_filter or "").strip()
     all_bgms: List[Dict[str, Any]] = []
     for b in dm.bundles:
         if "audios_bgm" not in b.name.lower():
@@ -706,9 +776,33 @@ def list_game_bgms(
             continue
         ap = first_asset.get(b.index, "")
         short_nm = os.path.basename(ap) if ap else b.name
-        title = fmeta["title"] if fmeta else short_nm
-        scene = fmeta["scene"] if fmeta else "地图/活动 BGM"
-        if q and q not in b.name.lower() and q not in title.lower() and q not in scene.lower() and q not in short_nm.lower():
+        stem_low = os.path.splitext(short_nm)[0].lower()
+        mnames = map_bgms.get(stem_low) or []
+        map_hint = " / ".join(mnames[:3]) + (f" 等{len(mnames)}张图" if len(mnames) > 3 else "") if mnames else ""
+
+        if fmeta:
+            title = fmeta["title"]
+            scene = fmeta["scene"]
+        elif map_hint:
+            title = f"{map_hint}（{short_nm}）"
+            scene = "经典地图"
+        else:
+            title = short_nm
+            if any(k in b.name.lower() for k in ("fight", "boss", "pvp", "battle", "duel", "topfight")):
+                scene = "对战音乐"
+            else:
+                scene = "地图/活动 BGM"
+
+        if sf and scene != sf:
+            continue
+        if (
+            q
+            and q not in b.name.lower()
+            and q not in title.lower()
+            and q not in scene.lower()
+            and q not in short_nm.lower()
+            and not any(q in mn.lower() for mn in mnames)
+        ):
             continue
         cached = os.path.isfile(ym.bundle_cache_paths(dc, b.fhash)[1])
         all_bgms.append(
@@ -716,12 +810,13 @@ def list_game_bgms(
                 "bundle": b.name,
                 "title": title,
                 "scene": scene,
+                "map_names": mnames[:6],
                 "file_name": short_nm,
                 "asset_path": ap,
                 "fsize": int(b.fsize),
                 "cached": cached,
                 "featured": is_feat,
-                "order": feat_order.get(b.name, 9999),
+                "order": feat_order.get(b.name, 5000 if mnames else 9999),
                 "modified": is_mod,
                 "mod_desc": (mod_by_bname.get(b.name) or {}).get("source_desc", ""),
             }
@@ -892,6 +987,8 @@ def _classify_ui_sprite(pack_id: str, name: str) -> str:
         if any(k in low for k in ("btn", "icon")):
             return "主界面按钮与图标"
         return "其他部件"
+    if pack_id in t2.TIER2_UI_PACK_TARGETS:
+        return t2.classify_tier2_ui_sprite(pack_id, name)
     return "界面部件"
 
 
@@ -926,6 +1023,9 @@ def inspect_ui_pack(
         if e.get("kind") == "ui_sprite" and e.get("pack_id") == pack_id
     }
 
+    allowed_set = set(meta.get("allowed_items") or [])
+    furn_names = t2.parse_furniture_names(norm) if pack_id == "fitment" else {}
+
     all_items: List[Dict[str, Any]] = []
     seen_names: set[str] = set()
     # Include standalone textures first (like battle_bg / battle_loding_leftBg / battle_loding_rightBg)
@@ -933,11 +1033,15 @@ def inspect_ui_pack(
         nm = tm["name"]
         if nm in ("UIMask", "Background", "InputFieldBackground"):
             continue
+        if allowed_set and nm not in allowed_set:
+            continue
         seen_names.add(nm)
         grp = _classify_ui_sprite(pack_id, nm)
+        disp = f"{furn_names[nm]} (#{nm})" if nm in furn_names else nm
         all_items.append(
             {
                 "item": nm,
+                "display_name": disp,
                 "kind": "texture2d",
                 "width": tm["width"],
                 "height": tm["height"],
@@ -949,13 +1053,17 @@ def inspect_ui_pack(
     for nm, sp in sorted(info["sprites"].items()):
         if nm in seen_names or nm in ("UIMask", "Background", "InputFieldBackground"):
             continue
+        if allowed_set and nm not in allowed_set:
+            continue
         if sp["width"] < 8 or sp["height"] < 8:
             continue
         seen_names.add(nm)
         grp = _classify_ui_sprite(pack_id, nm)
+        disp = f"{furn_names[nm]} (#{nm})" if nm in furn_names else nm
         all_items.append(
             {
                 "item": nm,
+                "display_name": disp,
                 "kind": sp["kind"],
                 "width": sp["width"],
                 "height": sp["height"],
@@ -974,7 +1082,13 @@ def inspect_ui_pack(
     filtered = [
         it
         for it in all_items
-        if (not g_flt or it["group"] == g_flt) and (not q or q in it["item"].lower() or q in it["group"].lower())
+        if (not g_flt or it["group"] == g_flt)
+        and (
+            not q
+            or q in it["item"].lower()
+            or q in str(it.get("display_name") or "").lower()
+            or q in it["group"].lower()
+        )
     ]
     # Put modified items first, then larger/key elements
     filtered.sort(key=lambda x: (0 if x["modified"] else 1, -(x["width"] * x["height"]), x["item"]))
@@ -1086,6 +1200,11 @@ def replace_ui_pack_item(
             if sfx_st.get("battle_video_audio"):
                 sfx_st["battle_video_audio"]["new_fhash"] = nfh
                 sfx.save_skill_fx_state(data_root, sfx_st)
+
+        # Sync sibling entries sharing the exact same (pkg, bundle_name) so live-status stays accurate!
+        for _se in st["entries"]:
+            if _se.get("pkg") == pkg and _se.get("bundle_name") == bn:
+                _se["new_fhash"] = nfh
 
         src_desc = label.strip() or "自定义PNG贴图"
         short_title = meta["title"].split("（")[0]
@@ -1454,9 +1573,9 @@ def inspect_battle_effects_pack(
 # 3b. Real In-Game Battle Arena Background (`Scene_SC_PVE` + Env Material/Tex)
 # ---------------------------------------------------------------------------
 BATTLE_SCENE_TEX_SLOTS: Dict[str, str] = {
-    "beijing_02": "远景天幕 / 2D 壁纸画布（beijing_02）",
-    "Scene_SC_PVE_D_01": "3D 金属擂台地板与立柱（Scene_SC_PVE_D_01）",
-    "Scene_SC_PVE_D_02": "3D 中心星云能量球（Scene_SC_PVE_D_02）",
+    "beijing_02": "远景星空天幕 / 2D 壁纸画布（beijing_02）",
+    "Scene_SC_PVE_D_01": "3D 金属擂台地板与立柱（Scene_SC_PVE_D_01 · UV展开图）",
+    "Scene_SC_PVE_D_02": "3D 悬浮旋转星体（Scene_SC_PVE_D_02 · UV展开图）",
 }
 
 
@@ -2081,7 +2200,487 @@ def get_lobby_bgs_overview(game_root: str, data_root: str) -> Dict[str, Any]:
                 "updated_at": (e or {}).get("updated_at", ""),
             }
         )
-    return {"ready": sp_cached, "slots": slots_out}
+    vid_entry = by_id.get("lobby_bg_video")
+    b_mp = pm.bundle_by_name.get(LOBBY_UI_BUNDLE)
+    mp_cached = bool(b_mp and os.path.isfile(ym.bundle_cache_paths(pc, b_mp.fhash)[1]))
+    video_wallpaper = {
+        "ready": mp_cached,
+        "active": vid_entry is not None,
+        "source_desc": (vid_entry or {}).get("source_desc", ""),
+        "fit_mode": (vid_entry or {}).get("fit_mode", "cover"),
+        "sync_bgm": bool((vid_entry or {}).get("sync_bgm", True)),
+        "width": int((vid_entry or {}).get("width", 1920) or 1920),
+        "height": int((vid_entry or {}).get("height", 1080) or 1080),
+        "size_mb": round(float((vid_entry or {}).get("mp4_size", 0) or 0) / 1048576.0, 2),
+        "updated_at": (vid_entry or {}).get("updated_at", ""),
+    }
+    return {"ready": sp_cached, "slots": slots_out, "video_wallpaper": video_wallpaper}
+
+
+def _parse_mp4_dims(mp4_bytes: bytes) -> Tuple[int, int]:
+    """Quickly scan MP4 tkhd boxes for video display width/height (fallback 1920x1080)."""
+    best_w, best_h = 0, 0
+    pos = 0
+    n = len(mp4_bytes)
+    while True:
+        idx = mp4_bytes.find(b"tkhd", pos)
+        if idx < 4 or idx + 84 >= n:
+            break
+        pos = idx + 4
+        try:
+            ver = mp4_bytes[idx + 4]
+            off_w = idx + 4 + (88 if ver == 1 else 76)
+            if off_w + 8 <= n:
+                w16, h16 = struct.unpack_from(">II", mp4_bytes, off_w)
+                w = w16 >> 16
+                h = h16 >> 16
+                if 160 <= w <= 7680 and 120 <= h <= 4320 and w * h > best_w * best_h:
+                    best_w, best_h = w, h
+        except Exception:
+            pass
+    if best_w and best_h:
+        return best_w, best_h
+    return 1920, 1080
+
+
+def _ensure_serialized_type_from(dst_sf: Any, src_sf: Any, src_obj: Any) -> int:
+    src_st = src_sf.types[src_obj.type_id]
+    for idx, dt in enumerate(dst_sf.types):
+        if dt.class_id == src_st.class_id and getattr(dt, "script_type_index", -1) == getattr(src_st, "script_type_index", -1):
+            return idx
+    dst_sf.types.append(src_st)
+    return len(dst_sf.types) - 1
+
+
+def _clone_object_into(dst_sf: Any, src_obj: Any, new_pid: int, type_idx: int) -> Any:
+    raw = bytes(src_obj.get_raw_data())
+    new_obj = copy.copy(src_obj)
+    new_obj.assets_file = dst_sf
+    new_obj.path_id = new_pid
+    new_obj.type_id = type_idx
+    new_obj.serialized_type = dst_sf.types[type_idx]
+    new_obj.set_raw_data(raw)
+    dst_sf.objects[new_pid] = new_obj
+    return new_obj
+
+
+def _find_mainpanel_root_rt(sf: Any) -> Tuple[int, Any]:
+    """Locate MainPanel.prefab root GameObject & RectTransform inside game_ui_mainpanel."""
+    ab_obj = next((o for o in sf.objects.values() if o.type.name == "AssetBundle"), None)
+    root_go_pid = 0
+    if ab_obj is not None:
+        for k, v in ab_obj.read_typetree().get("m_Container", []):
+            if str(k).lower() == "assets/game/ui/mainpanel/mainpanel.prefab":
+                root_go_pid = int((v.get("asset") or {}).get("m_PathID", 0))
+                break
+    if not root_go_pid:
+        for o in sf.objects.values():
+            if o.type.name == "GameObject":
+                tr = o.read_typetree()
+                if tr.get("m_Name") == "MainPanel":
+                    root_go_pid = int(o.path_id)
+                    break
+    if not root_go_pid or root_go_pid not in sf.objects:
+        raise MediaUiError("未能定位 game_ui_mainpanel 中的 MainPanel.prefab 根节点")
+    go_tr = sf.objects[root_go_pid].read_typetree()
+    for c in go_tr.get("m_Component", []):
+        cp = int((c.get("component") or {}).get("m_PathID", 0))
+        if cp in sf.objects and sf.objects[cp].type.name == "RectTransform":
+            return cp, sf.objects[cp]
+    raise MediaUiError("MainPanel.prefab 缺少根 RectTransform 组件")
+
+
+def _strip_lobby_video_from_env(env: Any) -> bool:
+    """Surgically remove SeerSkinLobbyVideo objects, MainPanel child ref, PreloadTable entries & .resource."""
+    sf = next((v for v in env.file.files.values() if hasattr(v, "objects")), None)
+    if sf is None:
+        return False
+    vid_set = set(_LOBBY_VID_ALL_PIDS)
+    had_any = any(pid in sf.objects for pid in vid_set)
+
+    # 1. Remove RectTransform child reference from MainPanel
+    try:
+        _, mp_rt_obj = _find_mainpanel_root_rt(sf)
+        tr_mp_rt = mp_rt_obj.read_typetree()
+        old_ch = list(tr_mp_rt.get("m_Children") or [])
+        new_ch = [c for c in old_ch if int(c.get("m_PathID", 0)) != _LOBBY_VID_PID_RECT]
+        if len(new_ch) != len(old_ch):
+            tr_mp_rt["m_Children"] = new_ch
+            mp_rt_obj.save_typetree(tr_mp_rt)
+            had_any = True
+    except Exception:
+        pass
+
+    # 2. Remove PreloadTable entries and adjust container indices
+    ab_obj = next((o for o in sf.objects.values() if o.type.name == "AssetBundle"), None)
+    if ab_obj is not None:
+        tr_ab = ab_obj.read_typetree()
+        pt = list(tr_ab.get("m_PreloadTable") or [])
+        remove_indices = [i for i, p in enumerate(pt) if int(p.get("m_PathID", 0)) in vid_set]
+        if remove_indices:
+            rem_set = set(remove_indices)
+            new_pt = [p for i, p in enumerate(pt) if i not in rem_set]
+            for ck, cv in tr_ab.get("m_Container") or []:
+                idx0 = int(cv.get("preloadIndex", 0))
+                sz0 = int(cv.get("preloadSize", 0))
+                before_cnt = sum(1 for r in remove_indices if r < idx0)
+                inside_cnt = sum(1 for r in remove_indices if idx0 <= r < idx0 + sz0)
+                cv["preloadIndex"] = max(0, idx0 - before_cnt)
+                cv["preloadSize"] = max(0, sz0 - inside_cnt)
+            tr_ab["m_PreloadTable"] = new_pt
+            ab_obj.save_typetree(tr_ab)
+            had_any = True
+
+    # 3. Delete injected objects & .resource stream
+    for pid in vid_set:
+        if pid in sf.objects:
+            del sf.objects[pid]
+    res_key = f"{sf.name}.resource"
+    if res_key in env.file.files:
+        del env.file.files[res_key]
+        had_any = True
+    return had_any
+
+
+def extract_lobby_bg_video_mp4(game_root: str, data_root: Optional[str] = None) -> bytes:
+    """Return currently active Lobby MP4 video bytes (from patched game_ui_mainpanel or cache)."""
+    norm = ge.normalize_game_root(game_root)
+    if norm:
+        try:
+            _, _, _, _, pm = ym.load_package_manifest(norm, DEF_PKG)
+            _, pc = ym.package_dirs(norm, DEF_PKG)
+            b = pm.bundle_by_name.get(LOBBY_UI_BUNDLE)
+            if b:
+                _, dp, _ = ym.bundle_cache_paths(pc, b.fhash)
+                if os.path.isfile(dp):
+                    with open(dp, "rb") as f:
+                        env = UnityPy.load(f.read())
+                    for k, v in env.file.files.items():
+                        if k.endswith(".resource"):
+                            raw = bytes(v.bytes) if hasattr(v, "bytes") else bytes(v.save())
+                            if b"ftyp" in raw[:64]:
+                                return raw
+        except Exception:
+            pass
+    if data_root:
+        st = load_media_ui_state(data_root)
+        ent = next((e for e in (st.get("entries") or []) if e.get("id") == "lobby_bg_video"), None)
+        cp = str((ent or {}).get("cache_path") or "")
+        if cp and os.path.isfile(cp):
+            with open(cp, "rb") as f:
+                return f.read()
+    raise MediaUiError("当前未设置主页 MP4 动态视频壁纸")
+
+
+def replace_lobby_bg_video(
+    game_root: str,
+    data_root: str,
+    mp4_path: str,
+    *,
+    fit_mode: str = "cover",
+    sync_bgm: bool = True,
+    label: str = "",
+    log: LogFn = print,
+) -> Dict[str, Any]:
+    """Inject a full-screen looping MP4 VideoPlayer + RenderTexture + RawImage into `game_ui_mainpanel/MainPanel.prefab`.
+
+    Architecture:
+    - Clones Unity 2022.3 native `VideoPlayer`, `VideoClip`, `RenderTexture` SerializedTypes & template objects
+      directly from the player's own `StartupPackage/startuppackage_startup` (100% self-contained, zero private assets).
+    - Inserts `SeerSkinLobbyVideo` right behind `bgMask` / `groupPet` / all lobby HUD buttons (`m_Children[1]`) so
+      signboard pets, clicks, and every lobby button float cleanly in front of the 1080p looping video.
+    - Sets `m_AudioOutputMode = 0` (visual-only) to guarantee zero audio bleed when leaving lobby; when `sync_bgm=True`,
+      extracts the MP4 audio track via native Windows Media Foundation and syncs `MSS_BGM_1/2/3` cleanly!
+    - Coexists peacefully with custom lobby UI sprites inside `game_ui_mainpanel` and supports surgical restore & auto-reload.
+    """
+    with _LOCK:
+        norm = _ensure_game_writable(game_root)
+        if not mp4_path or not os.path.isfile(mp4_path):
+            raise MediaUiError(f"MP4 文件不存在: {mp4_path}")
+        with open(mp4_path, "rb") as f:
+            mp4_bytes = f.read()
+        if b"ftyp" not in mp4_bytes[:64]:
+            raise MediaUiError("所选文件不是有效的 MP4 视频（缺少 ftyp 头，请选用 H.264 编码的 .mp4）")
+
+        fit_clean = fit_mode if fit_mode in ("cover", "contain", "stretch") else "cover"
+        aspect_enum = {"cover": 4, "contain": 3, "stretch": 5}[fit_clean]  # FitOutside / FitInside / Stretch
+
+        vid_w, vid_h = _parse_mp4_dims(mp4_bytes)
+        fps, frame_cnt, _, _ = _parse_mp4_quick_stats(mp4_bytes)
+
+        # 1. Load player's own StartupPackage/startuppackage_startup as native Unity VideoPlayer/VideoClip/RenderTexture template
+        _, _, _, _, st_pm = ym.load_package_manifest(norm, STARTUP_PKG)
+        _, st_pc = ym.package_dirs(norm, STARTUP_PKG)
+        b_st = st_pm.bundle_by_name.get("startuppackage_startup")
+        if not b_st:
+            raise MediaUiError("未在 StartupPackage 中找到 startuppackage_startup 模板包")
+        _, dp_st, _ = ym.bundle_cache_paths(st_pc, b_st.fhash)
+        if not os.path.isfile(dp_st):
+            # Fallback to StreamingAssets builtin bundle
+            alt_st = os.path.join(norm, "Seer_Data", "StreamingAssets", "yoo", STARTUP_PKG, f"{b_st.fhash}.bundle")
+            if os.path.isfile(alt_st):
+                dp_st = alt_st
+            else:
+                dp_st = sfx._ensure_cached_bundle_path(norm, STARTUP_PKG, b_st.name)
+        with open(dp_st, "rb") as f:
+            env_st = UnityPy.load(f.read())
+        sf_st = next((v for v in env_st.file.files.values() if hasattr(v, "objects")), None)
+        if sf_st is None:
+            raise MediaUiError("startuppackage_startup 结构异常")
+        tmpl_vp = next((o for o in sf_st.objects.values() if o.type.name == "VideoPlayer"), None)
+        tmpl_vc = next((o for o in sf_st.objects.values() if o.type.name == "VideoClip"), None)
+        tmpl_rt = next((o for o in sf_st.objects.values() if o.type.name == "RenderTexture"), None)
+        if not (tmpl_vp and tmpl_vc and tmpl_rt):
+            raise MediaUiError("startuppackage_startup 中缺少 VideoPlayer/VideoClip/RenderTexture 模板对象")
+
+        # 2. Load DefaultPackage/game_ui_mainpanel and preserve pristine backup
+        _, mp, hp, raw_m, pm = ym.load_package_manifest(norm, DEF_PKG)
+        _, pc = ym.package_dirs(norm, DEF_PKG)
+        b_mp = pm.bundle_by_name.get(LOBBY_UI_BUNDLE)
+        if not b_mp:
+            raise MediaUiError(f"未找到大厅主界面资源包 {LOBBY_UI_BUNDLE}")
+        _, dp_mp, _ = ym.bundle_cache_paths(pc, b_mp.fhash)
+        if not os.path.isfile(dp_mp):
+            dp_mp = sfx._ensure_cached_bundle_path(norm, DEF_PKG, LOBBY_UI_BUNDLE)
+
+        st = load_media_ui_state(data_root)
+        ge.preserve_original_bundle(data_root, DEF_PKG, b_mp.fhash, dp_mp)
+        orig_rec = _record_orig_bundle(st, DEF_PKG, b_mp.name, b_mp.fhash, b_mp.fcrc, b_mp.fsize)
+
+        with open(dp_mp, "rb") as f:
+            env_mp = UnityPy.load(f.read())
+        sf_mp = next((v for v in env_mp.file.files.values() if hasattr(v, "objects")), None)
+        if sf_mp is None:
+            raise MediaUiError("game_ui_mainpanel 结构异常")
+
+        # Clean any previous injected Lobby video cleanly before re-injecting
+        _strip_lobby_video_from_env(env_mp)
+
+        mp_root_rt_pid, mp_root_rt_obj = _find_mainpanel_root_rt(sf_mp)
+
+        # Find local GameObject, RectTransform, CanvasRenderer, and RawImage MonoBehaviour templates inside game_ui_mainpanel
+        rawimg_script_pid = 0
+        for o in sf_mp.objects.values():
+            if o.type.name == "MonoScript":
+                try:
+                    if o.read_typetree().get("m_ClassName") == "RawImage":
+                        rawimg_script_pid = int(o.path_id)
+                        break
+                except Exception:
+                    pass
+        tmpl_rawimg = None
+        if rawimg_script_pid:
+            for o in sf_mp.objects.values():
+                if o.type.name == "MonoBehaviour":
+                    try:
+                        tr = o.read_typetree()
+                        if int((tr.get("m_Script") or {}).get("m_PathID", 0)) == rawimg_script_pid and "m_Texture" in tr:
+                            tmpl_rawimg = o
+                            break
+                    except Exception:
+                        pass
+        tmpl_go = next((o for o in sf_mp.objects.values() if o.type.name == "GameObject"), None)
+        tmpl_rect = mp_root_rt_obj
+        tmpl_cr = next((o for o in sf_mp.objects.values() if o.type.name == "CanvasRenderer"), None)
+        if not (tmpl_go and tmpl_rect and tmpl_cr and tmpl_rawimg):
+            raise MediaUiError("game_ui_mainpanel 缺少必要的 UI 模板组件 (GameObject/RectTransform/CanvasRenderer/RawImage)")
+
+        t_vp = _ensure_serialized_type_from(sf_mp, sf_st, tmpl_vp)
+        t_vc = _ensure_serialized_type_from(sf_mp, sf_st, tmpl_vc)
+        t_rt = _ensure_serialized_type_from(sf_mp, sf_st, tmpl_rt)
+
+        obj_go = _clone_object_into(sf_mp, tmpl_go, _LOBBY_VID_PID_GO, tmpl_go.type_id)
+        obj_rect = _clone_object_into(sf_mp, tmpl_rect, _LOBBY_VID_PID_RECT, tmpl_rect.type_id)
+        obj_cr = _clone_object_into(sf_mp, tmpl_cr, _LOBBY_VID_PID_CR, tmpl_cr.type_id)
+        obj_ri = _clone_object_into(sf_mp, tmpl_rawimg, _LOBBY_VID_PID_RAWIMG, tmpl_rawimg.type_id)
+        obj_vp = _clone_object_into(sf_mp, tmpl_vp, _LOBBY_VID_PID_VP, t_vp)
+        obj_rt = _clone_object_into(sf_mp, tmpl_rt, _LOBBY_VID_PID_RT, t_rt)
+        obj_vc = _clone_object_into(sf_mp, tmpl_vc, _LOBBY_VID_PID_VC, t_vc)
+
+        # Configure GameObject
+        tr_go = obj_go.read_typetree()
+        tr_go["m_Name"] = "SeerSkinLobbyVideo"
+        tr_go["m_Layer"] = 5
+        tr_go["m_IsActive"] = True
+        tr_go["m_Component"] = [
+            {"component": {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_RECT}},
+            {"component": {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_CR}},
+            {"component": {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_RAWIMG}},
+            {"component": {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_VP}},
+        ]
+        obj_go.save_typetree(tr_go)
+
+        # Configure full-screen stretch RectTransform
+        tr_rect = obj_rect.read_typetree()
+        tr_rect["m_GameObject"] = {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_GO}
+        tr_rect["m_Father"] = {"m_FileID": 0, "m_PathID": mp_root_rt_pid}
+        tr_rect["m_Children"] = []
+        tr_rect["m_LocalRotation"] = {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}
+        tr_rect["m_LocalPosition"] = {"x": 0.0, "y": 0.0, "z": 0.0}
+        tr_rect["m_LocalScale"] = {"x": 1.0, "y": 1.0, "z": 1.0}
+        tr_rect["m_AnchorMin"] = {"x": 0.0, "y": 0.0}
+        tr_rect["m_AnchorMax"] = {"x": 1.0, "y": 1.0}
+        tr_rect["m_AnchoredPosition"] = {"x": 0.0, "y": 0.0}
+        tr_rect["m_SizeDelta"] = {"x": 0.0, "y": 0.0}
+        tr_rect["m_Pivot"] = {"x": 0.5, "y": 0.5}
+        obj_rect.save_typetree(tr_rect)
+
+        # Configure CanvasRenderer
+        tr_cr = obj_cr.read_typetree()
+        tr_cr["m_GameObject"] = {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_GO}
+        tr_cr["m_CullTransparentMesh"] = True
+        obj_cr.save_typetree(tr_cr)
+
+        # Configure RawImage (pure unlit default UI material, raycast off so clicks pass through!)
+        tr_ri = obj_ri.read_typetree()
+        tr_ri["m_GameObject"] = {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_GO}
+        tr_ri["m_Enabled"] = 1
+        tr_ri["m_Material"] = {"m_FileID": 0, "m_PathID": 0}
+        tr_ri["m_Color"] = {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}
+        tr_ri["m_RaycastTarget"] = 0
+        tr_ri["m_Maskable"] = 1
+        tr_ri["m_Texture"] = {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_RT}
+        tr_ri["m_UVRect"] = {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
+        obj_ri.save_typetree(tr_ri)
+
+        # Configure 1920x1080 RenderTexture
+        tr_rt = obj_rt.read_typetree()
+        tr_rt["m_Name"] = "SeerSkinLobbyVideoRT"
+        tr_rt["m_Width"] = 1920
+        tr_rt["m_Height"] = 1080
+        obj_rt.save_typetree(tr_rt)
+
+        # Attach MP4 stream and configure VideoClip
+        cab_key = sf_mp.name
+        res_key = f"{cab_key}.resource"
+        env_mp.file.files[res_key] = _ResourceBlob(mp4_bytes, flags=0)
+
+        tr_vc = obj_vc.read_typetree()
+        tr_vc["m_Name"] = "SeerSkinLobbyVideoClip"
+        tr_vc["m_OriginalPath"] = "Assets/Game/Videos/SeerSkinLobbyVideo.mp4"
+        tr_vc["m_ProxyWidth"] = int(vid_w)
+        tr_vc["m_ProxyHeight"] = int(vid_h)
+        tr_vc["Width"] = int(vid_w)
+        tr_vc["Height"] = int(vid_h)
+        tr_vc["m_FrameRate"] = float(fps)
+        tr_vc["m_FrameCount"] = int(frame_cnt)
+        tr_vc["m_AudioChannelCount"] = []
+        tr_vc["m_AudioSampleRate"] = []
+        tr_vc["m_ExternalResources"] = {
+            "m_Source": f"archive:/{cab_key}/{res_key}",
+            "m_Offset": 0,
+            "m_Size": len(mp4_bytes),
+        }
+        obj_vc.save_typetree(tr_vc)
+
+        # Configure VideoPlayer (visual-only loop on RenderTexture; audio synced cleanly via MSS_BGM)
+        tr_vp = obj_vp.read_typetree()
+        tr_vp["m_GameObject"] = {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_GO}
+        tr_vp["m_Enabled"] = 1
+        tr_vp["m_VideoClip"] = {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_VC}
+        tr_vp["m_TargetTexture"] = {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_RT}
+        tr_vp["m_RenderMode"] = 2
+        tr_vp["m_AspectRatio"] = aspect_enum
+        tr_vp["m_DataSource"] = 0
+        tr_vp["m_AudioOutputMode"] = 0
+        tr_vp["m_TargetAudioSources"] = []
+        tr_vp["m_DirectAudioVolumes"] = []
+        tr_vp["m_EnabledAudioTracks"] = []
+        tr_vp["m_DirectAudioMutes"] = []
+        tr_vp["m_ControlledAudioTrackCount"] = 0
+        tr_vp["m_PlayOnAwake"] = True
+        tr_vp["m_Looping"] = True
+        tr_vp["m_WaitForFirstFrame"] = True
+        tr_vp["m_VideoShaders"] = []
+        obj_vp.save_typetree(tr_vp)
+
+        # Mount SeerSkinLobbyVideo at MainPanel.m_Children[1] (above aniBG, below bgMask / groupPet / HUD buttons)
+        tr_mp_rt = mp_root_rt_obj.read_typetree()
+        ch_list = list(tr_mp_rt.get("m_Children") or [])
+        insert_idx = 1 if len(ch_list) >= 1 else 0
+        ch_list.insert(insert_idx, {"m_FileID": 0, "m_PathID": _LOBBY_VID_PID_RECT})
+        tr_mp_rt["m_Children"] = ch_list
+        mp_root_rt_obj.save_typetree(tr_mp_rt)
+
+        # Register injected objects in AssetBundle PreloadTable for mainpanel.prefab
+        ab_obj = next((o for o in sf_mp.objects.values() if o.type.name == "AssetBundle"), None)
+        if ab_obj is not None:
+            tr_ab = ab_obj.read_typetree()
+            pt = list(tr_ab.get("m_PreloadTable") or [])
+            insert_at = None
+            for ck, cv in tr_ab.get("m_Container") or []:
+                if str(ck).lower() == "assets/game/ui/mainpanel/mainpanel.prefab":
+                    insert_at = int(cv.get("preloadIndex", 0)) + int(cv.get("preloadSize", 0))
+                    cv["preloadSize"] = int(cv.get("preloadSize", 0)) + len(_LOBBY_VID_ALL_PIDS)
+                    break
+            if insert_at is not None:
+                for ck, cv in tr_ab.get("m_Container") or []:
+                    if str(ck).lower() != "assets/game/ui/mainpanel/mainpanel.prefab" and int(cv.get("preloadIndex", 0)) >= insert_at:
+                        cv["preloadIndex"] = int(cv.get("preloadIndex", 0)) + len(_LOBBY_VID_ALL_PIDS)
+                for k_i, pid in enumerate(_LOBBY_VID_ALL_PIDS):
+                    pt.insert(insert_at + k_i, {"m_FileID": 0, "m_PathID": pid})
+                tr_ab["m_PreloadTable"] = pt
+                ab_obj.save_typetree(tr_ab)
+
+        new_bytes = bytes(env_mp.file.save(packer="lz4"))
+        nfh, nfc, nfs = _write_cache_bundle(pc, new_bytes)
+        new_m_raw = ym.patch_manifest_bytes(raw_m, [(b_mp, nfh, nfc, nfs)])
+        ge.atomic_write_bytes(mp, new_m_raw)
+        ge.atomic_write_bytes(hp, ym.compute_md5(new_m_raw).encode("ascii"))
+
+        eid = "lobby_bg_video"
+        cached_vid = _cache_media_source(data_root, eid, mp4_bytes, ".mp4")
+        src_desc = label.strip() or os.path.basename(mp4_path)
+        st["entries"] = [e for e in st["entries"] if e.get("id") != eid]
+        st["entries"].append(
+            {
+                "id": eid,
+                "kind": "lobby_bg_video",
+                "fit_mode": fit_clean,
+                "sync_bgm": bool(sync_bgm),
+                "width": int(vid_w),
+                "height": int(vid_h),
+                "mp4_size": len(mp4_bytes),
+                "label": "主页全屏动态 MP4 视频壁纸",
+                "source_desc": src_desc,
+                "cache_path": cached_vid,
+                "pkg": DEF_PKG,
+                "bundle_name": LOBBY_UI_BUNDLE,
+                "orig_fhash": orig_rec["orig_fhash"],
+                "new_fhash": nfh,
+                "updated_at": _now_str(),
+            }
+        )
+        for e in st["entries"]:
+            if e.get("pkg") == DEF_PKG and e.get("bundle_name") == LOBBY_UI_BUNDLE:
+                e["new_fhash"] = nfh
+        save_media_ui_state(data_root, st)
+        log(f"[主页视频壁纸] 已注入全屏循环 MP4 <- {src_desc} ({vid_w}×{vid_h}, {nfs:,} B)")
+
+        # Optionally extract MP4 audio track and sync all 3 lobby BGM slots (MSS_BGM_1/2/3)
+        synced_bgms: List[str] = []
+        bgm_note = ""
+        if sync_bgm:
+            try:
+                bgm_targets = [sl["bgm_bundle"] for sl in LOBBY_BG_SLOTS]
+                bgm_res = replace_bgm_audio(norm, data_root, bgm_targets, mp4_path, log=log)
+                synced_bgms = list(bgm_res.get("applied") or [])
+                if synced_bgms:
+                    log(f"[主页视频壁纸] 已自动提取视频原声并同步替换 {len(synced_bgms)} 首大厅主页 BGM（离开大厅自动切回游戏原声，绝不串音）")
+            except Exception as exc:
+                bgm_note = f"（该视频无音轨或解码跳过：{exc}，画面已正常生效）"
+                log(f"[主页视频壁纸] 原声同步跳过：{exc}")
+
+        return {
+            "id": eid,
+            "source_desc": src_desc,
+            "width": vid_w,
+            "height": vid_h,
+            "fit_mode": fit_clean,
+            "synced_bgm_count": len(synced_bgms),
+            "bgm_note": bgm_note,
+            "new_fhash": nfh,
+        }
 
 
 def extract_lobby_bg_preview_png(
@@ -2604,15 +3203,40 @@ def restore_media_ui_entry(
                             cur_bytes = f.read()
                         rep_imgs: Dict[str, bytes] = {}
                         lobby_prefixes: List[str] = []
+                        sfx_clips: List[str] = []
+                        strip_lobby_vid = False
                         for e in blist:
-                            if e.get("kind") in ("ui_sprite", "startup_image") and e.get("item"):
+                            if e.get("kind") in ("ui_sprite", "ui_canvas_sprite", "startup_image") and e.get("item"):
                                 nm = str(e["item"])
                                 rep_imgs[nm] = uap.extract_sprite_or_texture_png(bak_bytes, nm)
                             elif e.get("kind") == "lobby_bg" and e.get("prefix"):
                                 lobby_prefixes.append(str(e["prefix"]))
+                            elif e.get("kind") == "lobby_bg_video":
+                                strip_lobby_vid = True
+                            elif e.get("kind") == "game_sfx" and e.get("clip_name"):
+                                sfx_clips.append(str(e["clip_name"]))
+                        cur_working = cur_bytes
+                        changed_shared = False
                         if rep_imgs:
-                            new_bytes, _ = uap.patch_sprites_and_textures_in_bundle(cur_bytes, rep_imgs, fit_mode="stretch")
-                            nfh, nfc, nfs = _write_cache_bundle(pc, new_bytes)
+                            cur_working, _ = uap.patch_sprites_and_textures_in_bundle(cur_working, rep_imgs, fit_mode="stretch")
+                            changed_shared = True
+                        if strip_lobby_vid:
+                            v_env = UnityPy.load(cur_working)
+                            if _strip_lobby_video_from_env(v_env):
+                                cur_working = bytes(v_env.file.save(packer="lz4"))
+                                changed_shared = True
+                        if lobby_prefixes:
+                            cur_env = UnityPy.load(cur_working)
+                            orig_env = UnityPy.load(bak_bytes)
+                            for pfx in lobby_prefixes:
+                                _restore_single_lobby_bg_slot_in_env(cur_env, orig_env, pfx)
+                            cur_working = bytes(cur_env.file.save(packer="lz4"))
+                            changed_shared = True
+                        if sfx_clips:
+                            cur_working = t2.restore_sfx_clips_in_bundle_bytes(cur_working, bak_bytes, sfx_clips)
+                            changed_shared = True
+                        if changed_shared:
+                            nfh, nfc, nfs = _write_cache_bundle(pc, cur_working)
                             patches.append((cur_b, nfh, nfc, nfs))
                             for ke in keep:
                                 if ke.get("pkg") == pkg and ke.get("bundle_name") == bn:
@@ -2622,17 +3246,6 @@ def restore_media_ui_entry(
                                 if sfx_st.get("battle_video_audio"):
                                     sfx_st["battle_video_audio"]["new_fhash"] = nfh
                                     sfx.save_skill_fx_state(data_root, sfx_st)
-                        elif lobby_prefixes:
-                            cur_env = UnityPy.load(cur_bytes)
-                            orig_env = UnityPy.load(bak_bytes)
-                            for pfx in lobby_prefixes:
-                                _restore_single_lobby_bg_slot_in_env(cur_env, orig_env, pfx)
-                            new_bytes = bytes(cur_env.file.save(packer="lz4"))
-                            nfh, nfc, nfs = _write_cache_bundle(pc, new_bytes)
-                            patches.append((cur_b, nfh, nfc, nfs))
-                            for ke in keep:
-                                if ke.get("pkg") == pkg and ke.get("bundle_name") == bn:
-                                    ke["new_fhash"] = nfh
 
             if patches:
                 new_m_raw = ym.patch_manifest_bytes(raw_m, patches)
@@ -2776,6 +3389,17 @@ def reload_inactive_media_ui(
                     reloaded += 1
                 else:
                     failed.append(f"{e.get('label', eid)}: 缺少缓存图片，请重新上传一次")
+            elif k == "lobby_bg_video":
+                if cp and os.path.isfile(cp):
+                    replace_lobby_bg_video(
+                        norm, data_root, cp,
+                        fit_mode=str(e.get("fit_mode") or "cover"),
+                        sync_bgm=False,
+                        label=str(e.get("source_desc") or ""), log=log,
+                    )
+                    reloaded += 1
+                else:
+                    failed.append(f"{e.get('label', eid)}: 缺少缓存视频，请重新选择 MP4")
             elif k == "ui_sprite" and e.get("pack_id") and e.get("item"):
                 png_b: Optional[bytes] = None
                 if cp and os.path.isfile(cp):
@@ -2860,6 +3484,37 @@ def reload_inactive_media_ui(
                     reloaded += 1
                 else:
                     failed.append(f"{e.get('label', eid)}: 缺少缓存背景图，请重新替换一次")
+            elif k == "game_sfx" and e.get("bundle_name") and e.get("clip_name"):
+                if cp and os.path.isfile(cp):
+                    t2.replace_sfx_clip(
+                        norm, data_root, str(e["bundle_name"]), str(e["clip_name"]), cp, log=log
+                    )
+                    reloaded += 1
+                else:
+                    failed.append(f"{e.get('label', eid)}: 缺少缓存音效，请重新替换一次")
+            elif k == "standalone_bg" and e.get("bundle_name"):
+                if cp and os.path.isfile(cp):
+                    with open(cp, "rb") as _f:
+                        t2.replace_standalone_bg(
+                            norm, data_root, str(e["bundle_name"]), _f.read(),
+                            fit_mode=str(e.get("fit_mode") or "cover"),
+                            label=str(e.get("source_desc") or ""), log=log,
+                        )
+                    reloaded += 1
+                else:
+                    failed.append(f"{e.get('label', eid)}: 缺少缓存壁纸，请重新替换一次")
+            elif k == "ui_canvas_sprite" and e.get("bundle_name") and e.get("item"):
+                from . import ui_layout_composer as ulc
+                if cp and os.path.isfile(cp):
+                    with open(cp, "rb") as _f:
+                        ulc.replace_any_ui_sprite(
+                            norm, data_root, str(e["bundle_name"]), str(e["item"]), _f.read(),
+                            fit_mode=str(e.get("fit_mode") or "stretch"),
+                            label=str(e.get("source_desc") or ""), log=log,
+                        )
+                    reloaded += 1
+                else:
+                    failed.append(f"{e.get('label', eid)}: 缺少缓存贴图，请重新替换一次")
         except Exception as exc:
             failed.append(f"{e.get('label', eid)}: {exc}")
 

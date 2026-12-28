@@ -528,6 +528,7 @@
     sub: "startup",
     bgmOnlyFeat: true,
     bgmOnlyMod: false,
+    bgmSceneFilter: "",
     bgmTimer: null,
     lobbyPack: "mainpanel",
     lobbyGroup: "",
@@ -541,7 +542,16 @@
     if (sub === "startup") mediaLoadStartup();
     else if (sub === "lobbybg") mediaLoadLobbyBgs();
     else if (sub === "bgm") mediaLoadBgms();
-    else if (sub === "lobby") mediaLoadUiPack("lobby", mediaState.lobbyPack);
+    else if (sub === "sfx" && window.tier2Studio) window.tier2Studio.loadSfx();
+    else if (sub === "lobby") {
+      if (window.uiVisualComposer) {
+        window.uiVisualComposer.mount(
+          "lobby-visual-composer",
+          mediaState.lobbyPack === "login" ? "login_screen" : "mainpanel"
+        );
+      }
+      mediaLoadUiPack("lobby", mediaState.lobbyPack);
+    }
   }
 
   async function mediaLoadLobbyBgs() {
@@ -549,6 +559,44 @@
     if (!grid) return;
     try {
       const data = await api("media_lobby_bgs_overview", {});
+      // Hydrate top Lobby MP4 Video Wallpaper card
+      const vw = data.video_wallpaper || {};
+      const vTag = document.getElementById("med-lbg-vid-status-tag");
+      const vPlay = document.getElementById("med-lbg-vid-player");
+      const vEmpty = document.getElementById("med-lbg-vid-empty");
+      const vCap = document.getElementById("med-lbg-vid-caption");
+      const vRes = document.getElementById("btn-med-lbg-vid-restore");
+      const vFit = document.getElementById("med-lbg-vid-fit");
+      if (vTag) {
+        vTag.className = vw.active ? "tag tag-teal" : "tag";
+        vTag.textContent = vw.active ? `🎬 已生效：${vw.source_desc || "MP4"}` : "未启用";
+      }
+      if (vFit && vw.active && vw.fit_mode) vFit.value = vw.fit_mode;
+      if (vRes) vRes.style.display = vw.active ? "" : "none";
+      if (vPlay && vEmpty) {
+        if (vw.active) {
+          vEmpty.style.display = "none";
+          vPlay.style.display = "block";
+          const nextSrc = `/api/media/lobby_bg_video?v=${_verBump}`;
+          if (vPlay.getAttribute("data-src") !== nextSrc) {
+            vPlay.setAttribute("data-src", nextSrc);
+            vPlay.src = nextSrc;
+            vPlay.play().catch(() => {});
+          }
+        } else {
+          vPlay.pause();
+          vPlay.removeAttribute("src");
+          vPlay.removeAttribute("data-src");
+          vPlay.style.display = "none";
+          vEmpty.style.display = "block";
+        }
+      }
+      if (vCap) {
+        vCap.textContent = vw.active
+          ? `当前主页视频壁纸：${vw.source_desc}（${vw.width}×${vw.height} · ${vw.size_mb} MB · 更新于 ${vw.updated_at}）· 重启游戏进大厅即全屏循环播放！`
+          : "直接将本地 MP4 注入 MainPanel 原生 VideoPlayer，可与自定义大厅 UI 按钮和平共存，随时一键无损还原。";
+      }
+
       const slots = data.slots || [];
       grid.innerHTML = slots
         .map((sl) => {
@@ -605,6 +653,33 @@
     aud.src = `/api/media/bgm_audio/${encodeURIComponent(bundle)}?v=${_verBump}`;
     aud.play().catch(() => {});
     if (cap) cap.textContent = `正在试听：${title}`;
+  }
+
+  async function mediaPickAndReplaceLobbyVideo(btn) {
+    try {
+      const mp4 = await pickLocalFile("mp4");
+      if (!mp4) return;
+      const fitMode = document.getElementById("med-lbg-vid-fit")?.value || "cover";
+      const syncBgm = !!document.getElementById("med-lbg-vid-sync-bgm")?.checked;
+      await withBusy(btn, "正在将 MP4 注入大厅 MainPanel 原生视频播放器并同步大厅 BGM...", async () => {
+        const r = await api("media_lobby_bg_replace_video", {
+          mp4_path: mp4,
+          fit_mode: fitMode,
+          sync_bgm: syncBgm,
+        });
+        bumpVer();
+        if (r.state) renderState(r.state);
+        const res = r.result || {};
+        const bgmHint = res.synced_bgm_count > 0
+          ? `（已同步提取原声替换 ${res.synced_bgm_count} 套大厅 BGM！）`
+          : (res.bgm_note || "");
+        toast(`主页全屏 MP4 动态视频壁纸已写入「${res.source_desc || ""}」${bgmHint}，重启游戏生效！`, "ok");
+        await mediaLoadLobbyBgs();
+        if (window.uiVisualComposer) window.uiVisualComposer.refreshAllMounted();
+      });
+    } catch (e) {
+      toast(e.message, "err");
+    }
   }
 
   async function mediaReplaceLobbyBgCustom(slotId, btn) {
@@ -674,17 +749,19 @@
       const data = await api("media_startup_overview", {});
       vBox.innerHTML = (data.videos || [])
         .map((v) => {
-          const chk = v.id !== "login_def2" ? "checked" : "";
+          // Only pre-check the live weekly login cover (`welcome_loop`) by default so users never accidentally overwrite Peak Jihad or fallback slots!
+          const chk = v.id === "welcome_loop" ? "checked" : "";
           return `
-          <div class="row" style="justify-content:space-between;padding:8px 10px;border-radius:9px;background:var(--bg);border:1px solid var(--border);gap:8px;flex-wrap:wrap">
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;min-width:200px">
-              <input type="checkbox" class="med-vid-slot-chk" value="${esc(v.id)}" ${v.cached ? chk : "disabled"} />
-              <div>
-                <div style="font-size:12.5px;font-weight:700">${esc(v.label)} ${v.modified ? `<span class="tag tag-teal" style="font-size:10px">已改: ${esc(v.mod_desc)}</span>` : ""}</div>
-                <div style="font-size:11px;color:var(--text-sec)">${esc(v.desc)} · ${(v.fsize / 1048576).toFixed(2)} MB ${v.cached ? "" : "（未缓存）"}</div>
+          <div class="row" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:9px;background:var(--bg);border:1px solid var(--border);gap:10px;flex-wrap:nowrap">
+            <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;flex:1;min-width:0;overflow:hidden">
+              <input type="checkbox" class="med-vid-slot-chk" value="${esc(v.id)}" style="margin-top:3px;flex-shrink:0" ${v.cached ? chk : "disabled"} />
+              <div style="flex:1;min-width:0;overflow:hidden">
+                <div style="font-size:12.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v.label)}">${esc(v.label)}</div>
+                ${v.modified ? `<div style="margin-top:3px;max-width:100%"><span class="tag tag-teal" style="font-size:10px;display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle" title="已改: ${esc(v.mod_desc)}">已改: ${esc(v.mod_desc)}</span></div>` : ""}
+                <div style="font-size:11px;color:var(--text-sec);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v.desc)}">${esc(v.desc)} · ${(v.fsize / 1048576).toFixed(2)} MB ${v.cached ? "" : "（未缓存）"}</div>
               </div>
             </label>
-            <div class="row" style="gap:5px">
+            <div class="row" style="gap:5px;flex-shrink:0">
               ${v.cached ? `<button class="btn btn-sm btn-teal" onclick="extStudios.mediaPreviewStartupVideo('${esc(v.id)}', '${esc(v.label)}')">▶️ 试看</button>` : ""}
               ${v.modified ? `<button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('startup_vid_${esc(v.id)}', this)">↩️ 还原</button>` : ""}
             </div>
@@ -731,7 +808,7 @@
       const mp4 = await pickLocalFile("mp4");
       if (!mp4) return;
       const audChk = document.getElementById("med-startup-vid-audio");
-      await withBusy(btn, "正在封装并写入首页启动 MP4 视频...", async () => {
+      await withBusy(btn, "正在封装 MP4 视频并同步提取登录原声...", async () => {
         const r = await api("media_replace_startup_video", {
           slot_ids: slots,
           mp4_path: mp4,
@@ -739,7 +816,8 @@
         });
         bumpVer();
         if (r.state) renderState(r.state);
-        toast(`已将 ${r.result.applied.length} 个首页视频槽位替换为「${r.result.mp4_name}」，重启游戏生效！`, "ok");
+        const bgmHint = r.result?.synced_login_bgm ? "（已同步替换为该视频原声！）" : "";
+        toast(`已将 ${r.result.applied.length} 个首页视频槽位替换为「${r.result.mp4_name}」${bgmHint}，重启游戏生效！`, "ok");
         await mediaLoadStartup();
         mediaPreviewStartupVideo(slots[0], r.result.mp4_name);
       });
@@ -791,6 +869,7 @@
   function mediaBgmFilter(mode) {
     mediaState.bgmOnlyFeat = mode === "featured";
     mediaState.bgmOnlyMod = mode === "modified";
+    mediaState.bgmSceneFilter = mode === "classic_map" ? "经典地图" : mode === "battle" ? "对战音乐" : "";
     document.querySelectorAll(".med-bgm-flt").forEach((b) => b.classList.toggle("active", b.dataset.flt === mode));
     mediaLoadBgms();
   }
@@ -802,9 +881,10 @@
     try {
       const data = await api("media_bgm_list", {
         query: qEl ? qEl.value.trim() : "",
+        scene_filter: mediaState.bgmSceneFilter || "",
         only_featured: mediaState.bgmOnlyFeat,
         only_modified: mediaState.bgmOnlyMod,
-        limit: 120,
+        limit: 150,
       });
       const cntEl = document.getElementById("med-bgm-count");
       if (cntEl) cntEl.textContent = `匹配 ${data.total} 首 BGM`;
@@ -827,6 +907,7 @@
             </div>
             <div class="row" style="gap:6px">
               <button class="btn btn-sm btn-teal" onclick="extStudios.mediaPlayBgm('${esc(it.bundle)}', '${esc(it.title)}')">▶️ 试听</button>
+              <button class="btn btn-sm" onclick="extStudios.mediaExportBgm('${esc(it.bundle)}', this)" title="导出 WAV 原声">⬇️ 导出</button>
               <button class="btn btn-sm btn-primary" onclick="extStudios.mediaReplaceBgm('${esc(it.bundle)}', '${esc(it.title)}', this)">🎵 换本地歌曲</button>
               ${it.modified ? `<button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('bgm_${esc(it.bundle)}', this)">↩️ 还原</button>` : ""}
             </div>
@@ -835,6 +916,17 @@
         .join("");
     } catch (e) {
       list.innerHTML = `<div class="muted" style="color:var(--danger)">加载失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  async function mediaExportBgm(bundle, btn) {
+    try {
+      await withBusy(btn, `正在导出 BGM 原声 (${bundle})...`, async () => {
+        const r = await api("media_bgm_export", { bundle });
+        toast(`已导出原声 WAV：${r.path}`, "ok");
+      });
+    } catch (e) {
+      toast(e.message, "err");
     }
   }
 
@@ -880,24 +972,46 @@
     bfxLimit: 60,
     bfxTimer: null,
     bfxLastData: null,
+    ptFilter: "all",
+    ptItems: null,
   };
 
   function battleSetSub(sub) {
     battleState.sub = sub;
+    // If invoked from another top-level page (e.g. clicking "打开属性图标专页" inside Peak 6v6 / PetBag), switch to Battle UI page first!
+    const batPage = document.getElementById("page-battleui");
+    if (batPage && !batPage.classList.contains("active") && typeof window.switchPage === "function") {
+      window.switchPage("battleui");
+      try {
+        const sc = document.querySelector(".main") || window;
+        if (sc && typeof sc.scrollTo === "function") sc.scrollTo({ top: 0, behavior: "smooth" });
+      } catch (_e) {}
+    }
     document.querySelectorAll(".bat-subtab").forEach((b) => b.classList.toggle("active", b.dataset.sub === sub));
     const mainPanel = document.getElementById("bat-sub-main");
     const fxPanel = document.getElementById("bat-sub-effects");
     const resPanel = document.getElementById("bat-sub-result_layout");
+    const ptPanel = document.getElementById("bat-sub-pettype");
     if (mainPanel) mainPanel.classList.toggle("active", sub === "main");
     if (resPanel) resPanel.classList.toggle("active", sub === "result_layout");
-    if (fxPanel) fxPanel.classList.toggle("active", sub !== "main" && sub !== "result_layout");
+    if (ptPanel) ptPanel.classList.toggle("active", sub === "pettype");
+    if (fxPanel) fxPanel.classList.toggle("active", sub !== "main" && sub !== "result_layout" && sub !== "pettype");
     if (sub === "main") {
       battleLoadSceneBg();
+      if (window.uiVisualComposer) {
+        return window.uiVisualComposer.mount("battle-visual-composer", "battle_main").then(() => {
+          mediaLoadUiPack("battle", "battle");
+        });
+      }
       mediaLoadUiPack("battle", "battle");
       return;
     }
     if (sub === "result_layout") {
       if (window.battleResultStudio) window.battleResultStudio.onOpen();
+      return;
+    }
+    if (sub === "pettype") {
+      ptPageLoad(false);
       return;
     }
     const genBar = document.getElementById("bfx-general-bar");
@@ -1020,6 +1134,7 @@
               </div>
             </div>
             <div class="row" style="gap:5px;margin-top:8px;flex-wrap:wrap">
+              ${isFrame ? `<button class="btn btn-sm btn-teal" onclick="extStudios.bfxPreviewInBattle('${esc(it.item)}','${esc(it.sign_name)}','${firstPet ? esc(firstPet.id) : ""}','${firstPet ? esc(firstPet.name) : ""}')" title="跳转到对战实机拼图上实时预览佩戴效果">👁️ 实机预览</button>` : ""}
               <button class="btn btn-sm btn-primary" style="flex:1;justify-content:center" onclick="extStudios.bfxReplace('${esc(data.pack_id)}','${esc(it.item)}',false,this)">🖼️ 换此图</button>
               ${sibs.length > 1 ? `<button class="btn btn-sm btn-teal" onclick="extStudios.bfxReplace('${esc(data.pack_id)}','${esc(it.item)}',true,this)" title="一键把该印记全部 ${sibs.length} 个阶段贴图（${sibs.join(", ")}）同步替换成同一张图">✨ 全阶段(${sibs.length})</button>` : ""}
               <button class="btn btn-sm" onclick="extStudios.exportUiItem('${esc(data.pack_id)}','${esc(it.item)}',this)" title="导出原图PNG">⬇️</button>
@@ -1040,6 +1155,140 @@
       }
     } catch (e) {
       grid.innerHTML = `<div class="muted" style="padding:18px;color:var(--danger)">加载失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  async function ptPageLoad(forceReload) {
+    const grid = document.getElementById("pt-page-grid");
+    const stats = document.getElementById("pt-page-stats");
+    if (!grid) return;
+    try {
+      if (forceReload || !battleState.ptItems) {
+        grid.innerHTML = `<div class="muted" style="padding:18px">正在加载全部 142 款精灵与技能属性图标...</div>`;
+        const data = await api("ui_visual_variants", { group_id: "pet_type_icons" });
+        battleState.ptItems = data.items || [];
+      }
+      const all = battleState.ptItems || [];
+      const q = (document.getElementById("pt-page-search")?.value || "").trim().toLowerCase();
+      const flt = battleState.ptFilter || "all";
+      const filtered = all.filter((it) => {
+        if (flt === "single" && it.is_double) return false;
+        if (flt === "double" && !it.is_double) return false;
+        if (flt === "mod" && !it.modified) return false;
+        if (!q) return true;
+        return (
+          String(it.label || "").toLowerCase().includes(q) ||
+          String(it.item || "").toLowerCase().includes(q) ||
+          String(it.type_cn || "").toLowerCase().includes(q)
+        );
+      });
+      if (stats) stats.textContent = `共 ${all.length} 款属性 · 匹配 ${filtered.length} 款`;
+      if (!filtered.length) {
+        grid.innerHTML = `<div class="muted" style="padding:24px;text-align:center;grid-column:1/-1">没有匹配的属性图标，换个关键词或筛选条件试试~</div>`;
+        return;
+      }
+      grid.innerHTML = filtered
+        .map((it) => {
+          const url = `/api/media/any_ui_sprite/art_ui_pettype/${encodeURIComponent(it.item)}?v=${_verBump}`;
+          const kindTag = it.item === "prop" ? "属性技能" : it.is_double ? "双属性" : "单属性";
+          return `
+          <div class="card" style="padding:10px;margin:0;background:var(--bg)">
+            <div class="row" style="gap:10px;align-items:center">
+              <div style="width:52px;height:52px;flex-shrink:0;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid var(--border);display:grid;place-items:center;overflow:hidden">
+                <img src="${url}" style="max-width:44px;max-height:44px;object-fit:contain" loading="lazy" />
+              </div>
+              <div style="flex:1;min-width:0">
+                <div style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(it.label)}">${esc(it.type_cn || it.label)}</div>
+                <div class="row" style="gap:4px;margin-top:3px;flex-wrap:wrap;align-items:center">
+                  <span class="tag" style="font-size:10px;padding:1px 5px">${kindTag}</span>
+                  <span style="font-size:10.5px;color:var(--text-muted)">#${esc(it.item)} · ${it.src_w}×${it.src_h}</span>
+                  ${it.modified ? `<span class="tag tag-teal" style="font-size:10px;padding:1px 5px">已改</span>` : ""}
+                </div>
+              </div>
+            </div>
+            <div class="row" style="gap:5px;margin-top:8px;flex-wrap:wrap">
+              <button class="btn btn-sm btn-teal" onclick="extStudios.ptPreviewInBattle('${esc(it.item)}','${esc(it.label)}')" title="跳转到对战实机拼图上实时预览该属性图标">👁️ 实机预览</button>
+              <button class="btn btn-sm btn-primary" style="flex:1;justify-content:center" onclick="extStudios.ptReplaceIcon('${esc(it.item)}','${esc(it.label)}',${it.src_w || 40},${it.src_h || 40},this)">🖼️ 换此图</button>
+              <button class="btn btn-sm" onclick="uiVisualComposer.exportLayer('art_ui_pettype','${esc(it.item)}')" title="导出原图PNG">⬇️</button>
+              ${it.modified && it.entry_id ? `<button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('${esc(it.entry_id)}',this)" title="还原">↩️</button>` : ""}
+            </div>
+          </div>`;
+        })
+        .join("");
+    } catch (e) {
+      grid.innerHTML = `<div class="muted" style="padding:18px;color:var(--danger)">加载失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  function ptPageOnSearch() {
+    ptPageLoad(false);
+  }
+
+  function ptPageSetFilter(mode) {
+    battleState.ptFilter = mode || "all";
+    document.querySelectorAll(".pt-flt-btn").forEach((b) => {
+      const on = b.dataset.flt === battleState.ptFilter;
+      b.classList.toggle("active", on);
+      b.classList.toggle("btn-primary", on);
+    });
+    ptPageLoad(false);
+  }
+
+  async function ptPreviewInBattle(item, label) {
+    try {
+      await battleSetSub("main");
+      if (window.uiVisualComposer && typeof window.uiVisualComposer.previewBattlePetType === "function") {
+        await window.uiVisualComposer.previewBattlePetType(item, label);
+      }
+      const el = document.getElementById("battle-visual-composer");
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      toast(`已在对战实机拼图上切换预览属性「${label || item}」！`, "ok");
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  }
+
+  async function ptReplaceIcon(item, label, w, h, btn) {
+    try {
+      const picked = await window.StudioUpload.pickAndEditImage({
+        title: `⚡ 替换属性图标 · ${label}`,
+        refImageUrl: `/api/media/any_ui_sprite/art_ui_pettype/${encodeURIComponent(item)}?v=${_verBump}`,
+        refLabel: `${label} (${w}×${h})`,
+        targetW: w || 40,
+        targetH: h || 40,
+        defaultFit: "contain",
+        defaultGhost: true,
+      });
+      if (!picked || !picked.path) return;
+      await withBusy(btn, `正在替换属性图标 ${label}...`, async () => {
+        const r = await api("ui_visual_replace", {
+          bundle: "art_ui_pettype",
+          item,
+          image_path: picked.path,
+          fit_mode: "stretch",
+        });
+        bumpVer();
+        if (r.state) renderState(r.state);
+        toast(`已替换属性图标「${label}」（对战顶栏/技能/背包同步生效，重启游戏生效）！`, "ok");
+        await ptPageLoad(true);
+        if (window.uiVisualComposer) window.uiVisualComposer.refreshAllMounted();
+      });
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  }
+
+  async function bfxPreviewInBattle(item, signName, petId, petName) {
+    try {
+      await battleSetSub("main");
+      if (window.uiVisualComposer && typeof window.uiVisualComposer.previewBattleHeadFrame === "function") {
+        await window.uiVisualComposer.previewBattleHeadFrame(item, signName, petId, petName);
+      }
+      const el = document.getElementById("battle-visual-composer");
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      toast(`已在对战实机拼图上套用「${signName || item}」专属头像框预览！`, "ok");
+    } catch (e) {
+      toast(e.message, "err");
     }
   }
 
@@ -1083,18 +1332,76 @@
     }
   }
 
-  function battleOnSceneModeChange() {
+  let _battleSceneLastData = null;
+
+  function _updateBattleScenePreviewMeta(mode, tex) {
+    const badge = document.getElementById("bat-scene-preview-badge");
+    const box = document.getElementById("bat-scene-preview-box");
+    const cap = document.getElementById("bat-scene-caption");
+    const data = _battleSceneLastData || {};
+    const isUv = mode === "sky_3d" && (tex === "Scene_SC_PVE_D_01" || tex === "Scene_SC_PVE_D_02");
+    if (box) {
+      box.style.background = isUv
+        ? "repeating-conic-gradient(#111827 0% 25%, #192338 0% 50%) 50% / 16px 16px"
+        : "#0b1020";
+    }
+    if (badge) {
+      if (mode === "wallpaper_2d") {
+        badge.textContent = "🖼️ 全屏 2D 壁纸画布 (beijing_02)";
+        badge.style.color = "#6ee7b7";
+      } else if (tex === "Scene_SC_PVE_D_01") {
+        badge.textContent = "📐 3D 金属擂台 UV 展开贴图（非平面背景）";
+        badge.style.color = "#fde68a";
+      } else if (tex === "Scene_SC_PVE_D_02") {
+        badge.textContent = "🪐 3D 悬浮星体 UV 展开贴图（非平面背景）";
+        badge.style.color = "#c4b5fd";
+      } else {
+        badge.textContent = "🌌 2D 远景星空天幕 (beijing_02)";
+        badge.style.color = "#7dd3fc";
+      }
+    }
+    if (cap) {
+      const liveHint = data.modified
+        ? (data.source_desc
+            ? `已生效：${data.source_desc}（${data.updated_at || ""}）`
+            : "已生效自定义对战背景（支持一键无损还原）")
+        : "当前为官方默认 3D 星空擂台";
+      if (mode === "sky_3d" && tex === "Scene_SC_PVE_D_01") {
+        cap.innerHTML = `${esc(liveHint)} · <b style="color:var(--accent)">说明</b>：上方不是乱拼的平面背景，而是 3D 金属擂台地板/拱门/灯带的 <b>UV 展开贴图集</b>，实际贴合效果请直接看下方已高亮联动的 <b>3D 实机预览</b>！`;
+      } else if (mode === "sky_3d" && tex === "Scene_SC_PVE_D_02") {
+        cap.innerHTML = `${esc(liveHint)} · <b style="color:var(--accent)">说明</b>：上方为远景 3 颗自转宇宙星体的 <b>3D UV 球面展开贴图</b>，已自动高亮下方 3D 实机预览中的对应星体！`;
+      } else if (mode === "sky_3d") {
+        cap.innerHTML = `${esc(liveHint)} · 上方预览为铺在 3D 金属擂台后方的远景星空天幕 <code>beijing_02</code>（替换后保留完整 3D 擂台与星体自转）。`;
+      } else {
+        cap.innerHTML = `${esc(liveHint)} · 全屏 2D 壁纸模式会隐藏 3D 金属立柱，将你的 16:9 图片直接铺满战斗背景层（精灵与 HUD 完美浮于前方）。`;
+      }
+    }
+  }
+
+  function battleFocusArenaPreview(scrollToCanvas) {
+    const mode = document.getElementById("bat-scene-mode")?.value || "wallpaper_2d";
+    const tex = mode === "sky_3d" ? (document.getElementById("bat-scene-tex-slot")?.value || "beijing_02") : "beijing_02";
+    if (window.uiVisualComposer && typeof window.uiVisualComposer.focusBattleArenaSlot === "function") {
+      window.uiVisualComposer.focusBattleArenaSlot(mode, tex, !!scrollToCanvas);
+    }
+  }
+
+  function battleOnSceneModeChange(userAction) {
     const mode = document.getElementById("bat-scene-mode")?.value || "wallpaper_2d";
     const wrap = document.getElementById("bat-scene-tex-wrap");
     if (wrap) wrap.style.display = mode === "sky_3d" ? "" : "none";
-    battleRefreshScenePreview();
+    battleRefreshScenePreview(!!userAction);
   }
 
-  function battleRefreshScenePreview() {
+  function battleRefreshScenePreview(userAction) {
     const mode = document.getElementById("bat-scene-mode")?.value || "wallpaper_2d";
     const tex = mode === "sky_3d" ? (document.getElementById("bat-scene-tex-slot")?.value || "beijing_02") : "beijing_02";
     const img = document.getElementById("bat-scene-preview-img");
     if (img) img.src = `/api/media/battle_scene_tex/${encodeURIComponent(tex)}?v=${_verBump}`;
+    _updateBattleScenePreviewMeta(mode, tex);
+    if (userAction) {
+      battleFocusArenaPreview(false);
+    }
   }
 
   async function battleLoadSceneBg() {
@@ -1103,6 +1410,7 @@
     const btnRes = document.getElementById("btn-bat-scene-restore");
     try {
       const data = await api("media_battle_scene_status", {});
+      _battleSceneLastData = data;
       const modeSel = document.getElementById("bat-scene-mode");
       const fitSel = document.getElementById("bat-scene-fit");
       const texSel = document.getElementById("bat-scene-tex-slot");
@@ -1111,7 +1419,7 @@
         if (fitSel && data.fit_mode) fitSel.value = data.fit_mode;
         if (texSel && data.tex_name) texSel.value = data.tex_name;
       }
-      battleOnSceneModeChange();
+      battleOnSceneModeChange(false);
       if (tag) {
         if (!data.modified) {
           tag.className = "tag tag-teal";
@@ -1119,15 +1427,6 @@
         } else {
           tag.className = "tag tag-ok";
           tag.textContent = data.mode === "wallpaper_2d" ? "🖼️ 已生效：全屏 2D 壁纸" : `🌌 已生效：3D 擂台 (${data.tex_name})`;
-        }
-      }
-      if (cap) {
-        if (data.modified) {
-          cap.textContent = data.source_desc
-            ? `当前已替换为：${data.source_desc}（更新于 ${data.updated_at || ""}）· 重启游戏进战斗生效`
-            : "当前已检测到自定义实机对战背景（已备份官方原包，点击右侧「↩️ 还原默认 3D 擂台」即可一键无损还原）";
-        } else {
-          cap.textContent = "当前为官方默认 3D 星空擂台（上方预览为远景天幕 beijing_02）";
         }
       }
       if (btnRes) btnRes.style.display = data.modified || data.has_orig_backup ? "" : "none";
@@ -1140,19 +1439,21 @@
     try {
       const mode = document.getElementById("bat-scene-mode")?.value || "wallpaper_2d";
       const texName = mode === "sky_3d" ? (document.getElementById("bat-scene-tex-slot")?.value || "beijing_02") : "beijing_02";
+      const isUv = mode === "sky_3d" && (texName === "Scene_SC_PVE_D_01" || texName === "Scene_SC_PVE_D_02");
       const picked = await window.StudioUpload.pickAndEditImage({
-        title: "🏟️ 替换实机对战擂台背景",
-        targetW: 1920,
-        targetH: 1080,
+        title: isUv ? `📐 替换 3D 模型 UV 贴图 (${texName})` : "🏟️ 替换实机对战擂台背景",
+        targetW: isUv ? (texName === "Scene_SC_PVE_D_02" ? 1024 : 2048) : 1920,
+        targetH: isUv ? (texName === "Scene_SC_PVE_D_02" ? 1024 : 2048) : 1080,
         forceTargetSize: true,
         refImageUrl: `/api/media/battle_scene_tex/${encodeURIComponent(texName)}?v=${_verBump}`,
-        refLabel: "对战背景 1920×1080",
-        defaultFit: "cover",
+        refLabel: isUv ? `${texName} UV 贴图原图` : "对战背景 1920×1080",
+        defaultFit: isUv ? "stretch" : "cover",
+        defaultGhost: isUv,
       });
       if (!picked || !picked.path) return;
       const p = picked.path;
       const fitMode = "stretch";
-      await withBusy(btn, "正在封装 1920×1080 背景并写入 Scene_SC_PVE 战斗场景...", async () => {
+      await withBusy(btn, "正在封装高清贴图并写入 Scene_SC_PVE 战斗场景...", async () => {
         const r = await api("media_battle_scene_replace", {
           image_path: p,
           mode,
@@ -1161,8 +1462,9 @@
         });
         bumpVer();
         if (r.state) renderState(r.state);
-        toast("实机对战擂台背景已替换成功！重启游戏进入战斗即可看到效果～", "ok");
+        toast("实机对战擂台背景已替换成功！下方实机画面已同步刷新，重启游戏即可生效～", "ok");
         await battleLoadSceneBg();
+        if (window.uiVisualComposer) window.uiVisualComposer.refreshAllMounted();
       });
     } catch (e) {
       toast(e.message, "err");
@@ -1194,7 +1496,17 @@
   function setLobbyPack(packId) {
     mediaState.lobbyPack = packId;
     mediaState.lobbyGroup = "";
-    document.querySelectorAll(".med-lobby-pack-btn").forEach((b) => b.classList.toggle("active", b.dataset.pack === packId));
+    document.querySelectorAll(".med-lobby-pack-btn").forEach((b) => {
+      const on = b.dataset.pack === packId;
+      b.classList.toggle("active", on);
+      b.classList.toggle("btn-primary", on);
+    });
+    if (window.uiVisualComposer) {
+      window.uiVisualComposer.mount(
+        "lobby-visual-composer",
+        packId === "login" ? "login_screen" : "mainpanel"
+      );
+    }
     mediaLoadUiPack("lobby", packId);
   }
 
@@ -1328,10 +1640,14 @@
           if (battleState.sub === "main") {
             await battleLoadSceneBg();
             await mediaLoadUiPack("battle", "battle");
+          } else if (battleState.sub === "pettype") {
+            await ptPageLoad(true);
           } else {
             await bfxLoad(false);
           }
         }
+        if (window.tier2Studio) window.tier2Studio.refreshActiveIfOpen();
+        if (window.uiVisualComposer) window.uiVisualComposer.refreshAllMounted();
       });
     } catch (e) {
       toast(e.message, "err");
@@ -1387,13 +1703,24 @@
         abnormal: "异常状态",
         bosseffect: "BOSS特性",
         ability: "能力强弱化",
+        peak_first: "巅峰首页UI",
+        peak_bp: "巅峰禁选BP",
+        petbag_main: "精灵背包UI",
+        petbag_modules: "背包模块UI",
+        fitment: "基地家具",
+        scene_fx: "地图脚印拖尾",
+        chat_bubble: "聊天气泡",
       };
       const badgeMap = {
         startup_video: "首页视频",
         startup_image: "启动/加载图",
         lobby_bg: "主页动态背景",
+        lobby_bg_video: "主页视频壁纸",
         game_bgm: "游戏BGM",
+        game_sfx: "系统/战斗音效",
+        standalone_bg: e.category === "room_bg" ? "基地小屋壁纸" : "巅峰全景背景",
         battle_scene_bg: "实机对战背景",
+        ui_canvas_sprite: "界面实机拼图",
         ui_sprite: uiPackBadge[e.pack_id] || "大厅/登录UI",
       };
       const badge = badgeMap[e.kind] || "界面定制";
@@ -1448,9 +1775,16 @@
     bfxOnSearch,
     bfxPage,
     bfxLoad,
+    bfxPreviewInBattle,
     bfxReplace,
+    ptPageLoad,
+    ptPageOnSearch,
+    ptPageSetFilter,
+    ptPreviewInBattle,
+    ptReplaceIcon,
     battleOnSceneModeChange,
     battleRefreshScenePreview,
+    battleFocusArenaPreview,
     battleLoadSceneBg,
     battleReplaceSceneBg,
     battleExportSceneBg,
@@ -1479,6 +1813,7 @@
     mediaLoadStartup,
     mediaLoadLobbyBgs,
     mediaPlayLobbyBgBgm,
+    mediaPickAndReplaceLobbyVideo,
     mediaReplaceLobbyBgCustom,
     mediaSwapLobbyBg,
     mediaExportLobbyBg,
@@ -1490,6 +1825,7 @@
     mediaBgmFilter,
     mediaLoadBgms,
     mediaPlayBgm,
+    mediaExportBgm,
     mediaReplaceBgm,
     uiSearchInput,
     setLobbyPack,

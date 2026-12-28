@@ -23,6 +23,7 @@ from core import atlas_parts as ap
 from core import battle_result_studio as brs
 from core import builtin_skins as bskins
 from core import community_swf as cswf
+from core import config_diff_tables as cdt
 from core import game_env as ge
 from core import littlehero_studio as lhs
 from core import media_ui_studio as mus
@@ -35,6 +36,8 @@ from core import skill_fx_studio as sfx
 from core import skin_engine as se
 from core import sumo_studio as ss
 from core import swf_compiler as swfc
+from core import tier2_studio as t2
+from core import ui_layout_composer as ulc
 from core import update_radar as ur
 from core import yoo_manifest as ym
 
@@ -3525,10 +3528,167 @@ class StudioController:
             self.game_root,
             self.engine.data_root,
             query=str(payload.get("query") or ""),
+            scene_filter=str(payload.get("scene_filter") or ""),
             only_featured=bool(payload.get("only_featured", False)),
             only_modified=bool(payload.get("only_modified", False)),
-            limit=int(payload.get("limit") or 100),
+            limit=int(payload.get("limit") or 120),
         )
+
+    def api_media_bgm_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bn = str(payload.get("bundle") or "").strip()
+        wav_b = mus.extract_bgm_wav(self.game_root, bn)
+        out_dir = os.path.join(self.engine.data_root, "exports", "bgm")
+        os.makedirs(out_dir, exist_ok=True)
+        safe_nm = "".join(c if (c.isalnum() or c in "._-") else "_" for c in bn)
+        out_p = os.path.join(out_dir, f"{safe_nm}.wav")
+        ge.atomic_write_bytes(out_p, wav_b)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(out_p)])
+        except Exception:
+            pass
+        self.log(f"[BGM导出] 已导出 {bn} 原声 -> {out_p}")
+        return {"path": out_p}
+
+    def api_media_sfx_list(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return t2.list_game_sfx(
+            self.game_root,
+            self.engine.data_root,
+            query=str(payload.get("query") or ""),
+            bundle_filter=str(payload.get("bundle") or ""),
+            only_modified=bool(payload.get("only_modified", False)),
+        )
+
+    def api_media_sfx_replace(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bn = str(payload.get("bundle") or "").strip()
+        cn = str(payload.get("clip") or "").strip()
+        audio_path = str(payload.get("audio_path") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": t2.replace_sfx_clip(
+                    self.game_root, self.engine.data_root, bn, cn, audio_path, log=self.log
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_media_sfx_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bn = str(payload.get("bundle") or "").strip()
+        cn = str(payload.get("clip") or "").strip()
+        wav_b = t2.extract_sfx_wav(self.game_root, bn, cn)
+        out_dir = os.path.join(self.engine.data_root, "exports", "sfx")
+        os.makedirs(out_dir, exist_ok=True)
+        safe_nm = "".join(c if (c.isalnum() or c in "._-") else "_" for c in f"{bn}_{cn}")
+        out_p = os.path.join(out_dir, f"{safe_nm}.wav")
+        ge.atomic_write_bytes(out_p, wav_b)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(out_p)])
+        except Exception:
+            pass
+        self.log(f"[音效导出] 已导出 {bn}/{cn} -> {out_p}")
+        return {"path": out_p}
+
+    def api_media_sbg_list(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return t2.list_standalone_bgs(
+            self.game_root,
+            self.engine.data_root,
+            category=str(payload.get("category") or "peak_bg"),
+            query=str(payload.get("query") or ""),
+            only_modified=bool(payload.get("only_modified", False)),
+        )
+
+    def api_media_sbg_replace(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bn = str(payload.get("bundle") or "").strip()
+        fit_mode = str(payload.get("fit_mode") or "cover").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        if not img_path or not os.path.isfile(img_path):
+            raise mus.MediaUiError("请选择有效的替换壁纸文件")
+        with open(img_path, "rb") as f:
+            png_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": t2.replace_standalone_bg(
+                    self.game_root,
+                    self.engine.data_root,
+                    bn,
+                    png_b,
+                    fit_mode=fit_mode,
+                    label=os.path.basename(img_path),
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_media_sbg_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bn = str(payload.get("bundle") or "").strip()
+        png_b = t2.extract_standalone_bg_png(
+            self.game_root, bn, data_root=self.engine.data_root
+        )
+        out_dir = os.path.join(self.engine.data_root, "exports", "bg")
+        os.makedirs(out_dir, exist_ok=True)
+        safe_nm = "".join(c if (c.isalnum() or c in "._-") else "_" for c in bn)
+        out_p = os.path.join(out_dir, f"{safe_nm}.png")
+        ge.atomic_write_bytes(out_p, png_b)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(out_p)])
+        except Exception:
+            pass
+        self.log(f"[背景导出] 已导出 {bn} 原图 -> {out_p}")
+        return {"path": out_p}
+
+    def api_ui_visual_scene(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        scene_id = str(payload.get("scene_id") or "petbag_main").strip()
+        return ulc.extract_ui_scene_layout(self.game_root, self.engine.data_root, scene_id)
+
+    def api_ui_visual_variants(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        group_id = str(payload.get("group_id") or "").strip()
+        return ulc.get_variant_group_items(self.game_root, self.engine.data_root, group_id)
+
+    def api_ui_battle_arena_3d(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return ulc.extract_battle_arena_3d_scene(self.game_root)
+
+    def api_ui_visual_replace(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bn = str(payload.get("bundle") or "").strip()
+        item = str(payload.get("item") or "").strip()
+        fit_mode = str(payload.get("fit_mode") or "stretch").strip()
+        img_path = str(payload.get("image_path") or "").strip()
+        if not img_path or not os.path.isfile(img_path):
+            raise mus.MediaUiError("请选择有效的替换图片文件")
+        with open(img_path, "rb") as f:
+            png_b = f.read()
+        return self._run_exclusive(
+            lambda: {
+                "result": ulc.replace_any_ui_sprite(
+                    self.game_root,
+                    self.engine.data_root,
+                    bn,
+                    item,
+                    png_b,
+                    fit_mode=fit_mode,
+                    label=os.path.basename(img_path),
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_ui_visual_export(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bn = str(payload.get("bundle") or "").strip()
+        item = str(payload.get("item") or "").strip()
+        png_b = ulc.extract_any_ui_sprite_png(
+            self.game_root, bn, item, data_root=self.engine.data_root
+        )
+        out_dir = os.path.join(self.engine.data_root, "exports", f"ui_{bn}")
+        os.makedirs(out_dir, exist_ok=True)
+        safe_nm = "".join(c if (c.isalnum() or c in "._-") else "_" for c in item)
+        out_p = os.path.join(out_dir, f"{safe_nm}.png")
+        ge.atomic_write_bytes(out_p, png_b)
+        try:
+            subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(out_p)])
+        except Exception:
+            pass
+        self.log(f"[可视化拼图导出] 已导出 {bn}/{item} -> {out_p}")
+        return {"path": out_p}
 
     def api_media_replace_bgm(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         bundles = payload.get("bundles") or []
@@ -3683,6 +3843,27 @@ class StudioController:
                     img_b,
                     fit_mode=fit_mode,
                     label=os.path.basename(img_path),
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
+    def api_media_lobby_bg_replace_video(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        mp4_path = str(payload.get("mp4_path") or "").strip()
+        fit_mode = str(payload.get("fit_mode") or "cover").strip()
+        sync_bgm = bool(payload.get("sync_bgm", True))
+        if not mp4_path or not os.path.isfile(mp4_path):
+            raise mus.MediaUiError("请选择有效的本地 MP4 视频文件")
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.replace_lobby_bg_video(
+                    self.game_root,
+                    self.engine.data_root,
+                    mp4_path,
+                    fit_mode=fit_mode,
+                    sync_bgm=sync_bgm,
+                    label=os.path.basename(mp4_path),
                     log=self.log,
                 ),
                 "state": self.get_state(),
@@ -4130,14 +4311,36 @@ class StudioController:
 
     def api_radar_capture(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         res = ur.capture_current_snapshots(self.game_root, self.engine.data_root, force=True)
-        self.log(f"[周更透视镜] 已保存当前官方清单基线快照（{len(res.get('captured') or [])} 包）")
-        return {**res, **ur.list_radar_snapshots(self.game_root, self.engine.data_root)}
+        cfg_res = cdt.capture_current_config_snapshot(self.game_root, self.engine.data_root, force=True)
+        self.log(f"[周更透视镜] 已保存当前官方清单与配置表基线快照（{len(res.get('captured') or [])} 包）")
+        return {
+            **res,
+            **ur.list_radar_snapshots(self.game_root, self.engine.data_root),
+            "config_captured": cfg_res,
+            "config_snapshots": cdt.discover_config_snapshots(self.game_root, self.engine.data_root),
+        }
 
     def api_radar_diff(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         pkg = str(payload.get("pkg") or "DefaultPackage").strip()
         old_ver = str(payload.get("old_ver") or "").strip()
         new_ver = str(payload.get("new_ver") or "").strip()
         return ur.diff_radar_versions(self.game_root, self.engine.data_root, pkg, old_ver, new_ver)
+
+    def api_radar_config_snapshots(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return {"snapshots": cdt.discover_config_snapshots(self.game_root, self.engine.data_root)}
+
+    def api_radar_config_diff(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        old_ver = str(payload.get("old_ver") or "").strip()
+        new_ver = str(payload.get("new_ver") or "").strip()
+        return cdt.diff_config_versions(self.game_root, self.engine.data_root, old_ver, new_ver)
+
+    def api_radar_config_latest(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        ver = str(payload.get("ver") or "").strip()
+        limit = int(payload.get("limit") or 40)
+        query = str(payload.get("query") or "").strip()
+        return cdt.get_latest_config_entries(
+            self.game_root, self.engine.data_root, ver=ver, limit=limit, query=query
+        )
 
     # ------------------------------------------------------------------
     # Battle Result Custom Layout & Transparent Overlay Studio (P5R-style)
@@ -4342,6 +4545,8 @@ def start_local_server(
                 "/static/battle_sim_preview.js",
                 "/static/skill_fx_studio.js",
                 "/static/ext_studios.js",
+                "/static/tier2_studio.js",
+                "/static/ui_visual_composer.js",
                 "/static/profile_radar_studio.js",
                 "/static/battle_result_studio.js",
                 "/static/pet_anim_hd.js",
@@ -4379,6 +4584,14 @@ def start_local_server(
                     ),
                     "/static/ext_studios.js": (
                         "ext_studios.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/tier2_studio.js": (
+                        "tier2_studio.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/ui_visual_composer.js": (
+                        "ui_visual_composer.js",
                         "application/javascript; charset=utf-8",
                     ),
                     "/static/profile_radar_studio.js": (
@@ -4951,6 +5164,131 @@ def start_local_server(
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(wav_b)
+                return
+
+            if path.startswith("/api/media/sfx_audio/"):
+                rest = unquote(path[len("/api/media/sfx_audio/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid sfx_audio path")
+                    return
+                try:
+                    wav_b = t2.extract_sfx_wav(ctrl.game_root, segs[0], segs[1])
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(wav_b)
+                return
+
+            if path.startswith("/api/media/sbg_preview/"):
+                bn = unquote(path[len("/api/media/sbg_preview/") :]).strip("/")
+                try:
+                    png_b = t2.extract_standalone_bg_png(
+                        ctrl.game_root, bn, data_root=ctrl.engine.data_root
+                    )
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/media/any_ui_sprite/"):
+                rest = unquote(path[len("/api/media/any_ui_sprite/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid any_ui_sprite path")
+                    return
+                try:
+                    png_b = ulc.extract_any_ui_sprite_png(
+                        ctrl.game_root, segs[0], segs[1], data_root=ctrl.engine.data_root
+                    )
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/media/ui_spine/"):
+                rest = unquote(path[len("/api/media/ui_spine/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid ui_spine path")
+                    return
+                qs = parse_qs(urlparse(self.path).query)
+                pfx = (qs.get("prefix") or [""])[0]
+                try:
+                    data_b, ctype = ulc.extract_spine_bundle_asset(
+                        ctrl.game_root, segs[0], segs[1], prefix=pfx
+                    )
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data_b)))
+                self.send_header("Cache-Control", "no-store" if pfx else "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(data_b)
+                return
+
+            if path == "/api/media/lobby_bg_video":
+                try:
+                    mp4_b = mus.extract_lobby_bg_video_mp4(ctrl.game_root, data_root=ctrl.engine.data_root)
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                total = len(mp4_b)
+                rng = self.headers.get("Range", "").strip()
+                start, end, partial = 0, total - 1, False
+                if rng.startswith("bytes="):
+                    try:
+                        s_part, e_part = rng[6:].split("-", 1)
+                        if s_part:
+                            start = int(s_part)
+                        if e_part:
+                            end = min(total - 1, int(e_part))
+                        if start <= end < total:
+                            partial = True
+                    except Exception:
+                        partial = False
+                chunk = mp4_b[start : end + 1] if partial else mp4_b
+                self.send_response(HTTPStatus.PARTIAL_CONTENT if partial else HTTPStatus.OK)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(chunk)))
+                if partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
                 return
 
             if path.startswith("/api/media/lobby_bg_preview/"):

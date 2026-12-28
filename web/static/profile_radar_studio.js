@@ -1432,11 +1432,18 @@
   }
 
   // =========================================================================
-  // 2. WEEKLY UPDATE RADAR (周更透视镜)
+  // 2. WEEKLY UPDATE RADAR 2.0 (周更透视镜 + 配置表深度解包)
   // =========================================================================
   const radarState = {
-    sub: "diff", // diff | latest
+    sub: "config", // config | diff | latest
     snapshots: null,
+    cfgSnapshots: [],
+    cfgMode: "latest", // latest | diff
+    cfgCat: "skill_effects",
+    cfgQuery: "",
+    cfgSearchTimer: null,
+    cfgLatestData: null,
+    cfgDiffData: null,
     lastMarkdown: "",
   };
 
@@ -1444,8 +1451,429 @@
     radarState.sub = sub;
     document.querySelectorAll(".radar-subtab").forEach((b) => b.classList.toggle("active", b.dataset.sub === sub));
     document.querySelectorAll(".radar-subpanel").forEach((p) => (p.style.display = p.id === "radar-sub-" + sub ? "block" : "none"));
-    if (sub === "diff") radarLoadSnapshots();
+    if (sub === "config") radarInitConfigTab();
+    else if (sub === "diff") radarLoadSnapshots();
     else radarLoadLatest();
+  }
+
+  async function radarInitConfigTab() {
+    try {
+      const data = await api("radar_config_snapshots", {});
+      radarState.cfgSnapshots = data.snapshots || [];
+      const opts = radarState.cfgSnapshots
+        .map((s) => `<option value="${esc(s.version)}">${esc(s.label)} (${esc(s.source)})</option>`)
+        .join("");
+      const selVer = document.getElementById("radar-cfg-ver");
+      const selOld = document.getElementById("radar-cfg-old");
+      const selNew = document.getElementById("radar-cfg-new");
+      if (selVer) selVer.innerHTML = opts || `<option value="">暂无配置表</option>`;
+      if (selOld) selOld.innerHTML = opts || `<option value="">暂无配置表</option>`;
+      if (selNew) selNew.innerHTML = opts || `<option value="">暂无配置表</option>`;
+      if (radarState.cfgSnapshots.length >= 2) {
+        if (selNew) selNew.value = radarState.cfgSnapshots[0].version;
+        if (selOld) selOld.value = radarState.cfgSnapshots[1].version;
+      }
+      if (radarState.cfgMode === "diff" && radarState.cfgSnapshots.length >= 2) {
+        await radarRunConfigDiff();
+      } else {
+        radarSetCfgMode("latest", true);
+      }
+    } catch (e) {
+      const box = document.getElementById("radar-cfg-result");
+      if (box) box.innerHTML = `<div class="muted" style="color:var(--danger)">加载配置表快照失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  function radarSetCfgMode(mode, skipRefresh) {
+    radarState.cfgMode = mode === "diff" ? "diff" : "latest";
+    document.querySelectorAll(".radar-cfg-mode").forEach((b) => b.classList.toggle("active", b.dataset.m === radarState.cfgMode));
+    const diffBar = document.getElementById("radar-cfg-diff-bar");
+    const latBar = document.getElementById("radar-cfg-latest-bar");
+    if (diffBar) diffBar.style.display = radarState.cfgMode === "diff" ? "flex" : "none";
+    if (latBar) latBar.style.display = radarState.cfgMode === "latest" ? "flex" : "none";
+    if (radarState.cfgMode === "diff") {
+      if (radarState.cfgSnapshots.length < 2) {
+        const box = document.getElementById("radar-cfg-result");
+        if (box) {
+          box.innerHTML = `<div class="card" style="background:var(--bg);padding:16px">
+            <div style="font-size:13.5px;font-weight:700;margin-bottom:6px">📸 已自动保存当前配置表深度基线（${esc((radarState.cfgSnapshots[0] && radarState.cfgSnapshots[0].label) || "")}）</div>
+            <div class="muted" style="font-size:12.5px;line-height:1.6">
+              目前本地仅有 1 份 <code>ConfigPackage</code> 深度快照。等游戏下一次更新后再打开此处，就会自动列出全部新增/暗改的<b>技能词条、完整技能、战斗印记、魂印、精灵种族值与刻印</b>！<br/>
+              现在可以先切换左侧 <b>「🆕 最新入库 / 全表搜索」</b>，实时浏览并检索当前包内最新一批词条、年费占位技能与战斗印记～
+            </div>
+          </div>`;
+        }
+      } else if (!skipRefresh) {
+        radarRunConfigDiff();
+      }
+    } else {
+      radarLoadConfigLatest();
+    }
+  }
+
+  function radarSetCfgCat(cat) {
+    radarState.cfgCat = cat;
+    document.querySelectorAll(".radar-cfg-cat").forEach((b) => b.classList.toggle("active", b.dataset.c === cat));
+    radarRenderConfigView();
+  }
+
+  function radarOnCfgSearch(val) {
+    radarState.cfgQuery = String(val || "").trim();
+    clearTimeout(radarState.cfgSearchTimer);
+    radarState.cfgSearchTimer = setTimeout(() => {
+      if (radarState.cfgMode === "latest") radarLoadConfigLatest();
+      else radarRenderConfigView();
+    }, 240);
+  }
+
+  async function radarLoadConfigLatest() {
+    const box = document.getElementById("radar-cfg-result");
+    const ver = document.getElementById("radar-cfg-ver")?.value || "";
+    if (box) box.innerHTML = `<div class="muted" style="padding:18px"><span class="btn-spin"></span> 正在深度解包 ConfigPackage 配置表...</div>`;
+    try {
+      const data = await api("radar_config_latest", { ver, limit: 60, query: radarState.cfgQuery });
+      radarState.cfgLatestData = data;
+      _updateCfgPillCounts(data.counts || {}, false);
+      radarRenderConfigView();
+    } catch (e) {
+      if (box) box.innerHTML = `<div class="muted" style="color:var(--danger)">解析失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  async function radarRunConfigDiff(btn) {
+    const oldVer = document.getElementById("radar-cfg-old")?.value || "";
+    const newVer = document.getElementById("radar-cfg-new")?.value || "";
+    const box = document.getElementById("radar-cfg-result");
+    if (!oldVer || !newVer || oldVer === newVer) {
+      toast("请选择两个不同的配置表版本进行对比", "warn");
+      return;
+    }
+    if (box) box.innerHTML = `<div class="muted" style="padding:18px"><span class="btn-spin"></span> 正在深度对比两版 ConfigPackage 全表数据...</div>`;
+    try {
+      const run = async () => {
+        const diff = await api("radar_config_diff", { old_ver: oldVer, new_ver: newVer });
+        radarState.cfgDiffData = diff;
+        radarState.lastMarkdown = diff.markdown || "";
+        const s = diff.summary || {};
+        _updateCfgPillCounts(
+          {
+            skill_effects: (s.skill_effects_added || 0) + (s.skill_effects_changed || 0),
+            moves: (s.moves_added || 0) + (s.moves_changed || 0),
+            sign_icons: (s.sign_icons_added || 0) + (s.sign_icons_changed || 0),
+            effect_des: s.effect_des_added || 0,
+            pet_effects: (s.pet_effects_added || 0) + (s.pet_effects_changed || 0),
+            monsters: (s.monsters_added || 0) + (s.monsters_changed || 0),
+            mintmarks: s.mintmarks_added || 0,
+          },
+          true
+        );
+        radarRenderConfigView();
+      };
+      if (btn) await withBusy(btn, "正在深度对比配置表...", run);
+      else await run();
+    } catch (e) {
+      if (box) box.innerHTML = `<div class="muted" style="color:var(--danger)">对比失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  function _updateCfgPillCounts(counts, isDiff) {
+    const labels = {
+      skill_effects: "📝 技能词条",
+      moves: "⚡ 完整技能",
+      sign_icons: "🔖 战斗印记",
+      effect_des: "📘 效果词典",
+      pet_effects: "✨ 精灵魂印",
+      monsters: "🧬 精灵种族",
+      mintmarks: "🔮 刻印表",
+    };
+    document.querySelectorAll(".radar-cfg-cat").forEach((b) => {
+      const c = b.dataset.c;
+      const n = counts[c];
+      const suf = n !== undefined ? (isDiff ? (n > 0 ? ` (+${n})` : " (0)") : ` (${n})`) : "";
+      b.textContent = (labels[c] || c) + suf;
+    });
+  }
+
+  function _renderCfgItemCard(cat, item, badgeHtml) {
+    if (cat === "skill_effects") {
+      const stripped = String(item.desc || "").replace(/\[(?:命中|固有|先手|Boss有效)\]/g, "").trim();
+      const bodyHtml = stripped
+        ? (item.html || esc(item.desc || ""))
+        : `${item.html || ""} <span style="color:var(--text-muted);font-style:italic">🔒 官方预留空白占坑词条（含 ${item.arg_cnt || 0} 个参数，待后续热更填充文案）</span>`;
+      return `
+        <div class="row" style="gap:10px;padding:9px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);align-items:flex-start">
+          <div style="flex-shrink:0;display:flex;align-items:center;gap:6px;min-width:92px">
+            ${badgeHtml || '<span class="cfg-new-tag">词条</span>'}
+            <span style="font-family:monospace;font-size:12px;font-weight:700;color:var(--teal)">#${item.id}</span>
+          </div>
+          <div style="flex:1;min-width:0;font-size:12.5px;line-height:1.55;color:var(--text)">
+            ${bodyHtml}
+          </div>
+          ${item.tag ? `<span class="tag" style="flex-shrink:0;font-size:11px">${esc(item.tag)}</span>` : ""}
+        </div>`;
+    }
+    if (cat === "moves") {
+      const prio = item.prio ? `<span class="tag" style="font-size:10.5px;background:rgba(245,158,11,0.18);color:#fbbf24">先制 ${item.prio > 0 ? "+" + item.prio : item.prio}</span>` : "";
+      const mh = item.must_hit ? `<span class="tag" style="font-size:10.5px;background:rgba(16,185,129,0.18);color:#34d399">必中</span>` : "";
+      const effHtml = (item.effects || []).length
+        ? item.effects.map((ef) => `<div style="margin-top:4px;font-size:12.5px;line-height:1.55">• ${ef.html || esc(ef.plain || "")}</div>`).join("")
+        : `<div style="margin-top:4px;font-size:12px;color:var(--text-sec)">${esc(item.info || "无附加效果")}</div>`;
+      return `
+        <div style="padding:10px 13px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
+          <div class="row" style="gap:7px;flex-wrap:wrap;align-items:center">
+            ${badgeHtml || ""}
+            <b style="font-size:13.5px">${esc(item.name || "(未命名)")}</b>
+            <span style="font-family:monospace;font-size:11.5px;color:var(--text-muted)">#${item.id}</span>
+            <span class="tag tag-teal" style="font-size:10.5px">${esc(item.type_name || "")} · ${esc(item.cat_label || "")}</span>
+            <span class="tag" style="font-size:10.5px">威力 ${item.power} · PP ${item.max_pp}</span>
+            ${prio}${mh}
+          </div>
+          ${effHtml}
+        </div>`;
+    }
+    if (cat === "sign_icons") {
+      const pills = (item.tags || []).map((t, idx) => {
+        const cls = idx === 0 ? "pill-gen" : t === "tips" ? "pill-tip" : "pill-num";
+        return `<span class="cfg-sign-pill ${cls}">${esc(t)}</span>`;
+      }).join(" ");
+      const pets = (item.pet_names || []).length ? `<div style="font-size:11px;color:var(--teal);margin-top:3px">关联精灵：${esc(item.pet_names.join(" / "))}</div>` : "";
+      return `
+        <div class="row" style="gap:12px;padding:10px 13px;border-radius:10px;background:var(--bg);border:1px solid var(--border);align-items:center">
+          <div style="min-width:60px;font-family:monospace;font-size:12.5px;font-weight:700;color:var(--accent)">#${item.id}</div>
+          <div style="min-width:110px;font-weight:700;font-size:13.5px">${badgeHtml || ""} ${esc(item.name || "")}</div>
+          <div style="flex:1;min-width:0;font-size:12.5px;color:var(--text-sec);line-height:1.5">
+            ${esc(item.des || "(暂无描述)")}
+            ${pets}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;flex-shrink:0">${pills}</div>
+        </div>`;
+    }
+    if (cat === "effect_des") {
+      return `
+        <div class="row" style="gap:10px;padding:9px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);align-items:flex-start">
+          <span style="font-family:monospace;font-size:12px;color:var(--accent);min-width:54px">#${item.id}</span>
+          <b style="min-width:110px;font-size:13px">${badgeHtml || ""} ${esc(item.name || "")}</b>
+          <div style="flex:1;font-size:12.5px;color:var(--text-sec);line-height:1.5">${esc(item.desc || "")}${item.monsters ? ` <span class="tag" style="font-size:10.5px">精灵:${esc(item.monsters)}</span>` : ""}</div>
+        </div>`;
+    }
+    if (cat === "pet_effects") {
+      return `
+        <div style="padding:10px 13px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
+          <div class="row" style="gap:9px;align-items:center;margin-bottom:6px">
+            <img src="/api/avatar/${item.pet_id}" style="width:36px;height:36px;border-radius:7px;object-fit:cover;background:var(--bg-card)" onerror="this.style.display='none'" />
+            ${badgeHtml || ""}
+            <b style="font-size:13.5px">${esc(item.pet_name || ("#" + item.pet_id))}</b>
+            <span style="font-size:11.5px;color:var(--text-muted)">精灵 #${item.pet_id} · 魂印 #${item.id}</span>
+          </div>
+          <div style="font-size:12px;line-height:1.6;color:var(--text-sec);white-space:pre-line">${esc(item.plain || "")}</div>
+        </div>`;
+    }
+    if (cat === "monsters") {
+      return `
+        <div class="row" style="gap:10px;padding:9px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);align-items:center">
+          <img src="/api/avatar/${item.id}" style="width:42px;height:42px;border-radius:8px;object-fit:cover;background:var(--bg-card)" onerror="this.style.display='none'" />
+          <div style="flex:1;min-width:0">
+            <div class="row" style="gap:6px;align-items:center">
+              ${badgeHtml || ""}
+              <b style="font-size:13.5px">${esc(item.name)}</b>
+              <span style="font-size:11.5px;color:var(--text-muted)">#${item.id}</span>
+              <span class="tag tag-teal" style="font-size:10.5px">${esc(item.type_name || "")}</span>
+              <span class="tag" style="font-size:10.5px">总和 ${item.total}</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-sec);margin-top:3px">
+              体力 ${item.hp} · 攻击 ${item.atk} · 防御 ${item.def} · 特攻 ${item.spatk} · 特防 ${item.spdef} · 速度 ${item.spd}
+            </div>
+          </div>
+          <button class="btn btn-sm" onclick="if(window.jumpToAnimPreview){jumpToAnimPreview('${item.id}');}" title="查看动画预览">🎬</button>
+        </div>`;
+    }
+    // mintmarks
+    const rColors = { 1: "#94a3b8", 2: "#22c55e", 3: "#3b82f6", 4: "#a855f7", 5: "#f59e0b", 6: "#ef4444" };
+    const rc = rColors[item.rarity] || "#94a3b8";
+    return `
+      <div class="row" style="gap:10px;padding:9px 12px;border-radius:10px;background:var(--bg);border:1px solid ${rc}55;align-items:center">
+        <img src="/api/mm/icon/${item.id}" style="width:38px;height:38px;border-radius:7px;object-fit:contain;background:rgba(15,23,42,0.5);border:1px solid ${rc}" onerror="this.style.display='none'" />
+        <div style="flex:1;min-width:0">
+          <div class="row" style="gap:6px;align-items:center">
+            ${badgeHtml || ""}
+            <b style="font-size:13px">${esc(item.name)}</b>
+            <span style="font-size:11px;color:var(--text-muted)">#${item.id}</span>
+            <span class="tag" style="font-size:10.5px;color:${rc};border-color:${rc}66">${esc(item.rarity_label || "")}</span>
+          </div>
+          ${item.effect ? `<div style="font-size:11.5px;color:var(--text-sec);margin-top:2px">${esc(item.effect)}</div>` : ""}
+        </div>
+      </div>`;
+  }
+
+  function radarRenderConfigView() {
+    const box = document.getElementById("radar-cfg-result");
+    if (!box) return;
+    const cat = radarState.cfgCat;
+    if (radarState.cfgMode === "latest") {
+      const data = radarState.cfgLatestData;
+      if (!data || !data.ok) {
+        box.innerHTML = `<div class="muted" style="padding:18px">暂无可解析的配置表数据。</div>`;
+        return;
+      }
+      const list = data[cat] || [];
+      if (!list.length) {
+        box.innerHTML = `<div class="muted" style="padding:20px;text-align:center">当前条件下没有匹配的条目。</div>`;
+        return;
+      }
+      // Build copyable markdown for current latest view
+      radarState.lastMarkdown =
+        `## 📜 赛尔号配置表速览（${data.label || data.version}）\n` +
+        list
+          .slice(0, 30)
+          .map((it) => `- \`#${it.id}\` **${it.name || it.tag || ""}** ${it.effects_plain || it.desc || it.des || it.plain || ""}`.trim())
+          .join("\n");
+      box.innerHTML = `
+        <div class="muted" style="font-size:11.5px;margin-bottom:8px">
+          当前版本 <b>${esc(data.label || data.version)}</b> · 展示 ${list.length} 条${data.query ? `（关键词「${esc(data.query)}」）` : "（按最新编号倒序）"}
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px">
+          ${list.map((it) => _renderCfgItemCard(cat, it, "")).join("")}
+        </div>`;
+      return;
+    }
+
+    // Diff mode
+    const diff = radarState.cfgDiffData;
+    if (!diff) {
+      box.innerHTML = `<div class="muted" style="padding:18px">请选择两个版本并点击「🔍 对比配置」。</div>`;
+      return;
+    }
+    const sec = diff[cat] || { added: [], changed: [], removed: [] };
+    const added = sec.added || [];
+    const changed = sec.changed || [];
+    let html = `<div class="muted" style="font-size:12px;margin-bottom:10px">
+      对比 <b>${esc(diff.old_label)}</b> → <b>${esc(diff.new_label)}</b> · 新增 <b style="color:#34d399">${added.length}</b> 条 · 改动 <b style="color:#fbbf24">${changed.length}</b> 条
+    </div>`;
+    if (!added.length && !changed.length) {
+      html += `<div class="muted" style="padding:22px;text-align:center">该表在两版之间无新增或改动。</div>`;
+      box.innerHTML = html;
+      return;
+    }
+    html += `<div style="display:flex;flex-direction:column;gap:7px">`;
+    for (const it of added) {
+      html += _renderCfgItemCard(cat, it, `<span class="cfg-new-tag">新</span>`);
+    }
+    for (const ch of changed) {
+      const diffNotes = Object.entries(ch.diffs || {})
+        .slice(0, 4)
+        .map(([k, v]) => `<div style="font-size:11px;color:#fbbf24;margin-top:3px">↳ <b>${esc(k)}</b>：<span style="text-decoration:line-through;opacity:0.65">${esc(String(v.old ?? "").slice(0, 80))}</span> → <span>${esc(String(v.new ?? "").slice(0, 120))}</span></div>`)
+        .join("");
+      html += `<div>${_renderCfgItemCard(cat, ch.new, `<span class="cfg-chg-tag">改</span>`)}${diffNotes}</div>`;
+    }
+    html += `</div>`;
+    box.innerHTML = html;
+  }
+
+  function radarExportLongPng() {
+    // Pure Canvas crisp shareable report card image of current config items
+    const cat = radarState.cfgCat;
+    let title = "赛尔号配置表深度解包速报";
+    let items = [];
+    if (radarState.cfgMode === "diff" && radarState.cfgDiffData) {
+      const d = radarState.cfgDiffData;
+      title = `配置表 Diff · ${d.old_label} → ${d.new_label}`;
+      const sec = d[cat] || {};
+      items = [
+        ...(sec.added || []).map((x) => ({ tag: "新", item: x })),
+        ...(sec.changed || []).map((x) => ({ tag: "改", item: x.new })),
+      ].slice(0, 24);
+    } else if (radarState.cfgLatestData) {
+      const d = radarState.cfgLatestData;
+      title = `配置表速览 · ${d.label || d.version}`;
+      items = (d[cat] || []).slice(0, 24).map((x) => ({ tag: "最新", item: x }));
+    }
+    if (!items.length) {
+      toast("当前标签暂无可导出的配置条目", "warn");
+      return;
+    }
+    const W = 980;
+    const pad = 28;
+    const cv = document.createElement("canvas");
+    const ctx = cv.getContext("2d");
+    ctx.font = "14px 'Microsoft YaHei', sans-serif";
+
+    const wrapLines = (txt, maxW) => {
+      const lines = [];
+      for (const para of String(txt || "").split("\n")) {
+        let cur = "";
+        for (const ch of para) {
+          if (ctx.measureText(cur + ch).width > maxW) {
+            lines.push(cur);
+            cur = ch;
+          } else cur += ch;
+        }
+        if (cur) lines.push(cur);
+      }
+      return lines.length ? lines : ["(无内容)"];
+    };
+
+    const blocks = items.map(({ tag, item }) => {
+      let head = `#${item.id} ${item.name || item.pet_name || item.tag || ""}`.trim();
+      let body = item.effects_plain || item.desc || item.des || item.plain || item.effect || "";
+      if (cat === "monsters") {
+        head = `#${item.id} ${item.name}（${item.type_name} · 总和 ${item.total}）`;
+        body = `体力 ${item.hp} / 攻击 ${item.atk} / 防御 ${item.def} / 特攻 ${item.spatk} / 特防 ${item.spdef} / 速度 ${item.spd}`;
+      } else if (cat === "moves") {
+        head = `#${item.id} ${item.name}（${item.type_name}·${item.cat_label} 威力${item.power} PP${item.max_pp}${item.prio ? ` 先制${item.prio > 0 ? "+" + item.prio : item.prio}` : ""}）`;
+      }
+      const lines = wrapLines(body, W - pad * 2 - 32).slice(0, 6);
+      const h = 34 + lines.length * 22 + 12;
+      return { tag, head, lines, h };
+    });
+
+    const H = 86 + blocks.reduce((a, b) => a + b.h + 10, 0) + 42;
+    cv.width = W;
+    cv.height = H;
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(0, 0, W, H);
+    // Header
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "bold 20px 'Microsoft YaHei', sans-serif";
+    ctx.fillText(title, pad, 42);
+    ctx.fillStyle = "#64748b";
+    ctx.font = "12px 'Microsoft YaHei', sans-serif";
+    ctx.fillText("Generated by SeerSkin Studio · Minakami佑栖 & 哈基米 (Gemini) · 100% 本地只读解包", pad, 64);
+
+    let y = 84;
+    for (const blk of blocks) {
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(pad, y, W - pad * 2, blk.h, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = blk.tag === "改" ? "#fef3c7" : "#d1fae5";
+      ctx.beginPath();
+      ctx.roundRect(pad + 12, y + 10, 38, 20, 5);
+      ctx.fill();
+      ctx.fillStyle = blk.tag === "改" ? "#b45309" : "#047857";
+      ctx.font = "bold 11px 'Microsoft YaHei', sans-serif";
+      ctx.fillText(blk.tag, pad + 18, y + 24);
+
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 14px 'Microsoft YaHei', sans-serif";
+      ctx.fillText(blk.head.slice(0, 68), pad + 58, y + 25);
+
+      ctx.fillStyle = "#334155";
+      ctx.font = "13.5px 'Microsoft YaHei', sans-serif";
+      blk.lines.forEach((ln, li) => {
+        ctx.fillText(ln, pad + 16, y + 48 + li * 22);
+      });
+      y += blk.h + 10;
+    }
+
+    const a = document.createElement("a");
+    a.href = cv.toDataURL("image/png");
+    a.download = `seerskin_config_${cat}_${Date.now()}.png`;
+    a.click();
+    toast(`已导出配置表高清速报长图（共 ${blocks.length} 条）！`, "ok");
   }
 
   async function radarLoadSnapshots() {
@@ -1787,6 +2215,13 @@
     exportDynamicSpineGif,
     exportDynamicSpinePng,
     radarSetSub,
+    radarInitConfigTab,
+    radarSetCfgMode,
+    radarSetCfgCat,
+    radarOnCfgSearch,
+    radarLoadConfigLatest,
+    radarRunConfigDiff,
+    radarExportLongPng,
     radarLoadSnapshots,
     radarOnPkgChange,
     radarCaptureNow,

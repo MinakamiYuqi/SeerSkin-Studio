@@ -106,8 +106,11 @@ fun StyleStudioSubTab(vm: StudioViewModel) {
             val pills = listOf(
                 0 to "🃏 名片/头像/表情",
                 1 to "🔮 刻印贴图&品质",
-                2 to "🏟️ 实机对战背景",
-                3 to "🎵 主页背景&BGM",
+                2 to "💥 战斗结算排版",
+                3 to "🖼️ 立绘&专属框",
+                4 to "🎙️ 配音&看板语音",
+                5 to "🏟️ 实机对战背景",
+                6 to "🎵 主页背景&BGM",
             )
             items(pills) { (idx, label) ->
                 FilterChip(
@@ -140,7 +143,10 @@ fun StyleStudioSubTab(vm: StudioViewModel) {
         when (section) {
             0 -> ProfileAndEmojiSection(vm, snap, ::launchCroppedPick)
             1 -> MintmarkRaritySection(vm, snap, ::launchCroppedPick)
-            2 -> BattleSceneBgSection(vm, snap, ::launchCroppedPick)
+            2 -> BattleResultStudioSection(vm)
+            3 -> PetArtAndBattleFxSection(vm, ::launchCroppedPick)
+            4 -> VoiceAndSignboardSection(vm)
+            5 -> BattleSceneBgSection(vm, snap, ::launchCroppedPick)
             else -> LobbyAndBgmSection(vm, snap, ::launchCroppedPick)
         }
     }

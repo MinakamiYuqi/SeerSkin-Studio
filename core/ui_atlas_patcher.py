@@ -255,29 +255,30 @@ def _bulk_extract_bundle_to_disk(bundle_bytes: bytes, out_dir: str, *, max_sprit
             if key:
                 sp_by_rdk[key] = nm
 
-    if sp_by_rdk:
-        for o in env.objects:
-            if o.type.name != "SpriteAtlas":
+    for o in env.objects:
+        if o.type.name != "SpriteAtlas":
+            continue
+        tr = o.read_typetree()
+        rdm = tr.get("m_RenderDataMap") or []
+        packed_names = tr.get("m_PackedSpriteNamesToIndex") or []
+        for idx_r, (k_obj, val) in enumerate(rdm):
+            key = _norm_rdk(k_obj)
+            nm = sp_by_rdk.get(key) if key in sp_by_rdk else None
+            if not nm and idx_r < len(packed_names):
+                nm = str(packed_names[idx_r] or "")
+            if not nm or nm in seen_names:
                 continue
-            tr = o.read_typetree()
-            for k_obj, val in tr.get("m_RenderDataMap") or []:
-                key = _norm_rdk(k_obj)
-                if key not in sp_by_rdk:
-                    continue
-                nm = sp_by_rdk[key]
-                if nm in seen_names:
-                    continue
-                tpid = int((val.get("texture") or {}).get("m_PathID", 0))
-                if tpid not in tex_objs:
-                    continue
-                rect = val.get("textureRect") or {}
-                x = int(round(float(rect.get("x", 0))))
-                y = int(round(float(rect.get("y", 0))))
-                w = int(round(float(rect.get("width", 0))))
-                h = int(round(float(rect.get("height", 0))))
-                rot = (int(val.get("settingsRaw", 0)) >> 2) & 0xF
-                jobs.append((nm, tpid, x, y, w, h, rot))
-                seen_names.add(nm)
+            tpid = int((val.get("texture") or {}).get("m_PathID", 0))
+            if tpid not in tex_objs:
+                continue
+            rect = val.get("textureRect") or {}
+            x = int(round(float(rect.get("x", 0))))
+            y = int(round(float(rect.get("y", 0))))
+            w = int(round(float(rect.get("width", 0))))
+            h = int(round(float(rect.get("height", 0))))
+            rot = (int(val.get("settingsRaw", 0)) >> 2) & 0xF
+            jobs.append((nm, tpid, x, y, w, h, rot))
+            seen_names.add(nm)
 
     if len(jobs) > max_sprites:
         return False
@@ -443,11 +444,13 @@ def inspect_bundle_sprites_and_textures(bundle_bytes: bytes) -> Dict[str, Any]:
         if o.type.name != "SpriteAtlas":
             continue
         tr = o.read_typetree()
-        for k_obj, val in tr.get("m_RenderDataMap") or []:
+        rdm = tr.get("m_RenderDataMap") or []
+        packed_names = tr.get("m_PackedSpriteNamesToIndex") or []
+        for idx_r, (k_obj, val) in enumerate(rdm):
             key = _norm_rdk(k_obj)
-            if key not in sp_by_key:
+            nm = sp_by_key[key]["name"] if key in sp_by_key else (str(packed_names[idx_r] or "") if idx_r < len(packed_names) else "")
+            if not nm or nm in sprites:
                 continue
-            nm = sp_by_key[key]["name"]
             tpid = int((val.get("texture") or {}).get("m_PathID", 0))
             if tpid not in tex_meta:
                 continue
@@ -516,28 +519,39 @@ def extract_sprite_or_texture_png(bundle_bytes: bytes, item_name: str) -> bytes:
         target_key = _norm_rdk(tr.get("m_RenderDataKey"))
         break
 
-    if target_key is not None:
-        for o in env.objects:
-            if o.type.name != "SpriteAtlas":
-                continue
-            tr = o.read_typetree()
-            for k_obj, val in tr.get("m_RenderDataMap") or []:
+    for o in env.objects:
+        if o.type.name != "SpriteAtlas":
+            continue
+        tr = o.read_typetree()
+        rdm = tr.get("m_RenderDataMap") or []
+        packed_names = tr.get("m_PackedSpriteNamesToIndex") or []
+        hit_val = None
+        if target_key is not None:
+            for k_obj, val in rdm:
                 if _norm_rdk(k_obj) == target_key:
-                    tpid = int((val.get("texture") or {}).get("m_PathID", 0))
-                    if tpid not in tex_objs:
-                        raise UiAtlasError(f"图集贴图对象缺失: {item_name}")
-                    tim = tex_objs[tpid].image.convert("RGBA")
-                    rect = val.get("textureRect") or {}
-                    x = int(round(float(rect.get("x", 0))))
-                    y = int(round(float(rect.get("y", 0))))
-                    w = int(round(float(rect.get("width", 0))))
-                    h = int(round(float(rect.get("height", 0))))
-                    top = tim.height - y - h
-                    crop = tim.crop((x, top, x + w, top + h))
-                    crop = _unrotate_packed_crop(crop, (int(val.get("settingsRaw", 0)) >> 2) & 0xF)
-                    buf = io.BytesIO()
-                    crop.save(buf, format="PNG")
-                    return buf.getvalue()
+                    hit_val = val
+                    break
+        if hit_val is None:
+            for idx_r, nm_p in enumerate(packed_names):
+                if str(nm_p or "") == item_name and idx_r < len(rdm):
+                    hit_val = rdm[idx_r][1]
+                    break
+        if hit_val is not None:
+            tpid = int((hit_val.get("texture") or {}).get("m_PathID", 0))
+            if tpid not in tex_objs:
+                raise UiAtlasError(f"图集贴图对象缺失: {item_name}")
+            tim = tex_objs[tpid].image.convert("RGBA")
+            rect = hit_val.get("textureRect") or {}
+            x = int(round(float(rect.get("x", 0))))
+            y = int(round(float(rect.get("y", 0))))
+            w = int(round(float(rect.get("width", 0))))
+            h = int(round(float(rect.get("height", 0))))
+            top = tim.height - y - h
+            crop = tim.crop((x, top, x + w, top + h))
+            crop = _unrotate_packed_crop(crop, (int(hit_val.get("settingsRaw", 0)) >> 2) & 0xF)
+            buf = io.BytesIO()
+            crop.save(buf, format="PNG")
+            return buf.getvalue()
 
     # 2. Fallback: standalone Texture2D by name
     if item_name in tex_by_name:
@@ -619,27 +633,32 @@ def patch_sprites_and_textures_in_bundle(
             if key:
                 rdk_to_name[key] = nm
 
-    if rdk_to_name:
-        for o in env.objects:
-            if o.type.name != "SpriteAtlas":
+    for o in env.objects:
+        if o.type.name != "SpriteAtlas":
+            continue
+        tr = o.read_typetree()
+        rdm = tr.get("m_RenderDataMap") or []
+        packed_names = tr.get("m_PackedSpriteNamesToIndex") or []
+        for idx_r, (k_obj, val) in enumerate(rdm):
+            key = _norm_rdk(k_obj)
+            nm = rdk_to_name.get(key) if key in rdk_to_name else None
+            if not nm and idx_r < len(packed_names):
+                cand = str(packed_names[idx_r] or "")
+                if cand in wanted and cand not in matched_names:
+                    nm = cand
+            if not nm or nm in matched_names:
                 continue
-            tr = o.read_typetree()
-            for k_obj, val in tr.get("m_RenderDataMap") or []:
-                key = _norm_rdk(k_obj)
-                if key not in rdk_to_name:
-                    continue
-                nm = rdk_to_name[key]
-                tpid = int((val.get("texture") or {}).get("m_PathID", 0))
-                if tpid not in tex_objs:
-                    continue
-                rect = val.get("textureRect") or {}
-                x = int(round(float(rect.get("x", 0))))
-                y = int(round(float(rect.get("y", 0))))
-                w = int(round(float(rect.get("width", 0))))
-                h = int(round(float(rect.get("height", 0))))
-                rot = (int(val.get("settingsRaw", 0)) >> 2) & 0xF
-                tex_edits.setdefault(tpid, []).append((nm, x, y, w, h, rot))
-                matched_names.add(nm)
+            tpid = int((val.get("texture") or {}).get("m_PathID", 0))
+            if tpid not in tex_objs:
+                continue
+            rect = val.get("textureRect") or {}
+            x = int(round(float(rect.get("x", 0))))
+            y = int(round(float(rect.get("y", 0))))
+            w = int(round(float(rect.get("width", 0))))
+            h = int(round(float(rect.get("height", 0))))
+            rot = (int(val.get("settingsRaw", 0)) >> 2) & 0xF
+            tex_edits.setdefault(tpid, []).append((nm, x, y, w, h, rot))
+            matched_names.add(nm)
 
     # Any remaining unmatched name -> try standalone Texture2D
     for nm in list(wanted - matched_names):

@@ -128,6 +128,30 @@ html, body {
 .sidebar-foot {
   border-top: 1px solid var(--border);
   padding-top: 10px;
+}
+.cfg-eff-badge {
+  display: inline-block; padding: 1px 6px; border-radius: 5px;
+  font-size: 11px; font-weight: 700; margin-right: 4px; vertical-align: 1px;
+}
+.cfg-eff-badge.badge-hit { background: rgba(59,130,246,0.18); color: #60a5fa; border: 1px solid rgba(59,130,246,0.35); }
+.cfg-eff-badge.badge-inh { background: rgba(168,85,247,0.18); color: #c084fc; border: 1px solid rgba(168,85,247,0.35); }
+.cfg-eff-badge.badge-first { background: rgba(245,158,11,0.18); color: #fbbf24; border: 1px solid rgba(245,158,11,0.35); }
+.cfg-eff-badge.badge-boss { background: rgba(20,184,166,0.18); color: #2dd4bf; border: 1px solid rgba(20,184,166,0.35); }
+.cfg-kw { font-weight: 700; }
+.cfg-sign-pill {
+  display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 10.5px; font-weight: 700;
+}
+.cfg-sign-pill.pill-gen { background: rgba(59,130,246,0.16); color: #60a5fa; }
+.cfg-sign-pill.pill-num { background: rgba(245,158,11,0.18); color: #fbbf24; }
+.cfg-sign-pill.pill-tip { background: rgba(168,85,247,0.18); color: #c084fc; }
+.cfg-new-tag {
+  display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 800;
+  background: rgba(16,185,129,0.2); color: #34d399; border: 1px solid rgba(16,185,129,0.4);
+}
+.cfg-chg-tag {
+  display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 800;
+  background: rgba(245,158,11,0.2); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4);
+}
   display: flex; flex-direction: column; gap: 6px;
   flex-shrink: 0;
 }
@@ -918,6 +942,10 @@ html, body {
       <button class="nav-btn" data-page="battleui">
         <span>⚔️ 对战界面换肤</span>
         <span class="nav-pill" id="pill-battleui" style="display:none">0</span>
+      </button>
+      <button class="nav-btn" data-page="tier2ui">
+        <span>🏟️ 巅峰 · 背包 &amp; 小屋</span>
+        <span class="nav-pill" id="pill-tier2ui" style="display:none">0</span>
       </button>
       <button class="nav-btn" data-page="profile_art">
         <span>🃏 名片 · 表情 &amp; 精灵立绘</span>
@@ -2856,13 +2884,50 @@ html, body {
           <div class="subtabs" style="margin-bottom:12px">
             <button class="subtab med-subtab active" data-sub="startup" onclick="extStudios.mediaSetSub('startup')">🎬 首页视频 &amp; 加载动画</button>
             <button class="subtab med-subtab" data-sub="lobbybg" onclick="extStudios.mediaSetSub('lobbybg')">🌌 主页动态背景 (默认/悦动星辰/古堡)</button>
-            <button class="subtab med-subtab" data-sub="bgm" onclick="extStudios.mediaSetSub('bgm')">🎵 登录 / 主页 / 战斗 BGM</button>
+            <button class="subtab med-subtab" data-sub="bgm" onclick="extStudios.mediaSetSub('bgm')">🎵 全游 BGM 电台 (971首)</button>
+            <button class="subtab med-subtab" data-sub="sfx" onclick="extStudios.mediaSetSub('sfx')">🔊 系统 &amp; 战斗音效 (101个)</button>
             <button class="subtab med-subtab" data-sub="lobby" onclick="extStudios.mediaSetSub('lobby')">🏠 大厅 &amp; 登录 UI 部件</button>
           </div>
 
           <div class="subpanel med-subpanel" id="med-sub-lobbybg">
+            <div class="card" style="padding:12px 14px;margin-bottom:12px;background:var(--bg);border:1px solid rgba(59,130,246,0.35)">
+              <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                <b style="font-size:13.5px">🎬 自定义 MP4 全屏动态视频主页壁纸（1080p 丝滑循环 · 看板精灵与大厅按钮完美浮于前方）</b>
+                <span class="tag" id="med-lbg-vid-status-tag">未启用</span>
+              </div>
+              <div class="grid-2" style="gap:14px;align-items:center">
+                <div>
+                  <div id="med-lbg-vid-box" style="aspect-ratio:16/9;max-height:195px;width:100%;border-radius:10px;background:#091020;border:1px solid var(--border);display:grid;place-items:center;overflow:hidden;position:relative">
+                    <video id="med-lbg-vid-player" controls autoplay loop muted playsinline style="display:none;width:100%;height:100%;object-fit:cover"></video>
+                    <div id="med-lbg-vid-empty" style="padding:16px;text-align:center;color:var(--text-sec);font-size:12px;line-height:1.6">
+                      🎬 尚未设置主页 MP4 视频壁纸<br/>
+                      <span style="font-size:11px;opacity:0.85">支持任意本地 H.264 编码 <b>.mp4</b> 视频，在飞船大厅全屏循环播放，离开大厅自动暂停不耗性能！</span>
+                    </div>
+                  </div>
+                  <div id="med-lbg-vid-caption" style="font-size:11.5px;color:var(--text-sec);margin-top:5px">直接将本地 MP4 注入 MainPanel 原生 VideoPlayer，可与自定义大厅 UI 按钮和平共存，随时一键无损还原。</div>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:9px">
+                  <div>
+                    <label class="field-label">视频画面适配模式</label>
+                    <select class="input" id="med-lbg-vid-fit">
+                      <option value="cover" selected>铺满裁切 Cover（推荐 · 无黑边不变形）</option>
+                      <option value="contain">完整留边 Contain（保留视频全画面）</option>
+                      <option value="stretch">直接拉伸铺满 Stretch</option>
+                    </select>
+                  </div>
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer" title="使用系统原生音频解码自动提取 MP4 原声并同步写入大厅 3 套主页 BGM（MSS_BGM_1/2/3），离开大厅进战斗自动切回战斗音乐，绝不串音！">
+                    <input type="checkbox" id="med-lbg-vid-sync-bgm" checked /> 🎵 同步提取视频声音替换大厅 BGM（进战斗自动切歌不串音）
+                  </label>
+                  <div class="row" style="gap:8px;flex-wrap:wrap">
+                    <button class="btn btn-primary" style="flex:1;justify-content:center" onclick="extStudios.mediaPickAndReplaceLobbyVideo(this)">🎬 选择本地 MP4 设为动态主页壁纸</button>
+                    <button class="btn btn-danger" id="btn-med-lbg-vid-restore" style="display:none" onclick="extStudios.mediaRestoreOne('lobby_bg_video', this)">↩️ 还原视频壁纸</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <p class="card-desc" style="margin-bottom:10px">
-              已完整破译大厅全部 <b>3 套动态 Spine 主页背景</b>（<code>game_spine_mainpanel</code> 中的 <code>BG1</code> 默认飞船 / <code>BG2</code> 悦动星辰 / <code>BG3</code> 古堡晚宴）及其专属 BGM（<code>MSS_BGM_1/2/3</code>）！支持直接把任意背景换成你的本地高清图片，或把免费「默认背景」一键动态换成「悦动星辰 / 古堡晚宴」（含同步专属 BGM）。
+              以下为大厅官方 <b>3 套动态 Spine 主页背景</b>（<code>game_spine_mainpanel</code> 中的 <code>BG1</code> 默认飞船 / <code>BG2</code> 悦动星辰 / <code>BG3</code> 古堡晚宴）及其专属 BGM（<code>MSS_BGM_1/2/3</code>）！支持直接把任意背景换成你的本地高清图片，或把免费「默认背景」一键动态换成「悦动星辰 / 古堡晚宴」（含同步专属 BGM）。
             </p>
             <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;padding:9px 12px;margin-bottom:12px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
               <span style="font-size:12.5px;font-weight:600;flex:1;min-width:180px" id="med-lbg-now-playing">🎧 可直接在下方每张主页背景卡片上试听或替换它的专属 BGM</span>
@@ -2885,8 +2950,8 @@ html, body {
                 <div style="font-weight:700;font-size:13px;margin-bottom:8px">1. 首页开始画面动态视频替换（支持任意 MP4）</div>
                 <div id="med-startup-videos" style="display:flex;flex-direction:column;gap:7px;margin-bottom:10px"></div>
                 <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
-                  <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
-                    <input type="checkbox" id="med-startup-vid-audio" checked /> 开启登录视频声音输出
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer" title="登录界面画面与声音分离播放，勾选后会自动提取所选 MP4 的音轨同步替换登录界面专属 BGM（仅影响登录期间，不影响大厅与战斗）">
+                    <input type="checkbox" id="med-startup-vid-audio" checked /> 同步提取 MP4 声音替换登录 BGM（仅影响登录页）
                   </label>
                   <button class="btn btn-primary" onclick="extStudios.mediaPickAndReplaceStartupVideo(this)">🎬 选择 MP4 并一键替换所选槽位</button>
                 </div>
@@ -2903,20 +2968,42 @@ html, body {
 
           <div class="subpanel med-subpanel" id="med-sub-bgm">
             <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;padding:9px 12px;margin-bottom:10px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
-              <span style="font-size:12.5px;font-weight:600;flex:1;min-width:180px" id="med-bgm-now-playing">🎧 点击下方任意曲目的「▶️ 试听」在线播放官方原曲或已换曲目</span>
+              <span style="font-size:12.5px;font-weight:600;flex:1;min-width:180px" id="med-bgm-now-playing">🎧 点击下方任意曲目的「▶️ 试听」在线播放原声，支持按星球中文名搜索与一键导出 WAV</span>
               <audio id="med-bgm-player" controls style="height:32px;max-width:320px"></audio>
             </div>
             <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
-              <input class="input" id="med-bgm-search" style="flex:1;min-width:220px" placeholder="搜场景或曲名（如 登录 / 大厅 / BGM_001 / Fight / Boss）..." oninput="extStudios.mediaBgmSearchInput()" />
+              <input class="input" id="med-bgm-search" style="flex:1;min-width:220px" placeholder="搜星球/场景/曲名（如 克洛斯 / 海洋星 / 巅峰 / 登录 / Boss / BGM_001）..." oninput="extStudios.mediaBgmSearchInput()" />
               <button class="btn btn-sm med-bgm-flt active" data-flt="featured" onclick="extStudios.mediaBgmFilter('featured')">⭐ 常用精选</button>
-              <button class="btn btn-sm med-bgm-flt" data-flt="all" onclick="extStudios.mediaBgmFilter('all')">全部 970 首</button>
+              <button class="btn btn-sm med-bgm-flt" data-flt="classic_map" onclick="extStudios.mediaBgmFilter('classic_map')">🪐 经典星球地图</button>
+              <button class="btn btn-sm med-bgm-flt" data-flt="battle" onclick="extStudios.mediaBgmFilter('battle')">⚔️ 对战与巅峰</button>
+              <button class="btn btn-sm med-bgm-flt" data-flt="all" onclick="extStudios.mediaBgmFilter('all')">全部 971 首</button>
               <button class="btn btn-sm med-bgm-flt" data-flt="modified" onclick="extStudios.mediaBgmFilter('modified')">仅看已改</button>
               <span class="tag tag-teal" id="med-bgm-count">0 首</span>
             </div>
             <div id="med-bgm-list" style="max-height:500px;overflow-y:auto;padding-right:4px"></div>
           </div>
 
+          <div class="subpanel med-subpanel" id="med-sub-sfx">
+            <p class="card-desc" style="margin-bottom:8px">
+              已全量解包游戏全部 <b>14 个音效包 · 101 个系统与战斗音效</b>（含战斗胜负 <code>Sound_Win/Lost</code>、界面点击 <code>ButtonHit/click</code>、抽卡/抽刻印、解锁成就/获得精灵等）。采用多 Clip 无损重组技术，改单个音效完全不影响同包其他音效，且支持单项精准还原与周更自动重载。
+            </p>
+            <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;padding:9px 12px;margin-bottom:10px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
+              <span style="font-size:12.5px;font-weight:600;flex:1;min-width:180px" id="med-sfx-now-playing">🔊 点击下方任意音效的「▶️ 试听」或「🔊 替换音效」（支持 MP3 / WAV / OGG / FLAC）</span>
+              <audio id="med-sfx-player" controls style="height:32px;max-width:300px"></audio>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <input class="input" id="med-sfx-search" style="flex:1;min-width:200px" placeholder="搜音效用途或英文名（如 胜利 / 点击 / 抽卡 / 成就 / Sound_Win / ButtonHit）..." oninput="tier2Studio.sfxSearchInput()" />
+              <select class="input" id="med-sfx-bundle-sel" style="width:220px;padding:6px 10px;font-size:12.5px" onchange="tier2Studio.sfxSetBundle(this.value)">
+                <option value="">全部音效包 (101 个)</option>
+              </select>
+              <button class="btn btn-sm" onclick="tier2Studio.sfxToggleMod(this)">仅看已改</button>
+              <span class="tag tag-teal" id="med-sfx-count">0 个</span>
+            </div>
+            <div id="med-sfx-list" style="max-height:500px;overflow-y:auto;padding-right:4px"></div>
+          </div>
+
           <div class="subpanel med-subpanel" id="med-sub-lobby">
+            <div id="lobby-visual-composer"></div>
             <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
               <button class="btn btn-sm btn-primary med-lobby-pack-btn active" data-pack="mainpanel" onclick="extStudios.setLobbyPack('mainpanel')">🏠 大厅主界面 (234部件)</button>
               <button class="btn btn-sm med-lobby-pack-btn" data-pack="login" onclick="extStudios.setLobbyPack('login')">🔑 登录界面 UI (79部件)</button>
@@ -2937,6 +3024,7 @@ html, body {
             <button class="subtab bat-subtab active" data-sub="main" onclick="extStudios.battleSetSub('main')">🏟️ 实机背景 &amp; 战斗 UI</button>
             <button class="subtab bat-subtab" data-sub="result_layout" onclick="extStudios.battleSetSub('result_layout')">💥 战斗结算排版 (P5R自定义)</button>
             <button class="subtab bat-subtab" data-sub="headframe" onclick="extStudios.battleSetSub('headframe')">🖼️ 精灵专属头像框 (214)</button>
+            <button class="subtab bat-subtab" data-sub="pettype" onclick="extStudios.battleSetSub('pettype')">⚡ 属性图标 (142)</button>
             <button class="subtab bat-subtab" data-sub="signbuff" onclick="extStudios.battleSetSub('signbuff')">✨ 精灵专属印记 / BUFF (346)</button>
             <button class="subtab bat-subtab" data-sub="general" onclick="extStudios.battleSetSub('general')">🔥 通用状态 / 异常 / BOSS (157)</button>
           </div>
@@ -2953,25 +3041,26 @@ html, body {
             </p>
             <div class="grid-2" style="gap:14px;align-items:center">
               <div>
-                <div style="aspect-ratio:16/9;max-height:220px;width:100%;border-radius:10px;background:#0b1020;border:1px solid var(--border);display:grid;place-items:center;overflow:hidden">
+                <div id="bat-scene-preview-box" style="position:relative;aspect-ratio:16/9;max-height:220px;width:100%;border-radius:10px;background:#0b1020;border:1px solid var(--border);display:grid;place-items:center;overflow:hidden">
                   <img id="bat-scene-preview-img" src="" alt="当前对战背景预览" style="width:100%;height:100%;object-fit:contain" />
+                  <span id="bat-scene-preview-badge" style="position:absolute;left:8px;top:8px;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:700;background:rgba(10,16,32,0.84);color:#7dd3fc;border:1px solid rgba(56,189,248,0.45);pointer-events:none">🌌 远景天幕原图</span>
                 </div>
-                <div id="bat-scene-caption" style="font-size:11.5px;color:var(--text-sec);margin-top:6px">加载当前对战场景背景状态...</div>
+                <div id="bat-scene-caption" style="font-size:11.5px;color:var(--text-sec);margin-top:6px;line-height:1.5">加载当前对战场景背景状态...</div>
               </div>
               <div style="display:flex;flex-direction:column;gap:10px">
                 <div>
                   <label class="field-label">生效模式</label>
-                  <select class="input" id="bat-scene-mode" onchange="extStudios.battleOnSceneModeChange()">
+                  <select class="input" id="bat-scene-mode" onchange="extStudios.battleOnSceneModeChange(true)">
                     <option value="wallpaper_2d" selected>🖼️ 全屏 2D 自定义背景图（推荐 · 隐藏3D立柱，铺满整屏不遮挡）</option>
-                    <option value="sky_3d">🌌 保留 3D 金属擂台 · 仅换远景天幕 / 擂台贴图</option>
+                    <option value="sky_3d">🌌 保留 3D 金属擂台 · 仅换远景天幕 / 擂台模型贴图</option>
                   </select>
                 </div>
                 <div id="bat-scene-tex-wrap" style="display:none">
-                  <label class="field-label">3D 场景目标贴图槽位</label>
-                  <select class="input" id="bat-scene-tex-slot" onchange="extStudios.battleRefreshScenePreview()">
-                    <option value="beijing_02">远景星空天幕（beijing_02）</option>
-                    <option value="Scene_SC_PVE_D_01">3D 金属擂台地板与立柱（Scene_SC_PVE_D_01）</option>
-                    <option value="Scene_SC_PVE_D_02">3D 中心星云能量球（Scene_SC_PVE_D_02）</option>
+                  <label class="field-label">3D 场景目标贴图槽位（切换自动联动高亮下方 3D 实机画面）</label>
+                  <select class="input" id="bat-scene-tex-slot" onchange="extStudios.battleRefreshScenePreview(true)">
+                    <option value="beijing_02">远景星空天幕（beijing_02 · 平面天幕图）</option>
+                    <option value="Scene_SC_PVE_D_01">3D 金属擂台地板与立柱（Scene_SC_PVE_D_01 · 3D模型UV展开图）</option>
+                    <option value="Scene_SC_PVE_D_02">3D 悬浮旋转星体（Scene_SC_PVE_D_02 · 3D模型UV展开图）</option>
                   </select>
                 </div>
                 <div>
@@ -2984,7 +3073,8 @@ html, body {
                 </div>
                 <div class="row" style="gap:8px;flex-wrap:wrap">
                   <button class="btn btn-primary" style="flex:1;justify-content:center" onclick="extStudios.battleReplaceSceneBg(this)">🖼️ 选择图片并替换实机对战背景</button>
-                  <button class="btn" onclick="extStudios.battleExportSceneBg(this)">⬇️ 导出当前图</button>
+                  <button class="btn btn-teal" onclick="extStudios.battleFocusArenaPreview(true)" title="滚动并脉冲高亮下方 3D 实机预览中的对应贴图区域">👁️ 下方3D定位</button>
+                  <button class="btn" onclick="extStudios.battleExportSceneBg(this)">⬇️ 导出原图</button>
                   <button class="btn btn-danger" id="btn-bat-scene-restore" style="display:none" onclick="extStudios.mediaRestoreOne('battle_scene_bg', this)">↩️ 还原默认 3D 擂台</button>
                 </div>
               </div>
@@ -2993,9 +3083,10 @@ html, body {
 
           <div class="card">
             <div class="card-title">
-              <span>⚔️ 对战界面 UI 皮肤工坊（VS加载页 · 新版血条 · 技能按钮 · 302部件）</span>
+              <span>⚔️ 对战界面 UI 皮肤工坊（实机拼图点选 · VS加载页 · 血条 · 技能按钮）</span>
               <span class="tag tag-teal">与「战斗视频直出声音」自动安全共存</span>
             </div>
+            <div id="battle-visual-composer"></div>
             <div style="font-weight:700;font-size:13px;margin-bottom:8px">⭐ 新版实战活跃核心部件快捷替换</div>
             <div id="bat-ui-quick" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-bottom:14px"></div>
 
@@ -3005,6 +3096,26 @@ html, body {
             </div>
             <div id="bat-ui-groups" class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
             <div id="bat-ui-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;max-height:500px;overflow-y:auto;padding-right:4px"></div>
+          </div>
+        </div>
+
+        <div class="subpanel bat-subpanel" id="bat-sub-pettype">
+          <div class="card">
+            <div class="card-title">
+              <span>⚡ 全部精灵 &amp; 技能属性图标（142 款 · 对战顶栏 / 技能 / 背包全联动）</span>
+              <span class="tag tag-teal" id="pt-page-stats">加载中...</span>
+            </div>
+            <p class="card-desc" style="margin-bottom:10px">
+              来自 <code>art_ui_pettype</code>，自动解析游戏 <code>skillTypes.bytes</code> 标注全量官方中文属性名。点击「👁️ 实机预览」可一键跳回对战实机拼图查看上身效果，点击「🖼️ 换此图」全游戏同步换皮！
+            </p>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <input class="input" id="pt-page-search" style="flex:1;min-width:220px" placeholder="搜属性中文名或序号（如 混沌 / 圣灵 / 草 / 火 / 电 / 属性 / 36）..." oninput="extStudios.ptPageOnSearch()" />
+              <button class="btn btn-sm btn-primary pt-flt-btn active" data-flt="all" onclick="extStudios.ptPageSetFilter('all')">全部</button>
+              <button class="btn btn-sm pt-flt-btn" data-flt="single" onclick="extStudios.ptPageSetFilter('single')">单属性</button>
+              <button class="btn btn-sm pt-flt-btn" data-flt="double" onclick="extStudios.ptPageSetFilter('double')">双属性</button>
+              <button class="btn btn-sm pt-flt-btn" data-flt="mod" onclick="extStudios.ptPageSetFilter('mod')">仅已改</button>
+            </div>
+            <div id="pt-page-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:9px;max-height:600px;overflow-y:auto;padding-right:4px"></div>
           </div>
         </div>
 
@@ -3213,6 +3324,93 @@ html, body {
         </div>
       </section>
 
+      <!-- PAGE: TIER-2 UI STUDIO (PEAK JIHAD / PETBAG / BASE ROOMS & FURNITURE / MAP TRAIL & CHAT BUBBLES) -->
+      <section class="page" id="page-tier2ui">
+        <div class="card">
+          <div class="card-title">
+            <span>🏟️ 巅峰圣战 · 精灵背包 · 基地小屋 &amp; 地图脚印气泡定制台</span>
+            <button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('')">↩️ 还原全部影音与界面</button>
+          </div>
+          <div class="subtabs" style="margin-bottom:12px">
+            <button class="subtab t2-subtab active" data-sub="peak" onclick="tier2Studio.setSub('peak')">🏟️ 巅峰圣战 (房间 / BP / 首页)</button>
+            <button class="subtab t2-subtab" data-sub="petbag" onclick="tier2Studio.setSub('petbag')">🎒 精灵背包 UI 主题</button>
+            <button class="subtab t2-subtab" data-sub="room" onclick="tier2Studio.setSub('room')">🏠 基地小屋壁纸 &amp; 家具</button>
+            <button class="subtab t2-subtab" data-sub="trail" onclick="tier2Studio.setSub('trail')">👣 地图脚印拖尾 &amp; 聊天气泡</button>
+          </div>
+
+          <div class="subpanel t2-subpanel active" id="t2-sub-peak">
+            <p class="card-desc" style="margin-bottom:10px">
+              专为巅峰玩家打造：1:1 实机拼图支持 <b>巅峰首页（含神光赛季动态视频 &amp; dfbg 底图）</b>、<b>竞技模式主界面（含默认大背景）</b>、<b>6v6 竞技 BP</b> 与 <b>专家模式 BP</b>，点哪改哪！
+            </p>
+            <div class="row" style="gap:7px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <button class="btn btn-sm btn-primary t2-peak-mode-btn active" data-mode="visual_peak_first" onclick="tier2Studio.setPeakMode('visual_peak_first')">🖥️ 巅峰首页拼图</button>
+              <button class="btn btn-sm t2-peak-mode-btn" data-mode="visual_peak_sports" onclick="tier2Studio.setPeakMode('visual_peak_sports')">🏆 竞技模式拼图</button>
+              <button class="btn btn-sm t2-peak-mode-btn" data-mode="visual_peak_6v6_bp" onclick="tier2Studio.setPeakMode('visual_peak_6v6_bp')">⚔️ 6v6 竞技 BP 拼图</button>
+              <button class="btn btn-sm t2-peak-mode-btn" data-mode="visual_peak_bp" onclick="tier2Studio.setPeakMode('visual_peak_bp')">⚔️ 专家模式 BP 拼图</button>
+              <button class="btn btn-sm t2-peak-mode-btn" data-mode="sbg" onclick="tier2Studio.setPeakMode('sbg')">🖼️ 全景大背景 (41张)</button>
+              <button class="btn btn-sm t2-peak-mode-btn" data-mode="peak_first" onclick="tier2Studio.setPeakMode('peak_first')">🧩 首页散件</button>
+              <button class="btn btn-sm t2-peak-mode-btn" data-mode="peak_bp" onclick="tier2Studio.setPeakMode('peak_bp')">🧩 BP散件</button>
+              <input class="input" id="t2-peak-search" style="flex:1;min-width:140px" placeholder="搜背景或部件名..." oninput="tier2Studio.onSearchInput('peak')" />
+              <span class="tag tag-teal" id="t2-peak-count">0</span>
+            </div>
+            <div id="t2-peak-visual"></div>
+            <div id="t2-peak-quick" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:10px;margin-bottom:10px"></div>
+            <div id="t2-peak-groups" class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
+            <div id="t2-peak-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;max-height:520px;overflow-y:auto;padding-right:4px"></div>
+          </div>
+
+          <div class="subpanel t2-subpanel" id="t2-sub-petbag">
+            <p class="card-desc" style="margin-bottom:10px">
+              已按游戏真实 Unity UI 布局 1:1 拼出 <b>精灵背包主界面 &amp; 精灵仓库实机画面</b>（含全屏星空背景 <code>imgNewCommonBg</code>、左侧 12 格、仓库/恢复按钮、右侧信息/技能与 6 大页签）——<b>直接点击画面里想改的地方就能裁剪换图</b>！下方仍保留完整散件清单供精细检索。
+            </p>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <button class="btn btn-sm btn-primary t2-petbag-scene-btn active" data-scene="petbag_main" onclick="tier2Studio.setPetBagScene('petbag_main')">🖥️ 精灵背包主界面（实机拼图）</button>
+              <button class="btn btn-sm t2-petbag-scene-btn" data-scene="petbag_storage" onclick="tier2Studio.setPetBagScene('petbag_storage')">📦 精灵仓库界面（实机拼图）</button>
+            </div>
+            <div id="t2-petbag-visual"></div>
+            <details style="margin-top:8px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg)">
+              <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-sec)">🧩 展开全部零散部件清单（新版背包 228 部件 + 通用模块 201 部件）</summary>
+              <div class="row" style="gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center">
+                <button class="btn btn-sm btn-primary t2-petbag-pack-btn active" data-pack="petbag_main" onclick="tier2Studio.setPetBagPack('petbag_main')">🎒 新版背包主界面 (228部件)</button>
+                <button class="btn btn-sm t2-petbag-pack-btn" data-pack="petbag_modules" onclick="tier2Studio.setPetBagPack('petbag_modules')">🧩 背包通用模块图集 (201部件)</button>
+                <input class="input" id="t2-petbag-search" style="flex:1;min-width:180px" placeholder="搜背包部件名（如 di2 / skill / mark / btn / dream）..." oninput="tier2Studio.onSearchInput('petbag')" />
+                <span class="tag tag-teal" id="t2-petbag-count">0</span>
+              </div>
+              <div id="t2-petbag-quick" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:10px;margin-bottom:10px"></div>
+              <div id="t2-petbag-groups" class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
+              <div id="t2-petbag-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;max-height:460px;overflow-y:auto;padding-right:4px"></div>
+            </details>
+          </div>
+
+          <div class="subpanel t2-subpanel" id="t2-sub-room">
+            <p class="card-desc" style="margin-bottom:10px">
+              已同步解析 <code>room.bytes</code>（36 套基地房型中文名）与 <code>furniture.bytes</code>（506 件家具中文名）：把任意基地小屋的 <b>1920×1120 全屏背景</b> 换成你的专属二次元/风景壁纸，或魔改任意基地家具贴图！
+            </p>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <button class="btn btn-sm btn-primary t2-room-mode-btn active" data-mode="room_bg" onclick="tier2Studio.setRoomMode('room_bg')">🖼️ 36 套基地小屋高清壁纸 (1920×1120)</button>
+              <button class="btn btn-sm t2-room-mode-btn" data-mode="fitment" onclick="tier2Studio.setRoomMode('fitment')">🪑 506 件基地家具贴图</button>
+              <input class="input" id="t2-room-search" style="flex:1;min-width:180px" placeholder="搜基地或家具中文名（如 默认房型 / 克洛斯 / 赫尔卡 / 梦星阁 / 精灵仓库 / 勋章）..." oninput="tier2Studio.onSearchInput('room')" />
+              <span class="tag tag-teal" id="t2-room-count">0</span>
+            </div>
+            <div id="t2-room-quick" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:10px;margin-bottom:10px"></div>
+            <div id="t2-room-groups" class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
+            <div id="t2-room-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;max-height:520px;overflow-y:auto;padding-right:4px"></div>
+          </div>
+
+          <div class="subpanel t2-subpanel" id="t2-sub-trail">
+            <p class="card-desc" style="margin-bottom:10px">
+              自定义玩家在星际地图行走时的 <b>炫彩脚印 / 移动拖尾贴图</b>（<code>PlayerTrail</code>）以及 <b>地图头顶 / 通用聊天气泡底框</b>（<code>common_bubble_bg</code>），换透明底自定义 PNG 即可拥有独一无二的地图特效！
+            </p>
+            <div style="font-weight:700;font-size:13px;margin:6px 0 8px">1. 地图行走脚印 / 移动拖尾特效贴图（game_prefabs_sceneobjects）</div>
+            <div id="t2-trail-quick" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-bottom:14px"></div>
+            <div id="t2-trail-grid" style="display:none"></div>
+            <div style="font-weight:700;font-size:13px;margin:10px 0 8px">2. 地图聊天气泡与消息底框（art_ui_common）</div>
+            <div id="t2-bubble-quick" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-bottom:10px"></div>
+            <div id="t2-bubble-grid" style="display:none"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- PAGE: PROFILE (NAMECARD / AVATAR / FRAME / DYNAMIC SPINE / EMOJI) & PET HALF/BODY ART STUDIO -->
       <section class="page" id="page-profile_art">
         <div class="card">
@@ -3345,18 +3543,49 @@ html, body {
       <section class="page" id="page-radar">
         <div class="card">
           <div class="card-title">
-            <span>🔭 周更透视镜 · 拆包速报（100% 本地只读，自动对比两周官方清单差异）</span>
-            <div class="row" style="gap:6px">
+            <span>🔭 周更透视镜 2.0 · 资源 &amp; 配置表深度解包（100% 本地只读）</span>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
               <button class="btn btn-sm btn-teal" onclick="profileRadarStudio.radarCaptureNow(this)">📸 拍当前基线快照</button>
+              <button class="btn btn-sm" onclick="profileRadarStudio.radarExportLongPng()" title="将当前展示的配置表词条/技能/印记渲染成高清清爽长图 PNG 供发群分享">🖼️ 导出速报长图</button>
               <button class="btn btn-sm btn-primary" onclick="profileRadarStudio.radarCopyMarkdown()">📋 复制 Markdown 速报</button>
             </div>
           </div>
           <div class="subtabs" style="margin-bottom:12px">
-            <button class="subtab radar-subtab active" data-sub="diff" onclick="profileRadarStudio.radarSetSub('diff')">🔍 双版本周更透视对比</button>
-            <button class="subtab radar-subtab" data-sub="latest" onclick="profileRadarStudio.radarSetSub('latest')">🆕 当期最新编号速览</button>
+            <button class="subtab radar-subtab active" data-sub="config" onclick="profileRadarStudio.radarSetSub('config')">📜 配置表深度解包（词条/技能/印记/魂印）</button>
+            <button class="subtab radar-subtab" data-sub="diff" onclick="profileRadarStudio.radarSetSub('diff')">🔍 美术/音频资源差异</button>
+            <button class="subtab radar-subtab" data-sub="latest" onclick="profileRadarStudio.radarSetSub('latest')">🆕 当期最新编号图鉴</button>
           </div>
 
-          <div class="radar-subpanel" id="radar-sub-diff">
+          <div class="radar-subpanel" id="radar-sub-config">
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+              <div class="row" style="gap:5px">
+                <button class="btn btn-sm radar-cfg-mode active" data-m="latest" onclick="profileRadarStudio.radarSetCfgMode('latest')">🆕 最新入库 / 全表搜索</button>
+                <button class="btn btn-sm radar-cfg-mode" data-m="diff" onclick="profileRadarStudio.radarSetCfgMode('diff')">⚖️ 双版本配置 Diff</button>
+              </div>
+              <div id="radar-cfg-diff-bar" class="row" style="gap:6px;flex:1;min-width:300px;display:none;align-items:center">
+                <select class="input" id="radar-cfg-old" style="flex:1;min-width:155px"></select>
+                <span style="font-weight:700;color:var(--text-sec)">→</span>
+                <select class="input" id="radar-cfg-new" style="flex:1;min-width:155px"></select>
+                <button class="btn btn-sm btn-primary" onclick="profileRadarStudio.radarRunConfigDiff(this)">🔍 对比配置</button>
+              </div>
+              <div id="radar-cfg-latest-bar" class="row" style="gap:6px;flex:1;min-width:260px;align-items:center">
+                <select class="input" id="radar-cfg-ver" style="width:190px" onchange="profileRadarStudio.radarLoadConfigLatest()"></select>
+                <input class="input" id="radar-cfg-search" style="flex:1;min-width:160px" placeholder="搜词条/技能/印记/精灵/魂印/编号（如 神代 / 2640 / 护盾）..." oninput="profileRadarStudio.radarOnCfgSearch(this.value)" />
+              </div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:12px" id="radar-cfg-pills">
+              <button class="btn btn-sm radar-cfg-cat active" data-c="skill_effects" onclick="profileRadarStudio.radarSetCfgCat('skill_effects')">📝 技能词条</button>
+              <button class="btn btn-sm radar-cfg-cat" data-c="moves" onclick="profileRadarStudio.radarSetCfgCat('moves')">⚡ 完整技能</button>
+              <button class="btn btn-sm radar-cfg-cat" data-c="sign_icons" onclick="profileRadarStudio.radarSetCfgCat('sign_icons')">🔖 战斗印记</button>
+              <button class="btn btn-sm radar-cfg-cat" data-c="effect_des" onclick="profileRadarStudio.radarSetCfgCat('effect_des')">📘 效果词典</button>
+              <button class="btn btn-sm radar-cfg-cat" data-c="pet_effects" onclick="profileRadarStudio.radarSetCfgCat('pet_effects')">✨ 精灵魂印</button>
+              <button class="btn btn-sm radar-cfg-cat" data-c="monsters" onclick="profileRadarStudio.radarSetCfgCat('monsters')">🧬 精灵种族</button>
+              <button class="btn btn-sm radar-cfg-cat" data-c="mintmarks" onclick="profileRadarStudio.radarSetCfgCat('mintmarks')">🔮 刻印表</button>
+            </div>
+            <div id="radar-cfg-result"></div>
+          </div>
+
+          <div class="radar-subpanel" id="radar-sub-diff" style="display:none">
             <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center">
               <select class="input" id="radar-pkg-sel" style="width:170px" onchange="profileRadarStudio.radarOnPkgChange(true)">
                 <option value="DefaultPackage">DefaultPackage（活动/立绘/CG/BGM）</option>
@@ -3462,7 +3691,7 @@ html, body {
           <div class="notice-banner-box" style="max-height:220px">
             <img src="/static/notice_banner.jpg" alt="SeerSkin Studio 公告配图" />
             <div class="notice-banner-overlay">
-              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 <span id="settings-banner-ver">v1.6.6</span></div>
+              <div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#93c5fd;margin-bottom:4px">SEERSKIN STUDIO · 开源免费桌面版 <span id="settings-banner-ver">v1.7.0</span></div>
               <div style="font-size:20px;font-weight:800;color:#fff;margin-bottom:6px">公告与联合制作说明</div>
               <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">联合制作：<b style="color:#fde68a">Minakami佑栖</b> × <b style="color:#c4b5fd">哈基米（Gemini）</b></div>
               <div>
@@ -3476,7 +3705,7 @@ html, body {
           <div class="card-title">
             <div class="row" style="gap:8px;flex-wrap:wrap">
               <span>🔄 软件版本与在线更新</span>
-              <span class="tag tag-teal" id="upd-cur-ver">当前 v1.6.6</span>
+              <span class="tag tag-teal" id="upd-cur-ver">当前 v1.8.0</span>
               <span class="tag" id="upd-status-badge" style="background:var(--bg);color:var(--text-sec);border:1px solid var(--border)">等待检测</span>
             </div>
             <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -3656,7 +3885,7 @@ html, body {
     <div class="notice-banner-box">
       <img src="/static/notice_banner.jpg" alt="哈基米欢迎配图" />
       <div class="notice-banner-overlay">
-        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.6.6</span>
+        <span class="tag tag-teal" style="align-self:flex-start;margin-bottom:8px;background:rgba(20,184,166,0.28);color:#5eead4">SeerSkin Studio v1.8.0</span>
         <div style="font-size:21px;font-weight:800;color:#ffffff;line-height:1.3">欢迎使用赛尔号换肤与自制皮肤工作台 ✨</div>
         <div style="font-size:13px;color:#e2e8f0;margin-top:8px">
           作者：<b style="color:#fde68a">Minakami佑栖</b> &amp; <b style="color:#c4b5fd">哈基米（Gemini）</b>
@@ -3678,12 +3907,11 @@ html, body {
           </div>
         </div>
       </div>
-      <div style="font-size:13px;font-weight:800;color:var(--text)">✨ v1.6.6 本版新增亮点</div>
+      <div style="font-size:13px;font-weight:800;color:var(--text)">✨ v1.8.0 本版新增亮点</div>
       <ul class="notice-list">
-        <li><b>💥 战斗结算可视化排版工坊（P5R 风格自由定制）</b>：位于「⚔️ 对战界面换肤」，支持上传全屏透明前景框 PNG，并在 <code>1136×640</code> 画布上对 6 槽位<b>自由拖拽调换位置、缩放、斜切旋转与图层排序</b>，内置 P5R 斜切 6 连分镜 / 漫画六宫格预设与模板导出，换宠秒刷头像与半身像，写入后任意出战队伍自动套用版式！</li>
-        <li><b>🃏 个人名片 · 头像/框 · 81 表情包 &amp; 动态 Spine 工坊</b>：覆盖 72 套个人名片、79 款头像、117 款头像框、81 款静态表情（24 经典 + 57 活动）与 5,872 只精灵半身/全身立绘定制；自动识别全部 12 款官方动态 Spine（名片/头像/头像框/表情），支持<b>静态款一键「✨ 升动态」</b>、PMA 图集替换、官方画幅裁切 WebGL 预览（支持滚轮缩放/拖拽）与透明循环 GIF 导出。</li>
-        <li><b>🖱️ 全局拖放上传 + 二级裁剪微调弹窗 &amp; 🔭 周更透视镜</b>：全站图片替换均支持文件直接拖入窗口并进入二级裁剪/叠影对比微调；新增本地只读「周更透视镜」，自动保存清单快照一键透视每周更新新增精灵、立绘、印记与 BGM。</li>
-        <li><b>⚡ 引擎提速 2.3× + 无壳瘦身 EXE 直降 9 MB + 热更重载全面加固</b>：优化 YooAsset 解析与配置只读缓存，安装包瘦身至约 22 MB（绝不加壳、兼容 Win7–Win11）；同步修复热更后自动重载权限报错、自定义头像误报未生效、实机对战背景原包自动认领还原，展厅新增群友自制 SWF「萌君索伦森」（共 40 款）。</li>
+        <li><b>🎵 全游 BGM 电台升级 &amp; 101 系统/战斗音效工坊</b>：精准解析 <code>map.bytes</code> 自动匹配 <b>617 首星球地图中文曲名</b>（搜克洛斯/海洋星/巅峰秒出），新增一键导出原声 WAV；重磅上线 <b>14 包 · 101 个系统与战斗音效定制</b>（战斗胜负 <code>Sound_Win/Lost</code>、按钮点击 <code>ButtonHit</code>、抽卡/抽刻印/解锁成就等），多 Clip 无损重组，支持单项精准还原与周更自动重载！</li>
+        <li><b>🏟️ 全新「巅峰 · 背包 &amp; 小屋」定制台</b>：一站式换肤 <b>巅峰圣战</b>（37 张全景房间/大厅/圣战令背景 + 匹配动效 Spine + 巅峰禁选 BP 界面 + 巅峰首页 150 部件）、<b>精灵背包 UI</b>（451 部件）、<b>36 套基地小屋 1920×1120 高清壁纸</b>（自动映射 <code>room.bytes</code> 中文房型名）与 <b>506 件基地家具</b>、以及 <b>地图行走脚印拖尾 &amp; 聊天气泡底框</b>！</li>
+        <li><b>📜 周更透视镜 2.0 · 配置表深度解包 &amp; 速报长图</b>：100% 本地只读解析 <code>ConfigPackage</code> 7 大核心配置表（技能词条/完整技能/印记/魂印/精灵/刻印），支持双版本配置 Diff、一键复制 Markdown 与高清速报长图 PNG 导出。</li>
       </ul>
       <details style="border:1px solid var(--border);border-radius:10px;padding:8px 12px;background:var(--bg)">
         <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-sec)">📜 展开历史更新记录（v1.6.0 ~ v1.6.5）与全玩法说明</summary>
@@ -3779,8 +4007,9 @@ const PAGE_TITLES = {
   autocard: "🃏 群星牌换肤",
   littlehero: "🎭 小小精灵工坊",
   mintmark: "🔮 刻印贴图 & 品质工坊",
-  mediaui: "🎵 首页启动 · 大厅样式 & BGM 定制台",
+  mediaui: "🎵 首页启动 · 大厅样式 · 全游 BGM & 音效电台",
   battleui: "⚔️ 对战界面皮肤工坊",
+  tier2ui: "🏟️ 巅峰圣战 · 精灵背包 · 基地小屋 & 脚印气泡",
   profile_art: "🃏 个人名片 · 玩家头像/框 & 精灵立绘工坊",
   radar: "🔭 周更透视镜 · 拆包速报",
   active: "已生效换肤 & 还原",
@@ -3810,6 +4039,7 @@ function switchPage(p) {
   if (p === "mintmark" && window.extStudios) window.extStudios.onMintmarkPageOpen();
   if (p === "mediaui" && window.extStudios) window.extStudios.onMediaUiPageOpen();
   if (p === "battleui" && window.extStudios) window.extStudios.onBattleUiPageOpen();
+  if (p === "tier2ui" && window.tier2Studio) window.tier2Studio.onPageOpen();
   if (p === "profile_art" && window.profileRadarStudio) window.profileRadarStudio.onProfileArtPageOpen();
   if (p === "radar" && window.profileRadarStudio) window.profileRadarStudio.onRadarPageOpen();
   if (p === "active" && window.extStudios && STATE) window.extStudios.renderActiveEntries(STATE.mintmark_entries || [], STATE.media_ui_entries || [], STATE.profile_art_entries || [], STATE.battle_result_active || null);
@@ -3820,11 +4050,11 @@ document.querySelectorAll(".nav-btn").forEach(btn => {
   btn.addEventListener("click", () => switchPage(btn.dataset.page));
 });
 
-document.querySelectorAll(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab):not(.mm-subtab):not(.med-subtab):not(.bat-subtab):not(.pa-subtab):not(.radar-subtab)").forEach(btn => {
+document.querySelectorAll(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab):not(.mm-subtab):not(.med-subtab):not(.bat-subtab):not(.t2-subtab):not(.pa-subtab):not(.radar-subtab)").forEach(btn => {
   btn.addEventListener("click", () => {
     const sub = btn.dataset.sub;
-    document.querySelectorAll(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab):not(.mm-subtab):not(.med-subtab):not(.bat-subtab)").forEach(b => b.classList.toggle("active", b === btn));
-    document.querySelectorAll(".subpanel:not(.sumo-subpanel):not(.ac-subpanel):not(.lh-subpanel):not(.mm-subpanel):not(.med-subpanel):not(.bat-subpanel)").forEach(p => p.classList.toggle("active", p.id === "sub-" + sub));
+    document.querySelectorAll(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab):not(.mm-subtab):not(.med-subtab):not(.bat-subtab):not(.t2-subtab):not(.pa-subtab):not(.radar-subtab)").forEach(b => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".subpanel:not(.sumo-subpanel):not(.ac-subpanel):not(.lh-subpanel):not(.mm-subpanel):not(.med-subpanel):not(.bat-subpanel):not(.t2-subpanel):not(.pa-subpanel):not(.radar-subpanel)").forEach(p => p.classList.toggle("active", p.id === "sub-" + sub));
   });
 });
 
@@ -3963,12 +4193,16 @@ function renderState(st) {
   const pillMm = document.getElementById("pill-mintmark");
   if (pillMm) { pillMm.textContent = String(mmEntries.length); pillMm.style.display = mmEntries.length > 0 ? "inline-block" : "none"; }
   const _batPacks = new Set(["battle", "headframe", "signbuff", "buff", "abnormal", "bosseffect", "ability"]);
+  const _t2Packs = new Set(["peak_first", "peak_bp", "petbag_main", "petbag_modules", "fitment", "scene_fx", "chat_bubble"]);
   const batCnt = mediaEntries.filter(e => e.kind === "battle_scene_bg" || _batPacks.has(e.pack_id)).length + brActive;
-  const medCnt = mediaEntries.length - batCnt;
+  const t2Cnt = mediaEntries.filter(e => e.kind === "standalone_bg" || _t2Packs.has(e.pack_id)).length;
+  const medCnt = mediaEntries.length - (batCnt - brActive) - t2Cnt;
   const pillMed = document.getElementById("pill-mediaui");
   if (pillMed) { pillMed.textContent = String(medCnt); pillMed.style.display = medCnt > 0 ? "inline-block" : "none"; }
   const pillBat = document.getElementById("pill-battleui");
   if (pillBat) { pillBat.textContent = String(batCnt); pillBat.style.display = batCnt > 0 ? "inline-block" : "none"; }
+  const pillT2 = document.getElementById("pill-tier2ui");
+  if (pillT2) { pillT2.textContent = String(t2Cnt); pillT2.style.display = t2Cnt > 0 ? "inline-block" : "none"; }
   const sumoCnt = extraSwaps.filter(e => e.domain === "sumo").length;
   const acCnt = extraSwaps.filter(e => e.domain === "autocard").length;
   const pillSumo = document.getElementById("pill-sumo");
@@ -7526,6 +7760,8 @@ async function repairAllHeadBundles() {
 <script src="/static/battle_sim_preview.js"></script>
 <script src="/static/skill_fx_studio.js"></script>
 <script src="/static/ext_studios.js"></script>
+<script src="/static/ui_visual_composer.js"></script>
+<script src="/static/tier2_studio.js"></script>
 <script src="/static/profile_radar_studio.js"></script>
 <script src="/static/battle_result_studio.js"></script>
 </body>

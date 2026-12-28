@@ -2054,6 +2054,103 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         msg
     }
 
+    // ------------------------------------------------------------------
+    // v1.8.0: Battle Result Presets/ZIP, Pet Art, Battle FX, 5-Slot Voice & Signboard
+    // ------------------------------------------------------------------
+    fun applyBattleResultPreset(presetId: String, label: String) =
+        runTask("正在写入战斗结算版式「$label」...") {
+            val msg = modesEngine.applyBattleResultPreset(presetId, log = ::appendLog)
+            refreshStyleAndModesAfterWrite()
+            msg
+        }
+
+    fun importAndApplyBattleResultZip(zipUri: Uri) =
+        runTask("正在导入 PC 战斗结算模板包并写入游戏...") {
+            val msg = modesEngine.importAndApplyBattleResultZip(zipUri, log = ::appendLog)
+            refreshStyleAndModesAfterWrite()
+            msg
+        }
+
+    fun replacePetArt(
+        artKind: String,
+        pid: String,
+        petName: String,
+        bundleName: String,
+        croppedBitmap: Bitmap,
+    ) = runTask("正在编码并写入「$petName」立绘...") {
+        try {
+            val msg = modesEngine.replacePetArt(artKind, pid, petName, bundleName, croppedBitmap, log = ::appendLog)
+            refreshStyleAndModesAfterWrite()
+            msg
+        } finally {
+            if (!croppedBitmap.isRecycled) croppedBitmap.recycle()
+        }
+    }
+
+    fun swapPetArtOfficial(
+        artKind: String,
+        target: ModesEngine.PetArtItem,
+        source: ModesEngine.PetArtItem,
+    ) = runTask("正在将「${target.name}」立绘互换为「${source.name}」...") {
+        val tb = if (artKind == "pet_half") target.halfBundle else target.bodyBundle
+        val sb = if (artKind == "pet_half") source.halfBundle else source.bodyBundle
+        val msg = modesEngine.swapPetArtOfficial(
+            artKind, target.pid, target.name, tb, source.pid, source.name, sb, log = ::appendLog
+        )
+        refreshStyleAndModesAfterWrite()
+        msg
+    }
+
+    fun replaceBattleFxSprite(
+        item: ModesEngine.BattleFxItem,
+        croppedBitmap: Bitmap,
+    ) = runTask("正在写入战斗图标「${item.title}」...") {
+        try {
+            val msg = modesEngine.replaceBattleFxSprite(
+                item.kind, item.bundleName, item.spriteName, item.title, croppedBitmap, log = ::appendLog
+            )
+            refreshStyleAndModesAfterWrite()
+            msg
+        } finally {
+            if (!croppedBitmap.isRecycled) croppedBitmap.recycle()
+        }
+    }
+
+    fun applySignboardVoice(
+        petId: Int,
+        petName: String,
+        bubbleText: String,
+        audioUri: Uri?,
+    ) = runTask("正在写入「$petName」主界面看板台词与语音...") {
+        val msg = modesEngine.applySignboardVoiceFromUri(petId, petName, bubbleText, audioUri, log = ::appendLog)
+        refreshStyleAndModesAfterWrite()
+        msg
+    }
+
+    fun applyPetEntranceVoice(
+        petId: Int,
+        petName: String,
+        audioUri: Uri,
+        battleOnlyGate: Boolean,
+    ) = runTask("正在转码并注入「$petName」登场语音...") {
+        val msg = modesEngine.applyPetEntranceVoiceFromUri(petId, petName, audioUri, battleOnlyGate, log = ::appendLog)
+        refreshStyleAndModesAfterWrite()
+        msg
+    }
+
+    fun applyPetSkillVoice(
+        petId: Int,
+        petName: String,
+        skillId: Int,
+        skillName: String,
+        audioUri: Uri,
+        speedGuard: Float,
+    ) = runTask("正在转码并绑定「$petName · $skillName」技能语音...") {
+        val msg = modesEngine.applyPetSkillVoiceFromUri(petId, petName, skillId, skillName, audioUri, speedGuard, log = ::appendLog)
+        refreshStyleAndModesAfterWrite()
+        msg
+    }
+
     fun decodeBitmapFromUriPublic(uri: Uri): Bitmap? = decodeBitmapFromUri(uri)
 
     private fun decodeBitmapFromUri(uri: Uri): Bitmap? {
