@@ -801,7 +801,7 @@ class SkinEngine:
             if ent.transform:
                 transform_parent[ent.transform] = ent
 
-        # Also collect pet IDs present in PetAnimPackage that might not be in monsters.bytes (e.g. 29000xxxx / 15xxx)
+        # Also collect pet IDs present in PetAnimPackage that might not be in monsters.bytes (e.g. 29000xxxx / 15xxx / 2900871)
         pet_ids_in_anim: set[int] = set()
         for apath, _ in pet_m.assets:
             m_re = re.match(r"^Assets/Pets/(\d+)\.prefab$", apath, re.IGNORECASE)
@@ -810,15 +810,20 @@ class SkinEngine:
 
         cached_ppets_ids: set[str] = set()
         cached_tl_spine_ids: set[str] = set()
+        tl_spine_bundles: Dict[str, ym.BundleRecord] = {}
         for b in pet_m.bundles:
             if b.name.startswith("ppets_"):
                 _, bdp, _ = ym.bundle_cache_paths(pet_cdir, b.fhash)
                 if os.path.isfile(bdp):
                     cached_ppets_ids.add(b.name[6:])
-            elif b.name.startswith("pskilltimeline_spines_"):
-                _, bdp, _ = ym.bundle_cache_paths(pet_cdir, b.fhash)
-                if os.path.isfile(bdp):
-                    cached_tl_spine_ids.add(b.name[len("pskilltimeline_spines_") :])
+            elif b.name.startswith(SKILLTIMELINE_SPINE_PREFIX):
+                sid = b.name[len(SKILLTIMELINE_SPINE_PREFIX) :]
+                if sid.isdigit() and int(sid) > 0:
+                    pet_ids_in_anim.add(int(sid))
+                    tl_spine_bundles[sid] = b
+                    _, bdp, _ = ym.bundle_cache_paths(pet_cdir, b.fhash)
+                    if os.path.isfile(bdp):
+                        cached_tl_spine_ids.add(sid)
 
         head_exists_cache: Dict[int, bool] = {}
 
@@ -879,15 +884,18 @@ class SkinEngine:
                     display_name = f"特殊模型 #{pid_s}"
 
             p_hit = pet_m.find_asset(PET_PREFAB_FMT % pid_s)
-            has_model = False
+            tl_bundle = tl_spine_bundles.get(pid_s)
+            has_ppets_model = False
             if p_hit:
                 _, pb = p_hit
                 _, pdp, _ = ym.bundle_cache_paths(pet_cdir, pb.fhash)
-                has_model = os.path.isfile(pdp)
+                has_ppets_model = os.path.isfile(pdp)
+            has_tl_spine_cached = pid_s in cached_tl_spine_ids
+            has_model = has_ppets_model or has_tl_spine_cached
             _rid_for_anim = ent.real_id if ent else 0
             if p_hit:
                 has_anim = p_hit[1].fsize > EMPTY_SHELL_MAX_BYTES
-            elif pet_m.bundle_by_name.get(f"{SKILLTIMELINE_SPINE_PREFIX}{pid_s}"):
+            elif tl_bundle is not None:
                 has_anim = True
             elif _rid_for_anim > 0:
                 _rh = pet_m.find_asset(PET_PREFAB_FMT % str(_rid_for_anim))
@@ -895,17 +903,19 @@ class SkinEngine:
             else:
                 has_anim = False
             is_empty_shell = bool(p_hit) and not has_anim
-            bundle_fsize = int(p_hit[1].fsize) if p_hit else 0
+            bundle_fsize = int(p_hit[1].fsize) if p_hit else (int(tl_bundle.fsize) if tl_bundle is not None else 0)
             migrated_to = ""
             if is_empty_shell and pid < 10000:
                 m10 = pet_m.find_asset(PET_PREFAB_FMT % str(pid + 10000))
                 if m10 and int(m10[1].fsize) > EMPTY_SHELL_MAX_BYTES:
                     migrated_to = str(pid + 10000)
-            if has_model:
+            if has_ppets_model:
                 model_kind = "ppets"
-            elif pid_s in cached_tl_spine_ids:
+            elif has_tl_spine_cached:
                 model_kind = "skilltimeline"
             elif ent and ent.real_id and str(ent.real_id) in cached_ppets_ids:
+                model_kind = "real_id"
+            elif ent and ent.real_id and str(ent.real_id) in cached_tl_spine_ids:
                 model_kind = "real_id"
             else:
                 model_kind = "uncached"
@@ -1251,6 +1261,94 @@ class SkinEngine:
 
             real_id_map = self._resolve_monster_real_id_map(norm)
 
+            # Seamless Spine (SkillTimeline) skin routing & atomic dual-form pairing (e.g. 4950 <- 1400871 + 290004950 <- 2900871)
+            any_tl_spine_skin = any(
+                (find_pet_model_bundle(pet_m, sp) or ("", None, ""))[2] == "skilltimeline"
+                for _, sp, _ in normalized_items
+            )
+            if any_tl_spine_skin:
+                base_t, base_s, base_ht = normalized_items[0]
+                if base_t not in real_id_map:
+                    raise SkinEngineError(
+                        f"#{base_s} 为次世代 Spine 模型，无法单独写入传统变形包 #{base_t}；"
+                        f"请将目标设为本体精灵并勾选「同时联动替换变形后形态」执行双形态换肤。"
+                    )
+                base_s_hit = find_pet_model_bundle(pet_m, base_s)
+                if not base_s_hit:
+                    raise SkinEngineError(f"PetAnimPackage 清单中未找到皮肤精灵 #{base_s}")
+                self._ensure_bundle_cached(norm, PET_PKG, base_s_hit[1], log=log)
+
+                tf_t = tf_s = tf_ht = ""
+                if len(normalized_items) >= 2:
+                    tf_t, tf_s, tf_ht = normalized_items[1]
+                    tf_s_hit = find_pet_model_bundle(pet_m, tf_s)
+                    if not tf_s_hit:
+                        raise SkinEngineError(f"PetAnimPackage 清单中未找到变形皮肤模型 #{tf_s}")
+                    self._ensure_bundle_cached(norm, PET_PKG, tf_s_hit[1], log=log)
+
+                head_pairs: List[Tuple[str, str]] = []
+                if sync_head:
+                    if not custom_head_png_bytes:
+                        head_pairs.append((base_ht, base_s))
+                    if tf_t and tf_s:
+                        head_pairs.append((tf_ht, tf_s))
+
+                log(
+                    f"[Spine换肤] 检测到次世代 Spine 皮肤 #{base_s}"
+                    + (f"（同步联动变形形态 #{tf_t} <- #{tf_s}）" if tf_s else "")
+                    + "，自动启用 ConfigPackage 配置调用 + SkillTimeline 特效别名路由..."
+                )
+                sc_res = self.install_special_call(
+                    norm,
+                    base_t,
+                    base_s,
+                    transform_id=tf_s or None,
+                    head_pairs=head_pairs or None,
+                    log=log,
+                )
+                if sync_head and custom_head_png_bytes:
+                    self.update_pet_head_only(norm, base_ht, custom_head_png_bytes, log=log)
+                if record_plan:
+                    self.record_plan_entry(
+                        {
+                            "kind": "special_call",
+                            "target_pid": base_t,
+                            "real_id": base_s,
+                            "transform_id": tf_s or "",
+                            "head_pairs": [[a, b] for a, b in head_pairs],
+                        }
+                    )
+                res_items = [
+                    {
+                        "target_pid": base_t,
+                        "skin_pid": base_s,
+                        "head_target": base_ht,
+                        "new_model_hash": sc_res.get("config_hash", ""),
+                        "head_synced": bool(sync_head),
+                        "mode": "skilltimeline_special_call",
+                    }
+                ]
+                if tf_t and tf_s:
+                    res_items.append(
+                        {
+                            "target_pid": tf_t,
+                            "skin_pid": tf_s,
+                            "head_target": tf_ht,
+                            "new_model_hash": sc_res.get("config_hash", ""),
+                            "head_synced": bool(sync_head),
+                            "mode": "skilltimeline_special_call",
+                        }
+                    )
+                return {
+                    "count": len(res_items),
+                    "items": res_items,
+                    "pet_bundles_updated": 0,
+                    "head_bundles_updated": len(sc_res.get("head_bundles_updated") or []),
+                    "special_call": sc_res,
+                }
+
+            # Pre-validate ALL pairs in a traditional ppets batch before mutating any cache/manifest (all-or-nothing)
+            resolved_pairs: List[Tuple[str, str, str, str, ym.BundleRecord, str, ym.BundleRecord]] = []
             for target_pid, skin_pid, head_target in normalized_items:
                 t_hit = pet_m.find_asset(PET_PREFAB_FMT % target_pid)
                 if not t_hit:
@@ -1275,6 +1373,11 @@ class SkinEngine:
 
                 _, t_bundle = t_hit
                 s_path, s_bundle = s_hit
+                self._ensure_bundle_cached(norm, PET_PKG, t_bundle, log=log)
+                self._ensure_bundle_cached(norm, PET_PKG, s_bundle, log=log)
+                resolved_pairs.append((target_pid, skin_pid, head_target, eff_skin_pid, t_bundle, s_path, s_bundle))
+
+            for target_pid, skin_pid, head_target, eff_skin_pid, t_bundle, s_path, s_bundle in resolved_pairs:
                 t_dpath = self._ensure_bundle_cached(norm, PET_PKG, t_bundle, log=log)
                 s_dpath = self._ensure_bundle_cached(norm, PET_PKG, s_bundle, log=log)
 
@@ -2840,9 +2943,11 @@ class SkinEngine:
                         continue
                     _, th_b = th_hit
                     _, sh_b = sh_hit
-                    _, th_dp, _ = ym.bundle_cache_paths(head_cdir, th_b.fhash)
-                    _, sh_dp, _ = ym.bundle_cache_paths(head_cdir, sh_b.fhash)
-                    if not (os.path.isfile(th_dp) and os.path.isfile(sh_dp)):
+                    try:
+                        th_dp = self._ensure_bundle_cached(norm, HEAD_PKG, th_b, log=log)
+                        sh_dp = self._ensure_bundle_cached(norm, HEAD_PKG, sh_b, log=log)
+                    except Exception as hexc:
+                        log(f"[头像] 跳过 #{ht_s} <- #{hs_s}：{hexc}")
                         continue
                     orig_hb = ge.preserve_original_bundle(self.data_root, HEAD_PKG, th_b.fhash, th_dp)
                     if th_b.name not in head_live:
@@ -2872,8 +2977,11 @@ class SkinEngine:
             dst_eff_name = f"skilltimeline_effects_{t_pid}"
             src_eff_b = head_m.bundle_by_name.get(src_eff_name)
             if src_eff_b and head_m.bundle_by_name.get(dst_eff_name) is None:
-                _, src_eff_dp, _ = ym.bundle_cache_paths(head_cdir, src_eff_b.fhash)
-                if os.path.isfile(src_eff_dp):
+                try:
+                    src_eff_dp = self._ensure_bundle_cached(norm, HEAD_PKG, src_eff_b, log=log)
+                except Exception:
+                    src_eff_dp = ""
+                if src_eff_dp and os.path.isfile(src_eff_dp):
                     orig_eff_bak = ge.preserve_original_bundle(
                         self.data_root, HEAD_PKG, src_eff_b.fhash, src_eff_dp
                     )

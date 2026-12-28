@@ -4649,10 +4649,10 @@ function renderCatalog() {
       } else if (p.has_real_id_conflict) {
         const ridTip = `游戏内该表项实际调用 #${esc(p.real_id)}${p.real_id_name ? " " + esc(p.real_id_name) : ""}；本地同名独立包内容可能与名称不符，请点右侧 🎬 核验真身`;
         statusHtml = `<span class="tag tag-ok">独立包</span><span class="tag tag-warn" title="${ridTip}">实调 #${esc(p.real_id)}</span>`;
-      } else if (p.has_model) {
-        statusHtml = `<span class="tag tag-ok">已缓存</span>`;
       } else if (p.model_kind === "skilltimeline") {
         statusHtml = `<span class="tag tag-teal" title="次世代 Spine+Timeline 演出模型（本地已缓存），支持预览、拆件与演出视频替换/倍速">Spine已缓存</span>`;
+      } else if (p.has_model) {
+        statusHtml = `<span class="tag tag-ok">已缓存</span>`;
       } else if (p.model_kind === "real_id") {
         statusHtml = `<span class="tag tag-teal" title="该表项在配置表中复用 #${esc(p.real_id)}${p.real_id_name ? " " + esc(p.real_id_name) : ""} 的已缓存模型">复用 #${esc(p.real_id)}</span>`;
       } else {
