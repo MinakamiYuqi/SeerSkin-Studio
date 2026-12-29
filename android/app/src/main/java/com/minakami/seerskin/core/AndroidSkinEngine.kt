@@ -126,12 +126,20 @@ class AndroidSkinEngine(
 
             val cachedPpetsIds = HashSet<String>()
             val cachedSpineIds = HashSet<String>()
+            val tlSpineBundles = HashMap<String, YooManifest.BundleRecord>()
             for (b in petManifest.bundles) {
-                if (b.fhash !in cachedPetHashes) continue
-                if (b.name.startsWith("ppets_")) {
+                if (b.name.startsWith(SKILLTIMELINE_SPINE_PREFIX)) {
+                    val sid = b.name.removePrefix(SKILLTIMELINE_SPINE_PREFIX)
+                    val sidInt = sid.toIntOrNull()
+                    if (sidInt != null && sidInt > 0) {
+                        petIdsInAnim.add(sidInt)
+                        tlSpineBundles[sid] = b
+                        if (b.fhash in cachedPetHashes) {
+                            cachedSpineIds.add(sid)
+                        }
+                    }
+                } else if (b.name.startsWith("ppets_") && b.fhash in cachedPetHashes) {
                     cachedPpetsIds.add(b.name.removePrefix("ppets_"))
-                } else if (b.name.startsWith(SKILLTIMELINE_SPINE_PREFIX)) {
-                    cachedSpineIds.add(b.name.removePrefix(SKILLTIMELINE_SPINE_PREFIX))
                 }
             }
 
@@ -180,12 +188,15 @@ class AndroidSkinEngine(
                 }
 
                 val pHit = petManifest.findAsset(PET_PREFAB_FMT.format(pidS))
-                val hasModel = pHit != null && pHit.second.fhash in cachedPetHashes
+                val tlBundle = tlSpineBundles[pidS]
+                val hasPpetsModel = pHit != null && pHit.second.fhash in cachedPetHashes
+                val hasTlSpineCached = pidS in cachedSpineIds
+                val hasModel = hasPpetsModel || hasTlSpineCached
                 val realId = ent?.realId ?: 0
 
                 val hasAnim = when {
                     pHit != null -> pHit.second.fsize > EMPTY_SHELL_MAX_BYTES
-                    petManifest.bundleByName.containsKey("$SKILLTIMELINE_SPINE_PREFIX$pidS") -> true
+                    tlBundle != null -> true
                     realId > 0 -> {
                         val rHit = petManifest.findAsset(PET_PREFAB_FMT.format(realId.toString()))
                         rHit != null && rHit.second.fsize > EMPTY_SHELL_MAX_BYTES
@@ -193,7 +204,7 @@ class AndroidSkinEngine(
                     else -> false
                 }
                 val isEmptyShell = (pHit != null) && !hasAnim
-                val bundleFsize = pHit?.second?.fsize ?: 0L
+                val bundleFsize = pHit?.second?.fsize ?: tlBundle?.fsize ?: 0L
                 var migratedTo = ""
                 if (isEmptyShell && pid < 10000) {
                     val m10 = petManifest.findAsset(PET_PREFAB_FMT.format((pid + 10000).toString()))
@@ -203,9 +214,10 @@ class AndroidSkinEngine(
                 }
 
                 val modelKind = when {
-                    hasModel -> "ppets"
-                    pidS in cachedSpineIds -> "skilltimeline"
+                    hasPpetsModel -> "ppets"
+                    hasTlSpineCached -> "skilltimeline"
                     realId > 0 && realId.toString() in cachedPpetsIds -> "real_id"
+                    realId > 0 && realId.toString() in cachedSpineIds -> "real_id"
                     else -> "uncached"
                 }
 
@@ -2072,11 +2084,71 @@ class AndroidSkinEngine(
 
         val realIdMap = ensureRealIdMapLoaded()
 
-        for ((rawTarget, rawSkin) in pairs) {
-            val tPid = cleanPid(rawTarget)
-            val sPid = cleanPid(rawSkin)
-            val tPath = PET_PREFAB_FMT.format(tPid)
+        val cleanedPairs = pairs.map { (rawT, rawS) -> cleanPid(rawT) to cleanPid(rawS) }
+        val hasTlSpineSkin = cleanedPairs.any { (_, sp) ->
+            petLm.parsed.findAsset(PET_PREFAB_FMT.format(sp)) == null &&
+                petLm.parsed.bundleByName.containsKey("$SKILLTIMELINE_SPINE_PREFIX$sp")
+        }
+        if (hasTlSpineSkin && cleanedPairs.isNotEmpty()) {
+            val (baseT, baseS) = cleanedPairs[0]
+            if (!realIdMap.containsKey(baseT)) {
+                throw IllegalArgumentException(
+                    "#$baseS 为次世代 Spine 模型，无法单独写入传统变形包 #$baseT；" +
+                        "请将目标设为本体精灵并勾选「同时联动替换变形后形态」执行双形态换肤。"
+                )
+            }
+            val baseSB = petLm.parsed.bundleByName["$SKILLTIMELINE_SPINE_PREFIX$baseS"]
+                ?: petLm.parsed.findAsset(PET_PREFAB_FMT.format(baseS))?.second
+                ?: throw IllegalArgumentException("清单中未找到皮肤精灵 #$baseS")
+            ensureBundleCached(PET_PKG, baseSB, log)
 
+            var tfT = ""
+            var tfS = ""
+            if (cleanedPairs.size >= 2) {
+                tfT = cleanedPairs[1].first
+                tfS = cleanedPairs[1].second
+                val tfSB = petLm.parsed.bundleByName["$SKILLTIMELINE_SPINE_PREFIX$tfS"]
+                    ?: petLm.parsed.findAsset(PET_PREFAB_FMT.format(tfS))?.second
+                    ?: throw IllegalArgumentException("清单中未找到变形皮肤模型 #$tfS")
+                ensureBundleCached(PET_PKG, tfSB, log)
+            }
+
+            val headPairs = ArrayList<Pair<String, String>>()
+            if (syncHead) {
+                if (customHeadBitmap == null) headPairs.add(baseT to baseS)
+                if (tfT.isNotEmpty() && tfS.isNotEmpty()) headPairs.add(tfT to tfS)
+            }
+            log(
+                "[Spine换肤] 检测到次世代 Spine 皮肤 #$baseS" +
+                    (if (tfS.isNotEmpty()) "（同步联动变形形态 #$tfT ← #$tfS）" else "") +
+                    "，自动启用 ConfigPackage 配置调用 + SkillTimeline 特效别名路由..."
+            )
+            val msg = installSpecialCall(
+                targetPid = baseT,
+                realId = baseS,
+                transformId = tfS.ifEmpty { null },
+                headPairs = headPairs,
+                presetLabel = "自由换肤Spine:$baseT→$baseS",
+                log = log,
+            )
+            if (syncHead && customHeadBitmap != null) {
+                updatePetHeadOnly(baseT, customHeadBitmap, log = log)
+            }
+            return@synchronized msg
+        }
+
+        // Pre-validate ALL pairs in a traditional ppets batch before writing any cache/manifest (all-or-nothing)
+        data class ResolvedSwapPair(
+            val tPid: String,
+            val sPid: String,
+            val effSkinPid: String,
+            val tPath: String,
+            val tBundle: YooManifest.BundleRecord,
+            val sBundle: YooManifest.BundleRecord,
+        )
+        val resolvedPairs = ArrayList<ResolvedSwapPair>(cleanedPairs.size)
+        for ((tPid, sPid) in cleanedPairs) {
+            val tPath = PET_PREFAB_FMT.format(tPid)
             val tHit = petLm.parsed.findAsset(tPath) ?: run {
                 val rid = realIdMap[tPid] ?: 0
                 if (rid > 0) {
@@ -2089,21 +2161,29 @@ class AndroidSkinEngine(
             }
 
             var effSkinPid = sPid
-            var sPath = PET_PREFAB_FMT.format(effSkinPid)
-            val sHit = petLm.parsed.findAsset(sPath) ?: run {
+            val sHit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(effSkinPid)) ?: run {
                 val rid = realIdMap[sPid] ?: 0
                 val rHit = if (rid > 0) petLm.parsed.findAsset(PET_PREFAB_FMT.format(rid.toString())) else null
                 if (rHit != null) {
                     effSkinPid = rid.toString()
-                    sPath = PET_PREFAB_FMT.format(effSkinPid)
                     log("[模型解析] 皮肤 #$sPid (${getPetName(sPid)}) 复用本体 #$effSkinPid 模型，已自动解析")
                     rHit
                 } else {
                     throw IllegalArgumentException("清单中未找到皮肤精灵 #$sPid")
                 }
             }
-            val tBundle = tHit.second
-            val sBundle = sHit.second
+            ensureBundleCached(PET_PKG, tHit.second, log)
+            ensureBundleCached(PET_PKG, sHit.second, log)
+            resolvedPairs.add(ResolvedSwapPair(tPid, sPid, effSkinPid, tPath, tHit.second, sHit.second))
+        }
+
+        for (rp in resolvedPairs) {
+            val tPid = rp.tPid
+            val sPid = rp.sPid
+            val effSkinPid = rp.effSkinPid
+            val tPath = rp.tPath
+            val tBundle = rp.tBundle
+            val sBundle = rp.sBundle
 
             val tRemote = remoteBundleDataPath(PET_PKG, tBundle.fhash)
             ensureBundleCached(PET_PKG, tBundle, log)

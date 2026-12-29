@@ -1,6 +1,8 @@
 package com.minakami.seerskin.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -30,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -45,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -126,6 +130,14 @@ fun StudioMainScreen(vm: StudioViewModel) {
                     }
                 },
                 actions = {
+                    val isDark = AppThemeState.isDark
+                    IconButton(onClick = { vm.toggleLightDarkTheme() }) {
+                        Icon(
+                            imageVector = if (isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = if (isDark) "切换浅色模式" else "切换深色模式",
+                            tint = if (isDark) Color(0xFFFDE68A) else AccentBlue,
+                        )
+                    }
                     val hasAppUpd = vm.updateInfo?.let { it.ok && it.hasUpdate } == true
                     IconButton(onClick = { vm.showNoticeDialog = true }) {
                         BadgedBox(badge = {
@@ -133,7 +145,11 @@ fun StudioMainScreen(vm: StudioViewModel) {
                                 Badge(containerColor = Color(0xFF10B981))
                             }
                         }) {
-                            Icon(Icons.Default.Campaign, contentDescription = "公告", tint = Color(0xFFFDE68A))
+                            Icon(
+                                Icons.Default.Campaign,
+                                contentDescription = "公告",
+                                tint = if (isDark) Color(0xFFFDE68A) else AccentAmber,
+                            )
                         }
                     }
                     IconButton(onClick = { vm.refreshEnvironment(forceReloadCatalog = true) }) {
@@ -202,7 +218,7 @@ fun StudioMainScreen(vm: StudioViewModel) {
                 // Status strip when not authorized yet
                 if (!vm.gameValid) {
                     Surface(
-                        color = Color(0xFF2B2112),
+                        color = BgWarnBanner,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
@@ -219,7 +235,7 @@ fun StudioMainScreen(vm: StudioViewModel) {
                             Text(
                                 text = "当前权限：${vm.storageMode.label} — 点此前往「管理 → 权限设置」一键开启",
                                 fontSize = 12.sp,
-                                color = Color(0xFFFDE68A),
+                                color = TextWarnBanner,
                             )
                         }
                     }
@@ -414,8 +430,21 @@ private fun SpecialPullPromptDialog(
 
 @Composable
 private fun NoticeModalDialog(vm: StudioViewModel) {
+    val ctx = LocalContext.current
+    val screenH = LocalConfiguration.current.screenHeightDp
+    val maxDialogH = (screenH * 0.80f).coerceIn(360f, 640f).dp
     var dontShow by remember { mutableStateOf(vm.hideNoticeNextTime) }
     val bannerBmp = rememberAssetBitmap("notice_banner.jpg")
+
+    fun copyQqGroup() {
+        try {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("SeerSkinQQGroup", "815984663"))
+            vm.showSnack("已复制水友交流 QQ 群号：815984663")
+        } catch (_: Throwable) {
+            vm.showSnack("水友交流 QQ 群号：815984663")
+        }
+    }
 
     Dialog(
         onDismissRequest = { vm.dismissNotice(dontShow) },
@@ -425,16 +454,17 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth(0.92f)
-                .wrapContentHeight(),
+                .heightIn(max = maxDialogH),
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = BgCard),
             border = BorderStroke(1.dp, BorderBlue),
         ) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth()) {
+                // 1) Compact Header Banner + Always-visible top-right Close button
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(195.dp)
+                        .height(132.dp)
                         .clipToBounds(),
                 ) {
                     if (bannerBmp != null) {
@@ -450,15 +480,15 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                             .fillMaxSize()
                             .background(
                                 Brush.horizontalGradient(
-                                    0.0f to Color(0xEE0A0F1E),
-                                    0.55f to Color(0xAA0A0F1E),
-                                    1.0f to Color(0x180A0F1E),
+                                    0.0f to Color(0xF00A0F1E),
+                                    0.62f to Color(0xB40A0F1E),
+                                    1.0f to Color(0x280A0F1E),
                                 )
                             )
-                            .padding(16.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        Column(Modifier.fillMaxWidth(0.68f)) {
+                        Column(Modifier.fillMaxWidth(0.76f)) {
                             Surface(
                                 color = Color(0x4414B8A6),
                                 shape = RoundedCornerShape(6.dp),
@@ -471,26 +501,49 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(5.dp))
                             Text(
                                 "欢迎使用赛尔号安卓换肤工作台 ✨",
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 16.sp,
-                                lineHeight = 21.sp,
+                                fontSize = 15.5.sp,
+                                lineHeight = 20.sp,
                             )
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(3.dp))
                             Text(
-                                "作者：Minakami佑栖 & 哈基米 (Gemini)",
+                                "Minakami佑栖 & 哈基米 (Gemini)",
                                 color = Color(0xFFFDE68A),
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
+                    IconButton(
+                        onClick = { vm.dismissNotice(dontShow) },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x990A0F1E)),
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "关闭公告",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
 
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                // 2) Independently scrollable middle body (never pushes footer off-screen!)
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 15.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     val upd = vm.updateInfo
                     if (upd != null && upd.ok && upd.hasUpdate) {
                         Surface(
@@ -499,7 +552,7 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                             border = BorderStroke(1.dp, Color(0x6610B981)),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -508,21 +561,16 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                                     Text(
                                         "✨ 发现新版本 v${upd.latestVersion}",
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 13.5.sp,
-                                        color = Color(0xFF6EE7B7),
+                                        fontSize = 13.sp,
+                                        color = AccentEmerald,
                                     )
-                                    SmallBadge("v${upd.currentVersion} → v${upd.latestVersion}", Color(0xFF34D399), Color(0x2A10B981))
+                                    SmallBadge("v${upd.currentVersion} → v${upd.latestVersion}", AccentEmerald, Color(0x2410B981))
                                 }
                                 if (upd.highlights.isNotEmpty()) {
-                                    upd.highlights.take(3).forEach { hl ->
-                                        Text("• $hl", fontSize = 11.5.sp, color = Color(0xFFE2E8F0), lineHeight = 16.sp)
+                                    upd.highlights.take(2).forEach { hl ->
+                                        Text("• $hl", fontSize = 11.5.sp, color = TextPrimary, lineHeight = 16.sp)
                                     }
                                 }
-                                Text(
-                                    "💡 不强制更新，之后想更新时也可随时前往「管理 → 权限设置」国内高速直连下载。",
-                                    fontSize = 11.sp,
-                                    color = TextSec,
-                                )
                                 Button(
                                     onClick = {
                                         vm.dismissNotice(dontShow)
@@ -530,53 +578,87 @@ private fun NoticeModalDialog(vm: StudioViewModel) {
                                         vm.selectedMainTab = 4
                                     },
                                     modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(vertical = 6.dp),
                                 ) {
-                                    Text("⬇️ 前往设置页查看与下载新版", fontSize = 12.5.sp)
+                                    Text("⬇️ 前往设置页下载新版", fontSize = 12.sp)
                                 }
                             }
                         }
                     }
-                    Text(
-                        "• 免费本地离线：仅修改手机本地 YooAsset 缓存，首次写入自动备份官方原包，随时可在「管理 → 已生效」单只或一键全部还原官方（含共享头像包精准单只还原）。",
-                        fontSize = 12.5.sp,
-                        color = TextSec,
-                        lineHeight = 18.sp,
-                    )
-                    Text(
-                        "• v1.8.0 战斗结算 · 立绘专属框 · 5 槽配音台重磅合体（「工坊 → 🎨 界面·装扮」）：① 新增「💥 战斗结算排版」，内置 5 套 1080p 真透明前景框（P5R 总攻击六格 / 爆裂王牌 / 王牌杂志 / 舰桥 HUD / 鎏金塔罗）开箱即用，并支持一键导入 PC 端导出的 .seerskin_result.zip 模板包；② 新增「🖼️ 立绘 & 专属框」，支持 5,872 只精灵半身像/全身立绘手势裁剪换图与官方互换，以及 214 个专属战斗头像框与 346 个专属印记 Buff 精准换图；③ 新增「🎙️ 配音 & 看板语音」，支持手机本地 MP3/M4A/WAV/FLAC 硬件转码注入精灵登场语音（3D 战斗空间门控防背包误播）、5 槽技能语音及主界面看板自定义台词与语音！\n" +
-                        "• v1.7.0 界面与装扮大升级：名片/头像/头像框/81 表情工坊（0.2 秒静态升动态）、3,848 枚刻印贴图与品质底框、Scene_SC_PVE 实机 2D 对战背景、主页 3 套动态背景 & BGM 替换，以及周更自动重载与新版原包自愈；水友交流 QQ 群：815984663。",
-                        fontSize = 12.5.sp,
-                        color = Color(0xFF7DD3FC),
-                        lineHeight = 18.sp,
-                    )
-                    Text(
-                        "• 全站新手友好体验：选精灵全部支持中文搜索与多选批量换肤/批量装入；自带 QQ 同款双指缩放拖动头像裁切器与「🖼️ 改头像」原地微调；支持滤镜内 Overlay 等全套混合模式与遮罩合成。",
-                        fontSize = 12.5.sp,
-                        color = AccentTeal,
-                        lineHeight = 18.sp,
-                    )
-                    Text(
-                        "• 全生态工坊一应俱全：支持免装 Shizuku 本机无线调试、60FPS 动画实时预览、720p 流畅演出倍速、苏摩 9 部件混血捏团子与随机台词、群星牌棋盘/卡面/顶配小小精灵 DIY、端侧透明动图 GIF 表情包存相册，以及「工坊 → ✨ 作者自制」3 款奶龙魔改彩蛋！",
-                        fontSize = 12.5.sp,
-                        color = Color(0xFFF9A8D4),
-                        lineHeight = 18.sp,
-                    )
-                    HorizontalDivider(color = BorderBlue, modifier = Modifier.padding(vertical = 4.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+
+                    // Click-to-copy QQ group & SWF contribution info bar
+                    Surface(
+                        color = BgElev,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, BorderBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { copyQqGroup() },
                     ) {
                         Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { dontShow = !dontShow },
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Checkbox(checked = dontShow, onCheckedChange = { dontShow = it })
-                            Text("下次启动不再自动弹出", fontSize = 12.sp, color = TextSec)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "💬 水友交流 & 自制 SWF 投稿群：815984663",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AccentBlue,
+                                )
+                                Text(
+                                    "点此一键复制群号 · 欢迎反馈建议或投稿自制动画上架展厅",
+                                    fontSize = 10.5.sp,
+                                    color = TextSec,
+                                )
+                            }
+                            Text("复制", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = AccentTeal)
                         }
-                        Button(onClick = { vm.dismissNotice(dontShow) }) {
-                            Text("开始使用")
-                        }
+                    }
+
+                    Text(
+                        "• v1.8.1 体验焕新：顶栏与「管理 → 权限设置」新增「☀️ 浅色 / 🌙 深色 / 跟随系统」主题切换；同步支持 142 款精灵与技能属性图标自定义、次世代 Spine 双形态（如 1400871 / 2900871）无缝联动换肤，并优化公告弹窗固定底栏。",
+                        fontSize = 12.sp,
+                        color = TextSkyHighlight,
+                        lineHeight = 17.sp,
+                    )
+                    Text(
+                        "• 核心玩法全覆盖：自由换肤 & 40 款 SWF 展厅、99 支赛计大招影院、P5R 战斗结算排版、5,872 只精灵立绘/214 专属战斗框/346 专属印记、名片/头像/81 表情一键升动态、3,848 枚刻印贴图与品质、5 槽配音与看板语音、苏摩混血捏团子与群星牌顶配 DIY。",
+                        fontSize = 12.sp,
+                        color = AccentTeal,
+                        lineHeight = 17.sp,
+                    )
+                    Text(
+                        "• 免费开源 · 纯本地改贴图：首次修改自动备份官方原包，周更打开自动重载，随时可单只或一键 100% 还原官方。",
+                        fontSize = 12.sp,
+                        color = TextSec,
+                        lineHeight = 17.sp,
+                    )
+                }
+
+                // 3) Pinned footer bar (ALWAYS visible and clickable on every phone screen!)
+                HorizontalDivider(color = BorderBlue)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(BgElev)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { dontShow = !dontShow },
+                    ) {
+                        Checkbox(checked = dontShow, onCheckedChange = { dontShow = it })
+                        Text("不再自动弹出", fontSize = 12.sp, color = TextSec)
+                    }
+                    Button(
+                        onClick = { vm.dismissNotice(dontShow) },
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                    ) {
+                        Text("✅ 开始使用", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
             }
@@ -744,7 +826,7 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
                     // Active warning banner for the 122 verified legacy low-res vector special models
                     if (skinItem != null && skinItem.remasterRecommended) {
                         Surface(
-                            color = Color(0xFF2B2112),
+                            color = BgWarnBanner,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.75f)),
                             modifier = Modifier.fillMaxWidth(),
@@ -2241,7 +2323,7 @@ private fun PetVideosSpeedSubTab(vm: StudioViewModel) {
         if (legacyVideos.isNotEmpty()) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2112)),
+                    colors = CardDefaults.cardColors(containerColor = BgWarnBanner),
                     border = BorderStroke(1.dp, AccentAmber),
                     shape = RoundedCornerShape(14.dp),
                 ) {
@@ -3371,6 +3453,35 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
             }
         }
 
+        // Theme mode switcher card (Dark / Light / Follow System)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = BgCard),
+            border = BorderStroke(1.dp, BorderBlue),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("🎨 界面外观主题（深色 / 浅色模式）", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = TextPrimary)
+                Text(
+                    "也可随时点击软件右上角 ☀️ / 🌙 图标一键秒切，偏好将自动保存。",
+                    fontSize = 11.5.sp,
+                    color = TextSec,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ThemeMode.entries.forEach { m ->
+                        FilterChip(
+                            selected = vm.themeMode == m,
+                            onClick = { vm.updateThemeMode(m) },
+                            label = { Text(m.label, fontSize = 12.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+
         // Online App Update card (China-direct mirror priority, non-forcing)
         AppUpdateSettingsCard(vm = vm)
 
@@ -3445,7 +3556,7 @@ private fun SettingsAuthTab(vm: StudioViewModel) {
 
                 if (!devEnabled) {
                     Surface(
-                        color = Color(0xFF2B2112),
+                        color = BgWarnBanner,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, Color(0x66F59E0B)),
                         modifier = Modifier.fillMaxWidth(),
@@ -3829,14 +3940,14 @@ private fun SwfWorkshopSubTab(vm: StudioViewModel) {
 
                         if (inspect.isBitmapHeavy && vm.swfSourceMode == "official") {
                             Surface(
-                                color = Color(0xFF2B2112),
+                                color = BgWarnBanner,
                                 shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, Color(0x66F59E0B)),
                             ) {
                                 Text(
                                     "⚠️ ${inspect.remasterHint}",
                                     fontSize = 11.5.sp,
-                                    color = Color(0xFFFDE68A),
+                                    color = TextWarnBanner,
                                     modifier = Modifier.padding(10.dp),
                                     lineHeight = 16.sp,
                                 )
@@ -4232,6 +4343,242 @@ private fun CommunitySwfSubTab(vm: StudioViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
+            val ctxSwf = LocalContext.current
+            var showSubmitGuide by remember { mutableStateOf(false) }
+            if (showSubmitGuide) {
+                var subTitle by remember { mutableStateOf("") }
+                var subAuthor by remember { mutableStateOf("") }
+                var subTarget by remember { mutableStateOf("") }
+                var subNote by remember { mutableStateOf("") }
+                var pickedSwfName by remember { mutableStateOf("") }
+                var pickedSwfInfo by remember { mutableStateOf("") }
+                var pickedSwfOk by remember { mutableStateOf(false) }
+
+                val swfCheckPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) {
+                        try {
+                            var fname = "custom.swf"
+                            ctxSwf.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                if (c.moveToFirst()) fname = c.getString(0) ?: fname
+                            }
+                            val md = java.security.MessageDigest.getInstance("SHA-256")
+                            var totalBytes = 0L
+                            val hdr = ByteArray(3)
+                            var hdrRead = 0
+                            ctxSwf.contentResolver.openInputStream(uri)?.use { ins ->
+                                val buf = ByteArray(16384)
+                                while (true) {
+                                    val n = ins.read(buf)
+                                    if (n <= 0) break
+                                    if (hdrRead < 3) {
+                                        val take = minOf(3 - hdrRead, n)
+                                        System.arraycopy(buf, 0, hdr, hdrRead, take)
+                                        hdrRead += take
+                                    }
+                                    md.update(buf, 0, n)
+                                    totalBytes += n
+                                }
+                            }
+                            val sig = String(hdr, 0, hdrRead, Charsets.US_ASCII)
+                            val validSwf = sig == "FWS" || sig == "CWS" || sig == "ZWS"
+                            val sha = md.digest().joinToString("") { "%02x".format(it) }
+                            val mb = "%.2f MB".format(totalBytes / (1024.0 * 1024.0))
+                            pickedSwfName = fname
+                            pickedSwfOk = validSwf
+                            pickedSwfInfo = if (validSwf) {
+                                "✅ 合法 SWF ($sig) · $mb · SHA-256: ${sha.take(16)}..."
+                            } else {
+                                "⚠️ 文件头不是标准 SWF ($sig)，请确认选择了真正的 .swf 动画文件"
+                            }
+                            if (subTitle.isBlank()) {
+                                subTitle = fname.removeSuffix(".swf").removeSuffix(".SWF")
+                            }
+                        } catch (t: Throwable) {
+                            pickedSwfOk = false
+                            pickedSwfInfo = "读取文件失败：${t.message}"
+                        }
+                    }
+                }
+
+                fun buildSubmissionText(): String {
+                    val t = subTitle.trim().ifEmpty { "（请填写皮肤名称）" }
+                    val a = subAuthor.trim().ifEmpty { "（请填写作者署名）" }
+                    val tg = subTarget.trim().ifEmpty { "（请填写适配精灵序号/名称）" }
+                    val nt = subNote.trim().ifEmpty { "无" }
+                    val fLine = if (pickedSwfName.isNotEmpty()) "\n- 文件信息：$pickedSwfName（$pickedSwfInfo）" else ""
+                    return "【自制 SWF 展厅投稿】\n" +
+                        "- 皮肤名称：$t\n" +
+                        "- 作者署名：$a\n" +
+                        "- 适配精灵：$tg\n" +
+                        "- 补充说明：$nt$fLine\n" +
+                        "（请将 .swf 文件一并发送或拖入附件）"
+                }
+
+                val screenHSwf = LocalConfiguration.current.screenHeightDp
+                Dialog(
+                    onDismissRequest = { showSubmitGuide = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
+                ) {
+                    Card(
+                        modifier = Modifier
+                            .widthIn(max = 520.dp)
+                            .fillMaxWidth(0.92f)
+                            .heightIn(max = (screenHSwf * 0.84f).coerceIn(380f, 680f).dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = BgCard),
+                        border = BorderStroke(1.dp, BorderBlue),
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(BgElev)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "📮 投稿自制 SWF 上架云端展厅",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = TextPrimary,
+                                )
+                                IconButton(
+                                    onClick = { showSubmitGuide = false },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "关闭", tint = TextSec)
+                                }
+                            }
+                            HorizontalDivider(color = BorderBlue)
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                Text(
+                                    "填好下方作品信息（可选本地 .swf 预检），即可一键跳到预填好的 GitHub 投稿页，或一键复制投稿卡片去水友群发送，审核通过后约 15 秒同步上架双端展厅并署名致谢！",
+                                    fontSize = 12.sp,
+                                    color = TextSec,
+                                    lineHeight = 17.sp,
+                                )
+                                OutlinedTextField(
+                                    value = subTitle,
+                                    onValueChange = { subTitle = it },
+                                    label = { Text("皮肤名称（如：萌君索伦森）", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = subAuthor,
+                                        onValueChange = { subAuthor = it },
+                                        label = { Text("作者署名", fontSize = 12.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedTextField(
+                                        value = subTarget,
+                                        onValueChange = { subTarget = it },
+                                        label = { Text("适配精灵/序号", fontSize = 12.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = subNote,
+                                    onValueChange = { subNote = it },
+                                    label = { Text("补充说明（选填，如双形态/灵感来源）", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedButton(
+                                    onClick = { swfCheckPicker.launch(arrayOf("*/*")) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        if (pickedSwfName.isEmpty()) "📂 选本地 .swf 预检合法性与 SHA-256（可选）" else "📂 重新选择 .swf（已选：$pickedSwfName）",
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (pickedSwfInfo.isNotEmpty()) {
+                                    Text(
+                                        pickedSwfInfo,
+                                        fontSize = 11.5.sp,
+                                        color = if (pickedSwfOk) AccentEmerald else AccentAmber,
+                                        lineHeight = 16.sp,
+                                    )
+                                }
+                                Surface(
+                                    color = BgElev,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, BorderBlue),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("两种投稿方式（任选其一）：", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TextPrimary)
+                                        Text("• 渠道一（国内最快免梯）：点下方复制投稿信息 & 群号 815984663，进群发 .swf 文件给群主即可。", fontSize = 11.5.sp, color = AccentBlue, lineHeight = 16.sp)
+                                        Text("• 渠道二（GitHub 直达）：点下方「🌐 前往 GitHub 投稿」自动打开预填好的 Issue 页面，附上网盘/直链或直接拖入文件提交。", fontSize = 11.5.sp, color = TextSec, lineHeight = 16.sp)
+                                        Text("💡 只想自己先体验？直接切到旁边「⚡ SWF 转换」即可本地离线导入游戏！", fontSize = 11.sp, color = AccentTeal, lineHeight = 15.sp)
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = BorderBlue)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(BgElev)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            val clipTxt = buildSubmissionText() + "\n水友投稿 QQ 群：815984663"
+                                            try {
+                                                val cm = ctxSwf.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.setPrimaryClip(ClipData.newPlainText("SeerSkinSwfSubmit", clipTxt))
+                                                vm.showSnack("已复制投稿信息与 QQ 群号 815984663，可直接去群里粘贴发文件！")
+                                            } catch (_: Throwable) {
+                                                vm.showSnack("投稿 QQ 群号：815984663")
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                    ) { Text("📋 复制信息 & 群号", fontSize = 12.sp, maxLines = 1) }
+
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val issueTitle = "[SWF投稿] ${subTitle.trim().ifEmpty { "自制皮肤名称" }}（作者：${subAuthor.trim().ifEmpty { "署名" }}）"
+                                            val issueBody = buildSubmissionText() + "\n\n> 提示：GitHub Issue 附件不支持直接上传 .swf 后缀时，可先压缩为 `.zip` 再拖入评论框，或附上分享链接。"
+                                            val url = "https://github.com/MinakamiYuqi/SeerSkin-Studio/issues/new" +
+                                                "?title=${Uri.encode(issueTitle)}&body=${Uri.encode(issueBody)}"
+                                            try {
+                                                ctxSwf.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                })
+                                            } catch (t: Throwable) {
+                                                vm.showSnack("无法打开浏览器：${t.message}")
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                    ) { Text("🌐 前往 GitHub 投稿", fontSize = 12.sp, maxLines = 1) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Card(
                 colors = CardDefaults.cardColors(containerColor = BgCard),
                 border = BorderStroke(1.dp, BorderBlue),
@@ -4246,14 +4593,21 @@ private fun CommunitySwfSubTab(vm: StudioViewModel) {
                         Text(
                             "🎭 玩家自制 SWF 云端展厅（${snap?.items?.size ?: 0} 款）",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
+                            fontSize = 14.5.sp,
                             color = TextPrimary,
+                            modifier = Modifier.weight(1f),
                         )
-                        OutlinedButton(
-                            onClick = { vm.refreshCommunitySwf(remote = true) },
-                            enabled = !vm.isBusy,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) { Text("🔄 同步云端", fontSize = 11.5.sp) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { showSubmitGuide = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) { Text("📮 投稿", fontSize = 11.5.sp) }
+                            OutlinedButton(
+                                onClick = { vm.refreshCommunitySwf(remote = true) },
+                                enabled = !vm.isBusy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) { Text("🔄 同步", fontSize = 11.5.sp) }
+                        }
                     }
                     Text(
                         "仅内置轻量预览图，原始 SWF 按需从 GitHub/CDN 镜像下载并校验 SHA-256，支持双形态卡内切换、手机端原生矢量编译与多目标批量装入。",

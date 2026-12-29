@@ -4415,9 +4415,9 @@ class ModesEngine(
         }
     }
 
-    // ---- Battle Exclusive HeadFrames & SignBuffs Catalog & Patcher ----
+    // ---- Battle Exclusive HeadFrames, SignBuffs & 142 Pet/Skill Element Icons Catalog & Patcher ----
     data class BattleFxItem(
-        val kind: String, // "headframe" | "signbuff"
+        val kind: String, // "headframe" | "signbuff" | "pettype"
         val bundleName: String,
         val spriteName: String,
         val title: String,
@@ -4426,12 +4426,62 @@ class ModesEngine(
         val modified: Boolean,
     )
 
-    fun listBattleFxItems(kind: String, query: String = "", limit: Int = 80): List<BattleFxItem> {
-        val bundleName = if (kind == "headframe") StyleTables.BATTLE_HEADFRAME_BUNDLE else StyleTables.BATTLE_SIGNBUFF_BUNDLE
+    fun listBattleFxItems(kind: String, query: String = "", limit: Int = 160): List<BattleFxItem> {
+        val bundleName = when (kind) {
+            "headframe" -> StyleTables.BATTLE_HEADFRAME_BUNDLE
+            "pettype" -> StyleTables.PET_TYPE_BUNDLE
+            else -> StyleTables.BATTLE_SIGNBUFF_BUNDLE
+        }
         val lmDef = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
         val b = lmDef.parsed.bundleByName[bundleName] ?: return emptyList()
         val raw = skinEngine.readBundleBytesOrApk(ModesTables.DEFAULT_PKG, b.fhash) ?: return emptyList()
         val sprites = StyleBundlePatcher.listSpritesInBundle(raw)
+        val activeIds = loadActiveModes().filter { it.id.startsWith("style_img::bfx_${kind}::") }.map { it.targetKey }.toSet()
+        val q = query.trim().lowercase()
+
+        if (kind == "pettype") {
+            val typeMap = HashMap<String, StyleTables.SkillTypeInfo>()
+            try {
+                val lmCfg = skinEngine.loadManifest(ModesTables.CONFIG_PKG)
+                val cb = lmCfg.parsed.bundles.firstOrNull()
+                val cRaw = cb?.let { skinEngine.readBundleBytesOrApk(ModesTables.CONFIG_PKG, it.fhash) }
+                if (cRaw != null) {
+                    val tbls = UnityFsBundle.readAllTextAssets(UnityFsBundle.unpack(cRaw), setOf("skilltypes"))
+                    tbls.entries.firstOrNull { it.key.equals("skillTypes", ignoreCase = true) }?.value?.let {
+                        typeMap.putAll(StyleTables.parseSkillTypesBytes(it))
+                    }
+                }
+            } catch (_: Throwable) {}
+
+            val sorted = sprites.sortedWith(compareBy(
+                { it.name.toIntOrNull() ?: Int.MAX_VALUE },
+                { it.name },
+            ))
+            val out = ArrayList<BattleFxItem>(limit)
+            for (sp in sorted) {
+                val info = typeMap[sp.name]
+                val cn = info?.cnName ?: sp.name
+                val tag = if (info?.isDouble == true) "双属性 · 对战顶栏/技能/背包全局生效" else "单属性 · 对战顶栏/技能/背包全局生效"
+                val title = "「$cn」属性图标 (${sp.name})"
+                if (q.isNotEmpty()) {
+                    val hay = "${sp.name} $cn $title $tag".lowercase()
+                    if (!hay.contains(q)) continue
+                }
+                out.add(
+                    BattleFxItem(
+                        kind = kind,
+                        bundleName = bundleName,
+                        spriteName = sp.name,
+                        title = title,
+                        petNames = "",
+                        desc = tag,
+                        modified = sp.name in activeIds,
+                    )
+                )
+                if (out.size >= limit) break
+            }
+            return out
+        }
 
         // Enrich from ConfigPackage signIcon_fight + effectIcon
         val signById = HashMap<Int, StyleTables.SignIconRecord>()
@@ -4462,8 +4512,6 @@ class ModesEngine(
             }
         } catch (_: Throwable) {}
 
-        val activeIds = loadActiveModes().filter { it.id.startsWith("style_img::bfx_${kind}::") }.map { it.targetKey }.toSet()
-        val q = query.trim().lowercase()
         val out = ArrayList<BattleFxItem>(limit)
         for (sp in sprites) {
             val numMatch = Regex("(\\d+)").find(sp.name)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -4516,7 +4564,11 @@ class ModesEngine(
         log: (String) -> Unit = {},
     ): String = synchronized(lock) {
         val f = saveCustomPngFile("style_bfx_${kind}_$spriteName", bitmap)
-        val kindCn = if (kind == "headframe") "专属战斗头像框" else "专属印记图标"
+        val kindCn = when (kind) {
+            "headframe" -> "专属战斗头像框"
+            "pettype" -> "属性图标"
+            else -> "专属印记图标"
+        }
         upsertModeRecord(
             ActiveModeRecord(
                 id = "style_img::bfx_${kind}::$spriteName",

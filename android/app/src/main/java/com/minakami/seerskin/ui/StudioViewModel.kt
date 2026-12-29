@@ -71,6 +71,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     var showNoticeDialog by mutableStateOf(!prefs.getBoolean("hide_notice_v110", false))
     var hideNoticeNextTime by mutableStateOf(prefs.getBoolean("hide_notice_v110", false))
+    var themeMode by mutableStateOf(ThemeMode.fromKey(prefs.getString("theme_mode", ThemeMode.DARK.key)))
+        private set
     var autoCheckUpdate by mutableStateOf(prefs.getBoolean("auto_check_update", true))
         private set
     var autoReloadOnStart by mutableStateOf(prefs.getBoolean("auto_reload_on_start", true))
@@ -198,6 +200,17 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearSnack() {
         snackMessage = null
+    }
+
+    fun updateThemeMode(mode: ThemeMode) {
+        themeMode = mode
+        prefs.edit().putString("theme_mode", mode.key).apply()
+        snackMessage = "已切换为「${mode.label}」"
+    }
+
+    fun toggleLightDarkTheme() {
+        val next = if (AppThemeState.isDark) ThemeMode.LIGHT else ThemeMode.DARK
+        updateThemeMode(next)
     }
 
     fun dismissNotice(dontShowAgain: Boolean) {

@@ -243,4 +243,45 @@ class AndroidV180StudioTest {
             assertTrue("$bn must resolve real non-zero atlas texPathId", sprites.any { it.texPathId != 0L })
         }
     }
+
+    @Test
+    fun test5_v181_skillTypes_pettypeAtlas_and_spineTransformCatalog() {
+        assumeTrue("Real game dir missing", realGameDir.isDirectory)
+        // 1) Parse real ConfigPackage/skillTypes.bytes & verify art_ui_pettype sprites
+        val cfgMf = YooManifest.parse(findLatestManifest("ConfigPackage").readBytes())
+        val cb = cfgMf.bundles.first()
+        val cfgBytes = File(realGameDir, "Seer_Data\\yoo\\ConfigPackage\\CacheBundleFiles\\${cb.fhash.substring(0, 2)}\\${cb.fhash}\\__data").readBytes()
+        val tbls = UnityFsBundle.readAllTextAssets(UnityFsBundle.unpack(cfgBytes), setOf("skilltypes", "monsters"))
+        val stRaw = tbls.entries.first { it.key.equals("skillTypes", ignoreCase = true) }.value
+        val typeMap = StyleTables.parseSkillTypesBytes(stRaw)
+        assertTrue("skillTypes parsed > 130 entries, got ${typeMap.size}", typeMap.size > 130)
+        assertEquals("草", typeMap["1"]?.cnName)
+        assertEquals("属性技能", typeMap["prop"]?.cnName)
+
+        val petTypeBytes = readBundle("DefaultPackage", StyleTables.PET_TYPE_BUNDLE)
+        val ptSprites = StyleBundlePatcher.listSpritesInBundle(petTypeBytes)
+        assertTrue("art_ui_pettype should have > 130 sprites, got ${ptSprites.size}", ptSprites.size > 130)
+
+        // 2) Verify buildCatalogItems includes 1400871 & transformed 2900871 as cached SkillTimeline Spine models
+        val cfgUnpacked = UnityFsBundle.unpack(cfgBytes)
+        val cfgSf = UnityFsBundle.parseSerializedFile(cfgUnpacked.mainSerializedNode().data)
+        val (_, monRaw) = UnityFsBundle.findTextAsset(cfgSf, "monsters")!!
+        val monsters = ConfigTables.parseMonstersTextAssetRaw(monRaw)
+        val petMf = YooManifest.parse(findLatestManifest("PetAnimPackage").readBytes())
+        val cachedHashes = petMf.bundles.map { it.fhash }.toSet()
+        val items = AndroidSkinEngine.buildCatalogItems(monsters, petMf, cachedHashes)
+        val byId = items.associateBy { it.id }
+        val base1400871 = byId["1400871"]
+        val tf2900871 = byId["2900871"]
+        assertNotNull("1400871 must be in catalog", base1400871)
+        assertNotNull("2900871 transformed Spine must be in catalog", tf2900871)
+        assertTrue("1400871 cached must be true", base1400871!!.cached)
+        assertEquals("skilltimeline", base1400871.modelKind)
+        assertTrue("1400871 bundleFsize > 0", base1400871.bundleFsize > 0L)
+        assertTrue("2900871 cached must be true", tf2900871!!.cached)
+        assertEquals("skilltimeline", tf2900871.modelKind)
+        assertEquals("1400871", tf2900871.baseFormId)
+        assertTrue("2900871 display name includes 变形后", tf2900871.name.contains("变形后"))
+        assertTrue("2900871 bundleFsize > 0", tf2900871.bundleFsize > 0L)
+    }
 }

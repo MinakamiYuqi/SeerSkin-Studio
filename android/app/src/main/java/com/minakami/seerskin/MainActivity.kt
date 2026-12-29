@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            SeerSkinTheme {
+            SeerSkinTheme(themeMode = vm.themeMode) {
                 StudioMainScreen(vm)
             }
         }

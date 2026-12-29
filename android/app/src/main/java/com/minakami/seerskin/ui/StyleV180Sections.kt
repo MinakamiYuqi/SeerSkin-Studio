@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -33,7 +34,7 @@ import com.minakami.seerskin.core.ModesEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val TextPri = Color(0xFFF1F5F9)
+private val TextPri: Color get() = TextPrimary
 
 /**
  * Android v1.8.0 three major studio sections integrated inside `工坊 → 🎨 界面·装扮`:
@@ -132,12 +133,12 @@ fun BattleResultStudioSection(vm: StudioViewModel) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(preset.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPri)
                             if (preset.shortTag.isNotEmpty()) {
-                                Surface(color = Color(0xFF1E3A5F), shape = RoundedCornerShape(6.dp)) {
+                                Surface(color = BgAccentPill, shape = RoundedCornerShape(6.dp)) {
                                     Text(
                                         preset.shortTag,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                         fontSize = 10.sp,
-                                        color = Color(0xFF93C5FD),
+                                        color = TextAccentPill,
                                     )
                                 }
                             }
@@ -177,7 +178,7 @@ fun PetArtAndBattleFxSection(
     vm: StudioViewModel,
     launchCroppedPick: (String, Int, Int, (Bitmap) -> Unit) -> Unit,
 ) {
-    var mode by remember { mutableIntStateOf(0) } // 0=pet_half, 1=pet_body, 2=headframe, 3=signbuff
+    var mode by remember { mutableIntStateOf(0) } // 0=pet_half, 1=pet_body, 2=headframe, 3=signbuff, 4=pettype
     var query by remember { mutableStateOf("") }
     var petItems by remember { mutableStateOf<List<ModesEngine.PetArtItem>>(emptyList()) }
     var bfxItems by remember { mutableStateOf<List<ModesEngine.BattleFxItem>>(emptyList()) }
@@ -192,8 +193,13 @@ fun PetArtAndBattleFxSection(
         if (mode == 0 || mode == 1) {
             petItems = withContext(Dispatchers.IO) { vm.modesEngine.listPetArtItems(query, limit = 80) }
         } else {
-            val k = if (mode == 2) "headframe" else "signbuff"
-            bfxItems = withContext(Dispatchers.IO) { vm.modesEngine.listBattleFxItems(k, query, limit = 80) }
+            val k = when (mode) {
+                2 -> "headframe"
+                3 -> "signbuff"
+                else -> "pettype"
+            }
+            val lim = if (mode == 4) 160 else 80
+            bfxItems = withContext(Dispatchers.IO) { vm.modesEngine.listBattleFxItems(k, query, limit = lim) }
         }
         loading = false
     }
@@ -247,18 +253,20 @@ fun PetArtAndBattleFxSection(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(
+        LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            listOf(
+            val modes = listOf(
                 0 to "🖼️ 半身像",
                 1 to "🧍 全身立绘",
                 2 to "⚔️ 专属战斗框",
                 3 to "🔖 专属印记",
-            ).forEach { (idx, lbl) ->
+                4 to "⚡ 属性图标(142)",
+            )
+            items(modes) { (idx, lbl) ->
                 FilterChip(
                     selected = mode == idx,
                     onClick = { mode = idx },
@@ -270,7 +278,12 @@ fun PetArtAndBattleFxSection(
             value = query,
             onValueChange = { query = it },
             singleLine = true,
-            placeholder = { Text("搜精灵中文名 / 序号 / 印记名...", fontSize = 12.5.sp) },
+            placeholder = {
+                Text(
+                    if (mode == 4) "搜属性中文名或序号（如 混沌 / 圣灵 / 草 / 火 / 属性）..." else "搜精灵中文名 / 序号 / 印记名...",
+                    fontSize = 12.5.sp,
+                )
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp),

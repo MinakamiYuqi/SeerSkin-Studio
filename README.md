@@ -3,7 +3,7 @@
 ![SeerSkin Studio Banner](web/static/notice_banner.jpg)
 
 > 联合制作：**Minakami佑栖** × **哈基米（Gemini）** ｜ 开源协议：MIT  
-> 当前版本：**PC `v1.8.0`** ｜ **Android `v1.8.0`**  
+> 当前版本：**PC `v1.8.1`** ｜ **Android `v1.8.1`**  
 > 成品下载：**[前往 Releases 下载 PC 单文件 EXE 与 Android 原生 APK](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)**  
 > 水友交流 QQ 群：**`815984663`**（欢迎交流换肤搭配、分享自制素材与反馈建议）
 
@@ -68,7 +68,12 @@
 
 ## Android 手机版核心特性（原生 Kotlin + C++ JNI）
 
-- **💥 战斗结算自定义排版 · 🎙️ 音效语音工坊 · ⚡ 属性/巅峰/背包扩展（v1.8.0 重磅更新）**：
+- **☀️ 深浅色主题秒切 · 📮 SWF 内置投稿窗 · ⚡ 142 属性图标 & 🧬 Spine 双形态同步（v1.8.1 体验焕新）**：
+  1. **☀️ 深色 / 浅色 / 跟随系统全站主题**：顶栏右上角一键秒切或在「管理 → 权限设置」三档切换，同步适配系统状态栏与导航栏明暗图标。
+  2. **📢 首页公告固定底栏与 QQ 群一键复制**：严格限高三段式弹窗，底部确认栏永不被小屏或导航栏截断，随时可一键关闭或复制水友群号 `815984663`。
+  3. **📮 玩家自制 SWF 内置投稿窗**：支持填写作品信息并选本地 `.swf` 预检合法性与 SHA-256，一键跳转预填好的 GitHub 投稿页或复制投稿信息发群上架。
+  4. **⚡ 142 款属性图标 & Spine 双形态联动**：同步支持 142 款精灵/技能属性图标中文搜索与手势裁剪换图，以及 `#1400871` / `#2900871` 等次世代 Spine 双形态图鉴检索与自由换肤无缝联动。
+- **💥 战斗结算自定义排版 · 🎙️ 音效语音工坊 · ⚡ 属性/巅峰/背包扩展（v1.8.0）**：
   1. **💥 战斗结算自定义排版（P5R 风格）**：内置多套精选前景框模板并支持导入手机本地透明 PNG 前景框，自由配置 6 槽位缩放、位置与层级，写入后任意背包队伍自动套用结算版式。
   2. **🎙️ 战斗音效与技能语音工坊**：支持手机端试听、导入本地音频无损转换 PCM16 FSB5 替换游戏音效与语音，支持单条精准剥离还原。
   3. **⚡ 界面定制持续扩展**：新增 142 款精灵与技能属性图标、巅峰与背包 UI 定制，延续 `arm64-v8a + x86_64` 双架构零依赖开箱即用与全端周更自动重载体验。
@@ -97,8 +102,8 @@
 ## 快速使用
 
 ### 方式一：直接下载成品（推荐）
-- **Windows PC**：前往 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`（**v1.8.0**，支持 **Win7 SP1 ～ Win11**，22.36 MB），放任意目录双击即用（单文件无黑窗，首次启动自动检测 `NewSeer` 目录）。
-- **Android 手机 / 模拟器**：在 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio-Android-v1.8.0.apk`（**v1.8.0**，双架构 27.26 MB）安装。
+- **Windows PC**：前往 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio.exe`（**v1.8.1**，支持 **Win7 SP1 ～ Win11**，22.36 MB），放任意目录双击即用（单文件无黑窗，首次启动自动检测 `NewSeer` 目录）。
+- **Android 手机 / 模拟器**：在 **[Releases 页面](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)** 下载 `SeerSkinStudio-Android-v1.8.1.apk`（**v1.8.1**，双架构 27.29 MB）安装。
   - **真机免装 Shizuku（推荐）**：打开软件进入「权限设置」→ 若从未开过开发者模式，先按内置引导点击「前往关于本机」连点 7 下版本号开启；随后点击蓝色按钮 **「免分屏：通知栏配对 / 自动连接」** → 开启「无线调试」开关（**已配对过的手机通知栏会自动捕获最新端口秒连，无需输码**；首次配对点「使用配对码配对设备」，不用分屏、不用关弹窗，直接下拉手机通知栏输入 6 位配对码发送即可自动连接）。若已装 Shizuku 或已 Root 会自动直连，模拟器默认自动直连 `5555` 端口。
   - 提示：仅对本地已缓存的精灵模型生效；未缓存精灵先在游戏内图鉴查看一次即可自动缓存。
 

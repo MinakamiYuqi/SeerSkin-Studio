@@ -17,6 +17,7 @@ object StyleTables {
     const val AVATAR_FRAME_BUNDLE = "art_ui_avatar_frame"
     const val EXPRESSION_BUNDLE = "art_ui_expression"
     const val COMMON_UI_BUNDLE = "art_ui_common"
+    const val PET_TYPE_BUNDLE = "art_ui_pettype"
     const val MINTMARK_ICON_PREFIX = "assets/art/ui/assets/countermark/icon/"
 
     data class QualityFrameSpec(
@@ -698,5 +699,52 @@ object StyleTables {
             wInt(r.skinId)
         }
         return out.toByteArray()
+    }
+
+    // ---- ConfigPackage/skillTypes.bytes (142 single & dual pet/skill element type names) ----
+    data class SkillTypeInfo(
+        val id: String,
+        val cnName: String,
+        val isDouble: Boolean,
+    )
+
+    fun parseSkillTypesBytes(raw: ByteArray): Map<String, SkillTypeInfo> {
+        val out = LinkedHashMap<String, SkillTypeInfo>()
+        try {
+            if (raw.size >= 6) {
+                val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+                var off = 2
+                val cnt = bb.getInt(off); off += 4
+                for (i in 0 until cnt) {
+                    if (off + 2 > raw.size) break
+                    val al = bb.getShort(off).toInt() and 0xFFFF; off += 2 + al
+                    if (off + 2 > raw.size) break
+                    val cl = bb.getShort(off).toInt() and 0xFFFF; off += 2
+                    val cn = if (off + cl <= raw.size) String(raw, off, cl, Charsets.UTF_8).trim() else ""
+                    off += cl
+                    if (off >= raw.size) break
+                    val hasE = (raw[off++].toInt() and 0xFF) != 0
+                    if (hasE) {
+                        if (off + 4 > raw.size) break
+                        val ec = bb.getInt(off); off += 4
+                        for (j in 0 until ec) {
+                            if (off + 2 > raw.size) break
+                            val el = bb.getShort(off).toInt() and 0xFFFF; off += 2 + el
+                        }
+                    }
+                    if (off + 8 > raw.size) break
+                    val tid = bb.getInt(off); val isDou = bb.getInt(off + 4); off += 8
+                    if (cn.isNotEmpty()) {
+                        val k = tid.toString()
+                        out[k] = SkillTypeInfo(k, cn, isDou != 0)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        out.putIfAbsent("prop", SkillTypeInfo("prop", "属性技能", false))
+        out.putIfAbsent("0", SkillTypeInfo("0", "未知/无属性", false))
+        out.putIfAbsent("300", SkillTypeInfo("300", "特殊属性", false))
+        return out
     }
 }

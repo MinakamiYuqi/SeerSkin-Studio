@@ -1489,6 +1489,7 @@ html, body {
                 <div id="cswf-stats" style="font-size:12px;color:var(--text-sec);margin-top:4px">本体已内嵌全部立绘预览图（不占 EXE 体积），点击喜欢的皮肤即可从云端按需拉取并检验 SHA-256，一键转制入库！</div>
               </div>
               <div class="row" style="gap:8px;flex-wrap:wrap">
+                <button class="btn btn-sm" type="button" onclick="openSwfSubmitModal()">📮 我要投稿</button>
                 <button class="btn btn-sm btn-teal" id="btn-cswf-refresh-remote" onclick="swfStudio.loadCommunityList(true)">🔄 刷新云端目录</button>
               </div>
             </div>
@@ -7755,6 +7756,103 @@ async function repairAllHeadBundles() {
     <div id="pa-dynbind-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;max-height:54vh;overflow-y:auto"></div>
   </div>
 </div>
+
+<!-- Community SWF Submission Modal (Form + Local SWF Precheck + Direct GitHub Issue / QQ Group Copy) -->
+<div class="modal-backdrop" id="swf-submit-modal" onclick="if(event.target===this)closeSwfSubmitModal()">
+  <div class="modal-box" style="max-width:560px;width:92vw">
+    <div class="card-title" style="margin-bottom:8px">
+      <span>📮 投稿自制 SWF 上架云端展厅</span>
+      <button class="btn btn-sm" onclick="closeSwfSubmitModal()">✕</button>
+    </div>
+    <p class="card-desc" style="margin-bottom:10px">填好下方作品信息（可选本地 <code>.swf</code> 文件预检合法性与 SHA-256），即可一键跳转预填好的 GitHub 投稿页，或一键复制投稿信息去水友群发送，审核通过后约 15 秒双端同步上架并署名致谢！</p>
+    <div style="display:grid;gap:8px;margin-bottom:10px">
+      <input class="input" id="cswf-sub-title" placeholder="皮肤名称（例如：萌君索伦森）" />
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <input class="input" id="cswf-sub-author" placeholder="作者署名" />
+        <input class="input" id="cswf-sub-target" placeholder="适配精灵名称 / 序号" />
+      </div>
+      <input class="input" id="cswf-sub-note" placeholder="补充说明（选填，如双形态/创作灵感）" />
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+        <label class="btn btn-sm" style="cursor:pointer">
+          📂 选择本地 .swf 预检（可选）
+          <input type="file" id="cswf-sub-file" accept=".swf" style="display:none" onchange="onSwfSubmitFilePicked(this)" />
+        </label>
+        <span id="cswf-sub-fileinfo" style="font-size:12px;color:var(--text-sec)">尚未选择文件</span>
+      </div>
+    </div>
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:9px 11px;font-size:12px;color:var(--text-sec);line-height:1.65;margin-bottom:12px">
+      <div>• <b style="color:var(--accent)">渠道一（国内最快免梯）</b>：点下方复制投稿信息与 QQ 群号 <code>815984663</code>，进群将 <code>.swf</code> 发给群主即可。</div>
+      <div>• <b style="color:var(--text-primary)">渠道二（GitHub 直达）</b>：点下方「🌐 前往 GitHub 投稿」自动打开预填好的 Issue 页面（上传附件时将 <code>.swf</code> 压缩为 <code>.zip</code> 拖入即可）。</div>
+      <div>💡 只想自己先体验？直接在旁边「⚡ SWF 高清重制 / 转换」本地导入即可离线装入游戏。</div>
+    </div>
+    <div class="row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap">
+      <button class="btn" type="button" onclick="copySwfSubmitInfo()">📋 复制投稿信息 &amp; 群号 815984663</button>
+      <button class="btn btn-primary" type="button" onclick="openSwfSubmitGithub()">🌐 前往 GitHub 投稿</button>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  let _pickedInfo = "";
+  window.openSwfSubmitModal = function() {
+    const m = document.getElementById("swf-submit-modal");
+    if (m) m.classList.add("open");
+  };
+  window.closeSwfSubmitModal = function() {
+    const m = document.getElementById("swf-submit-modal");
+    if (m) m.classList.remove("open");
+  };
+  window.onSwfSubmitFilePicked = async function(inp) {
+    const f = inp && inp.files && inp.files[0];
+    const infoEl = document.getElementById("cswf-sub-fileinfo");
+    if (!f || !infoEl) return;
+    infoEl.textContent = "正在预检文件头与 SHA-256...";
+    try {
+      const buf = await f.arrayBuffer();
+      const u8 = new Uint8Array(buf);
+      const sig = String.fromCharCode(u8[0]||0, u8[1]||0, u8[2]||0);
+      const ok = (sig === "FWS" || sig === "CWS" || sig === "ZWS");
+      let sha = "";
+      if (window.crypto && crypto.subtle) {
+        const dig = await crypto.subtle.digest("SHA-256", buf);
+        sha = Array.from(new Uint8Array(dig)).map(b => b.toString(16).padStart(2, "0")).join("");
+      }
+      const mb = (f.size / 1048576).toFixed(2);
+      _pickedInfo = f.name + " (" + (ok ? "合法 SWF " + sig : "非标准 SWF " + sig) + ", " + mb + " MB" + (sha ? ", SHA-256: " + sha.slice(0, 16) + "..." : "") + ")";
+      infoEl.style.color = ok ? "var(--teal)" : "var(--amber)";
+      infoEl.textContent = (ok ? "✅ " : "⚠️ ") + _pickedInfo;
+      const tInp = document.getElementById("cswf-sub-title");
+      if (tInp && !tInp.value.trim()) tInp.value = f.name.replace(/\.swf$/i, "");
+    } catch (e) {
+      infoEl.textContent = "预检失败：" + e.message;
+    }
+  };
+  function _buildSubmitText() {
+    const t = (document.getElementById("cswf-sub-title")?.value || "").trim() || "（请填写皮肤名称）";
+    const a = (document.getElementById("cswf-sub-author")?.value || "").trim() || "（请填写作者署名）";
+    const tg = (document.getElementById("cswf-sub-target")?.value || "").trim() || "（请填写适配精灵序号/名称）";
+    const nt = (document.getElementById("cswf-sub-note")?.value || "").trim() || "无";
+    return "【自制 SWF 展厅投稿】\n- 皮肤名称：" + t + "\n- 作者署名：" + a + "\n- 适配精灵：" + tg + "\n- 补充说明：" + nt + (_pickedInfo ? "\n- 文件信息：" + _pickedInfo : "") + "\n（请将 .swf 文件一并发送或压缩 .zip 拖入附件）";
+  }
+  window.copySwfSubmitInfo = async function() {
+    const txt = _buildSubmitText() + "\n水友投稿 QQ 群：815984663";
+    try {
+      await navigator.clipboard.writeText(txt);
+      toast("已复制投稿信息与 QQ 群号 815984663，可直接去群里粘贴发文件！");
+    } catch (_) {
+      window.prompt("复制以下投稿信息：", txt);
+    }
+  };
+  window.openSwfSubmitGithub = function() {
+    const t = (document.getElementById("cswf-sub-title")?.value || "").trim() || "自制皮肤名称";
+    const a = (document.getElementById("cswf-sub-author")?.value || "").trim() || "署名";
+    const title = "[SWF投稿] " + t + "（作者：" + a + "）";
+    const body = _buildSubmitText();
+    const url = "https://github.com/MinakamiYuqi/SeerSkin-Studio/issues/new?title=" + encodeURIComponent(title) + "&body=" + encodeURIComponent(body);
+    window.open(url, "_blank");
+  };
+})();
+</script>
 
 <script src="/static/universal_upload_studio.js"></script>
 <script src="/static/battle_sim_preview.js"></script>
