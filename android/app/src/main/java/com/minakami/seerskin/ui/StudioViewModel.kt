@@ -446,6 +446,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 if (gameValid && autoReloadOnStart) {
                     val needAutoReload = withContext(Dispatchers.IO) {
                         if (bridge.isGameRunning()) return@withContext false
+                        engine.invalidateManifestCache()
                         refreshLiveStateLocked()
                         liveStatusMap.values.any { !it.live } || modeLiveStatusMap.values.any { !it }
                     }
@@ -1361,8 +1362,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (!gameValid) return
         if (!force && sumoCatalog.isNotEmpty()) return
         runTask("正在读取苏摩小屋图鉴...") {
+            val t0 = System.currentTimeMillis()
             sumoCatalog = modesEngine.loadSumoCatalog()
             sumoVault = modesEngine.loadSumoDiyVault()
+            val ms = System.currentTimeMillis() - t0
+            appendLog("[性能] 苏摩小屋图鉴载入完成：${sumoCatalog.size} 项 (${ms} ms)")
             "已载入 ${sumoCatalog.size} 项苏摩资源"
         }
     }
@@ -1390,12 +1394,21 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (!gameValid) return
         if (!force && autocardCatalog != null) return
         runTask("正在读取群星牌全系图鉴...") {
-            autocardCatalog = modesEngine.loadAutocardCatalog()
-            lhDossier = modesEngine.loadLittleHeroDossier()
-            val c = autocardCatalog!!
+            val t0 = System.currentTimeMillis()
+            val c = modesEngine.loadAutocardCatalog()
+            autocardCatalog = c
+            lhDossier = modesEngine.loadLittleHeroDossier(c)
+            val ms = System.currentTimeMillis() - t0
+            appendLog("[性能] 群星牌全系图鉴载入完成 (${ms} ms)：${c.scenes.size} 棋盘 · ${c.players.size} 小小精灵 · ${c.cards.size} 卡牌 · ${c.roles.size} 英雄")
             "已载入群星牌：${c.scenes.size} 棋盘 · ${c.players.size} 小小精灵 · ${c.cards.size} 卡牌 · ${c.roles.size} 英雄"
         }
     }
+
+    fun peekModePreviewBitmap(kind: String, itemId: String): Bitmap? =
+        modesEngine.peekModePreviewBitmap(kind, itemId)
+
+    fun peekStylePreviewBitmap(kind: String, itemId: String): Bitmap? =
+        modesEngine.peekStylePreviewBitmap(kind, itemId)
 
     suspend fun loadModePreviewBitmap(kind: String, itemId: String, allowCdnPull: Boolean = true): Bitmap? =
         withContext(Dispatchers.IO) { modesEngine.getModePreviewBitmap(kind, itemId, allowCdnPull) }

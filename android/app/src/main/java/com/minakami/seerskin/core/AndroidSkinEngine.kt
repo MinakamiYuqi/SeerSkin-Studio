@@ -16,6 +16,7 @@ import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
@@ -573,6 +574,29 @@ class AndroidSkinEngine(
     private val thumbRenderSemaphore = Semaphore(1)
     private val avatarMemCache = LruCache<String, Bitmap>(64)
 
+    private data class ManifestCacheEntry(
+        val version: String,
+        val hashMd5: String,
+        val loadedAtMs: Long,
+        val manifest: LoadedManifest,
+    )
+
+    private data class ApkHashesCacheEntry(
+        val signature: String,
+        val hashes: Set<String>,
+    )
+
+    private val manifestCache = ConcurrentHashMap<String, ManifestCacheEntry>()
+    private val apkHashesCache = ConcurrentHashMap<String, ApkHashesCacheEntry>()
+
+    fun invalidateManifestCache(pkg: String? = null) {
+        if (pkg == null) {
+            manifestCache.clear()
+        } else {
+            manifestCache.remove(pkg)
+        }
+    }
+
     private fun nowStr(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())
 
@@ -593,15 +617,34 @@ class AndroidSkinEngine(
         val parsed: YooManifest.ParsedManifest,
     )
 
-    fun loadManifest(pkg: String): LoadedManifest {
+    fun loadManifest(pkg: String, forceRefresh: Boolean = false): LoadedManifest {
+        val now = System.currentTimeMillis()
+        val cached = if (!forceRefresh) manifestCache[pkg] else null
+        // 2.5s fast window: scrolling thumbnails or adjacent catalog tabs reuse parsed manifest with 0 IPC
+        if (cached != null && (now - cached.loadedAtMs) < 2_500L) {
+            return cached.manifest
+        }
+
         val mdir = "${StorageBridge.YOO_ROOT}/$pkg/ManifestFiles"
         val verPath = "$mdir/PackageManifest_$pkg.version"
         val ver = String(bridge.readBytes(verPath), Charsets.UTF_8).trim()
         val bytesPath = "$mdir/PackageManifest_${pkg}_$ver.bytes"
         val hashPath = "$mdir/PackageManifest_${pkg}_$ver.hash"
+
+        if (cached != null && cached.version == ver) {
+            val remoteHash = runCatching { String(bridge.readBytes(hashPath), Charsets.US_ASCII).trim() }.getOrDefault("")
+            if (remoteHash.isNotEmpty() && remoteHash.equals(cached.hashMd5, ignoreCase = true)) {
+                manifestCache[pkg] = cached.copy(loadedAtMs = now)
+                return cached.manifest
+            }
+        }
+
         val raw = bridge.readBytes(bytesPath)
         val parsed = YooManifest.parse(raw)
-        return LoadedManifest(ver, bytesPath, hashPath, raw, parsed)
+        val lm = LoadedManifest(ver, bytesPath, hashPath, raw, parsed)
+        val md5 = YooManifest.computeMd5(raw)
+        manifestCache[pkg] = ManifestCacheEntry(ver, md5, now, lm)
+        return lm
     }
 
     internal fun remoteBundleDataPath(pkg: String, fhash: String): String =
@@ -743,6 +786,7 @@ class AndroidSkinEngine(
         val newMd5 = YooManifest.computeMd5(newRaw).toByteArray(Charsets.US_ASCII)
         bridge.writeBytes(lm.bytesPath, newRaw)
         bridge.writeBytes(lm.hashPath, newMd5)
+        invalidateManifestCache()
     }
 
     internal fun commitManifestRebuilt(
@@ -766,6 +810,7 @@ class AndroidSkinEngine(
         val newMd5 = YooManifest.computeMd5(newRaw).toByteArray(Charsets.US_ASCII)
         bridge.writeBytes(lm.bytesPath, newRaw)
         bridge.writeBytes(lm.hashPath, newMd5)
+        invalidateManifestCache()
     }
 
     private fun parseExtraJson(s: String): JSONObject =
@@ -873,6 +918,9 @@ class AndroidSkinEngine(
 
     private fun listApkYooBundleHashes(pkg: String): Set<String> {
         val apkPath = findGameApkPath() ?: return emptySet()
+        val f = File(apkPath)
+        val sig = "$apkPath|${f.lastModified()}|${f.length()}"
+        apkHashesCache[pkg]?.let { if (it.signature == sig) return it.hashes }
         val prefix = "assets/yoo/$pkg/"
         val set = HashSet<String>()
         try {
@@ -888,7 +936,18 @@ class AndroidSkinEngine(
             }
         } catch (_: Throwable) {
         }
+        apkHashesCache[pkg] = ApkHashesCacheEntry(sig, set)
         return set
+    }
+
+    /**
+     * Batch-collect all locally available YooAsset bundle hashes (sdcard CacheBundleFiles + base.apk)
+     * in a single directory scan instead of hundreds of per-bundle remote `exists` IPC calls.
+     */
+    internal fun listAllLocallyAvailableHashes(pkg: String): Set<String> {
+        val out = HashSet<String>(bridge.listCachedBundleHashes(pkg))
+        out.addAll(listApkYooBundleHashes(pkg))
+        return out
     }
 
     // ------------------------------------------------------------------
@@ -896,16 +955,17 @@ class AndroidSkinEngine(
     // ------------------------------------------------------------------
     fun loadCatalog(forceRefresh: Boolean = false, log: (String) -> Unit = {}): List<PetCatalogItem> {
         if (!forceRefresh && cachedCatalog.isNotEmpty()) return cachedCatalog
+        if (forceRefresh) invalidateManifestCache()
 
-        val petLm = loadManifest(PET_PKG)
-        val cachedPetHashes = bridge.listCachedBundleHashes(PET_PKG) + listApkYooBundleHashes(PET_PKG)
-        val headLm = try { loadManifest(HEAD_PKG) } catch (_: Throwable) { null }
+        val petLm = loadManifest(PET_PKG, forceRefresh = forceRefresh)
+        val cachedPetHashes = listAllLocallyAvailableHashes(PET_PKG)
+        val headLm = try { loadManifest(HEAD_PKG, forceRefresh = forceRefresh) } catch (_: Throwable) { null }
         val cachedHeadHashes = if (headLm != null) {
-            bridge.listCachedBundleHashes(HEAD_PKG) + listApkYooBundleHashes(HEAD_PKG)
+            listAllLocallyAvailableHashes(HEAD_PKG)
         } else {
             emptySet()
         }
-        val cfgLm = loadManifest(CONFIG_PKG)
+        val cfgLm = loadManifest(CONFIG_PKG, forceRefresh = forceRefresh)
 
         val monHit = cfgLm.parsed.findAsset("assets/game/configs/bytes/monsters.bytes")
             ?: cfgLm.parsed.assets.firstOrNull { it.first.lowercase().endsWith("/monsters.bytes") }

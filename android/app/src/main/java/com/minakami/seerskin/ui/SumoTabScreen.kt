@@ -94,9 +94,11 @@ fun ModeThumbBox(
     sizeDp: Int = 56,
     allowCdnPull: Boolean = false,
 ) {
-    var bmp by remember(kind, itemId) { mutableStateOf<Bitmap?>(null) }
+    var bmp by remember(kind, itemId) { mutableStateOf(vm.peekModePreviewBitmap(kind, itemId)) }
     LaunchedEffect(kind, itemId) {
-        bmp = vm.loadModePreviewBitmap(kind, itemId, allowCdnPull = allowCdnPull)
+        if (bmp == null || bmp?.isRecycled == true) {
+            bmp = vm.loadModePreviewBitmap(kind, itemId, allowCdnPull = allowCdnPull)
+        }
     }
     Box(
         modifier = Modifier

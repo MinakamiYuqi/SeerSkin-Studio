@@ -37,7 +37,87 @@ class ModesEngine(
     private val customAssetsDir = File(context.filesDir, "modes_custom_assets").apply { mkdirs() }
     private val sumoVaultFile = File(context.filesDir, "sumo_diy_vault.json")
     private val lhVideoCacheDir = File(context.cacheDir, "lh_videos").apply { mkdirs() }
-    private val previewCache = LruCache<String, Bitmap>(96)
+    private val thumbDiskCacheDir = File(context.cacheDir, "mode_thumbs_v1").apply { mkdirs() }
+    private val previewCache = LruCache<String, Bitmap>(384)
+
+    // Short-lived bundle caches + per-fhash single-flight locks so 10 concurrent cards inside
+    // one shared atlas bundle (e.g. somua_portrait / autocard_minipet / cards_0) NEVER pull or LZ4-unpack it 10 times!
+    private data class UnpackedTexBundle(
+        val fhash: String,
+        val unpacked: UnityFsBundle.Bundle,
+        val texs: List<UnityFsBundle.Texture2DInfo>,
+    )
+    private val rawBundleCache = LruCache<String, ByteArray>(6)
+    private val unpackedTexCache = LruCache<String, UnpackedTexBundle>(4)
+    private val bundleReadLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    private fun readBundleBytesCached(pkg: String, bundle: YooManifest.BundleRecord, allowCdnPull: Boolean): ByteArray? {
+        val k = "$pkg:${bundle.fhash}"
+        rawBundleCache.get(k)?.let { return it }
+        val bLock = bundleReadLocks.computeIfAbsent(k) { Any() }
+        synchronized(bLock) {
+            rawBundleCache.get(k)?.let { return it }
+            val bytes = if (allowCdnPull) {
+                skinEngine.ensureBundleCached(pkg, bundle)
+            } else {
+                skinEngine.readBundleBytesOrApk(pkg, bundle.fhash)
+            } ?: return null
+            if (bytes.size <= 24 * 1024 * 1024) {
+                rawBundleCache.put(k, bytes)
+            }
+            return bytes
+        }
+    }
+
+    private fun getUnpackedTexBundle(pkg: String, bundle: YooManifest.BundleRecord, allowCdnPull: Boolean): UnpackedTexBundle? {
+        val k = "$pkg:${bundle.fhash}"
+        unpackedTexCache.get(k)?.let { return it }
+        val bLock = bundleReadLocks.computeIfAbsent(k) { Any() }
+        synchronized(bLock) {
+            unpackedTexCache.get(k)?.let { return it }
+            val bytes = readBundleBytesCached(pkg, bundle, allowCdnPull) ?: return null
+            val unpacked = UnityFsBundle.unpack(bytes)
+            val sf = UnityFsBundle.parseSerializedFile(unpacked.mainSerializedNode().data)
+            val texs = UnityFsBundle.listTexture2Ds(sf)
+            val entry = UnpackedTexBundle(bundle.fhash, unpacked, texs)
+            unpackedTexCache.put(k, entry)
+            return entry
+        }
+    }
+
+    private fun thumbDiskFile(cacheKey: String, fhash: String): File {
+        val safe = cacheKey.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+        return File(thumbDiskCacheDir, "${safe}_${fhash.take(12)}.png")
+    }
+
+    private fun loadDiskThumb(cacheKey: String, fhash: String): Bitmap? {
+        val f = thumbDiskFile(cacheKey, fhash)
+        if (!f.isFile || f.length() < 32L) return null
+        return try {
+            BitmapFactory.decodeFile(f.absolutePath)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun saveDiskThumb(cacheKey: String, fhash: String, bmp: Bitmap) {
+        try {
+            val f = thumbDiskFile(cacheKey, fhash)
+            val tmp = File(thumbDiskCacheDir, "${f.name}.tmp")
+            tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
+            if (!tmp.renameTo(f)) {
+                tmp.copyTo(f, overwrite = true)
+                tmp.delete()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun peekModePreviewBitmap(kind: String, itemId: String): Bitmap? =
+        previewCache.get("$kind::$itemId")?.takeIf { !it.isRecycled }
+
+    fun peekStylePreviewBitmap(kind: String, itemId: String): Bitmap? =
+        previewCache.get("style:$kind:$itemId")?.takeIf { !it.isRecycled }
 
     // In-memory cache of unpacked somuamodel bundle to keep 70-page lazy texture extraction super fast
     @Volatile
@@ -404,6 +484,7 @@ class ModesEngine(
     // ------------------------------------------------------------------
     fun loadSumoCatalog(): List<SumoCatalogItem> {
         val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+        val cachedHashes = skinEngine.listAllLocallyAvailableHashes(ModesTables.DEFAULT_PKG)
         val cfgs = loadConfigTextAssets(setOf("dango", "SomuaModelConfig"))
         val dangoRows = cfgs["dango"]?.let { ModesTables.parseDangoBytes(it) } ?: emptyList()
         val somuaRows = cfgs["SomuaModelConfig"]?.let { ModesTables.parseSomuaModelFullBytes(it) } ?: emptyList()
@@ -411,7 +492,7 @@ class ModesEngine(
         val somuaByPid = somuaRows.associateBy { it.petId.toString() }
 
         val portraitBundle = dm.bundleByName[ModesTables.SOMUA_PORTRAIT_BUNDLE]
-        val portraitCached = portraitBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, portraitBundle.fhash)
+        val portraitCached = portraitBundle != null && portraitBundle.fhash in cachedHashes
         val portraitIds = LinkedHashSet<String>()
         if (portraitBundle != null) {
             for ((ap, bid) in dm.assets) {
@@ -428,7 +509,7 @@ class ModesEngine(
             if (!b.name.startsWith("art_ui_tuanzi_")) continue
             val key = b.name.removePrefix("art_ui_tuanzi_")
             seenKeys.add(key)
-            val cached = skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, b.fhash)
+            val cached = b.fhash in cachedHashes
             val dRow = dangoByRes[key]
 
             val name: String
@@ -790,22 +871,23 @@ class ModesEngine(
     // ------------------------------------------------------------------
     fun loadAutocardCatalog(): AutocardCatalog {
         val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
+        val cachedHashes = skinEngine.listAllLocallyAvailableHashes(ModesTables.DEFAULT_PKG)
         val cfgs = loadConfigTextAssets(
             setOf("autocardScene", "autocardPlayer", "autocardSkin", "autocardRole", "autocardContent")
         )
 
         val cbBundle = dm.bundleByName[ModesTables.AUTOCARD_COMBATBOARD_BUNDLE]
-        val cbCached = cbBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, cbBundle.fhash)
+        val cbCached = cbBundle != null && cbBundle.fhash in cachedHashes
         val bgBundle = dm.bundleByName[ModesTables.AUTOCARD_SCENE_BG_BUNDLE]
-        val bgCached = bgBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, bgBundle.fhash)
+        val bgCached = bgBundle != null && bgBundle.fhash in cachedHashes
         val scenes = (cfgs["autocardScene"]?.let { ModesTables.parseAutocardSceneBytes(it) } ?: emptyList()).map {
             AutocardSceneItem(it.id, it.mapCode, it.name, it.res, it.desc, it.tag, it.isDefault, cbCached, bgCached)
         }
 
         val lhBundle = dm.bundleByName[ModesTables.AUTOCARD_LITTLEHERO_BUNDLE]
-        val lhCached = lhBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, lhBundle.fhash)
+        val lhCached = lhBundle != null && lhBundle.fhash in cachedHashes
         val mpBundle = dm.bundleByName[ModesTables.AUTOCARD_MINIPET_BUNDLE]
-        val mpCached = mpBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, mpBundle.fhash)
+        val mpCached = mpBundle != null && mpBundle.fhash in cachedHashes
         val lhPrefabs = HashSet<String>()
         if (lhBundle != null) {
             for ((ap, bid) in dm.assets) {
@@ -840,7 +922,7 @@ class ModesEngine(
             if (low.startsWith("assets/art/autocard/texture/cards/") && low.endsWith(".png")) {
                 val resName = ap.substringAfterLast('/').substringBeforeLast('.')
                 val b = dm.bundles[bid]
-                val cached = skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, b.fhash)
+                val cached = b.fhash in cachedHashes
                 val sk = skinByRes[resName.lowercase()]
                 val ct = contentByRes[resName.lowercase()]
                 val numId = numRegex.find(resName)?.groupValues?.get(1)?.toIntOrNull() ?: 0
@@ -863,8 +945,8 @@ class ModesEngine(
         val rolesRaw = cfgs["autocardRole"]?.let { ModesTables.parseAutocardRoleBytes(it) } ?: emptyList()
         val rcBundle = dm.bundleByName[ModesTables.AUTOCARD_ROLE_CARD_BUNDLE]
         val rhBundle = dm.bundleByName[ModesTables.AUTOCARD_ROLE_HEAD_BUNDLE]
-        val rcCached = rcBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, rcBundle.fhash)
-        val rhCached = rhBundle != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, rhBundle.fhash)
+        val rcCached = rcBundle != null && rcBundle.fhash in cachedHashes
+        val rhCached = rhBundle != null && rhBundle.fhash in cachedHashes
         val roleCardIds = HashSet<String>()
         val roleHeadIds = HashSet<String>()
         val rCardRx = Regex("role_(\\d+)\\.png$", RegexOption.IGNORE_CASE)
@@ -883,7 +965,7 @@ class ModesEngine(
                 id = rid, name = rl.name, skillName = rl.skillName, skillDesc = rl.skillDesc, desc = rl.desc,
                 spineBundle = if (sb != null) sbn else "",
                 hasSpine = sb != null,
-                spineCached = sb != null && skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, sb.fhash),
+                spineCached = sb != null && sb.fhash in cachedHashes,
                 hasCard = rid in roleCardIds, cardCached = (rid in roleCardIds) && rcCached,
                 hasHead = rid in roleHeadIds, headCached = (rid in roleHeadIds) && rhCached,
             )
@@ -896,8 +978,8 @@ class ModesEngine(
      * Resolve official autoCardVideo.bytes wrong voice keys (12 known mismatches in #13/#20)
      * plus expose #13 Akexiya's 4 hidden vs-Leiyi Easter-egg voice lines.
      */
-    fun loadLittleHeroDossier(): LhDossierSnapshot {
-        val cat = loadAutocardCatalog()
+    fun loadLittleHeroDossier(existingCatalog: AutocardCatalog? = null): LhDossierSnapshot {
+        val cat = existingCatalog ?: loadAutocardCatalog()
         val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
         val cfgs = loadConfigTextAssets(setOf("autoCardVideo"))
         val videoRows = cfgs["autoCardVideo"]?.let { ModesTables.parseAutocardVideoBytes(it) } ?: emptyList()
@@ -1021,11 +1103,11 @@ class ModesEngine(
     }
 
     // ------------------------------------------------------------------
-    // 4. Preview Bitmap Extractor (Auto-Pulls Missing Bundles On-Demand)
+    // 4. Preview Bitmap Extractor (3-Tier Cache: RAM LRU -> Disk PNG by fhash -> Shared Unpacked Bundle)
     // ------------------------------------------------------------------
     fun getModePreviewBitmap(kind: String, itemId: String, allowCdnPull: Boolean = true): Bitmap? {
         val ck = "$kind::$itemId"
-        previewCache.get(ck)?.let { return it }
+        previewCache.get(ck)?.takeIf { !it.isRecycled }?.let { return it }
         return try {
             val dm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG).parsed
             val (bundle, texName, maxDim) = when (kind) {
@@ -1042,26 +1124,27 @@ class ModesEngine(
                 else -> Triple(null, null, 256)
             }
             if (bundle == null) return null
-            val bytes = if (allowCdnPull) {
-                skinEngine.ensureBundleCached(ModesTables.DEFAULT_PKG, bundle)
-            } else {
-                skinEngine.readBundleBytesOrApk(ModesTables.DEFAULT_PKG, bundle.fhash)
-            } ?: return null
 
-            val unpacked = UnityFsBundle.unpack(bytes)
-            val sf = UnityFsBundle.parseSerializedFile(unpacked.mainSerializedNode().data)
-            val texs = UnityFsBundle.listTexture2Ds(sf)
+            // Tier 2: Disk cache keyed by exact bundle fhash (auto-invalidates on skin swap or weekly update!)
+            loadDiskThumb(ck, bundle.fhash)?.let { diskBmp ->
+                previewCache.put(ck, diskBmp)
+                return diskBmp
+            }
+
+            // Tier 3: Shared unpacked bundle cache (10 cards in same atlas bundle only unpack ONCE!)
+            val uEntry = getUnpackedTexBundle(ModesTables.DEFAULT_PKG, bundle, allowCdnPull) ?: return null
             val targetTex = if (texName != null) {
-                texs.firstOrNull { it.name.equals(texName, ignoreCase = true) }
+                uEntry.texs.firstOrNull { it.name.equals(texName, ignoreCase = true) }
                     ?: if (kind == "ac_player" || kind == "ac_player_head") {
-                        texs.firstOrNull { it.name.equals("miniPet_$itemId", ignoreCase = true) }
+                        uEntry.texs.firstOrNull { it.name.equals("miniPet_$itemId", ignoreCase = true) }
                     } else null
             } else {
-                texs.firstOrNull()
+                uEntry.texs.firstOrNull()
             } ?: return null
 
-            val bmp = UnityFsBundle.decodeTexture2D(unpacked, targetTex, premultiplyAlpha = true, maxDim = maxDim)
+            val bmp = UnityFsBundle.decodeTexture2D(uEntry.unpacked, targetTex, premultiplyAlpha = true, maxDim = maxDim)
             previewCache.put(ck, bmp)
+            saveDiskThumb(ck, bundle.fhash, bmp)
             bmp
         } catch (_: Throwable) {
             null
@@ -1070,6 +1153,8 @@ class ModesEngine(
 
     fun clearPreviewCache() {
         previewCache.evictAll()
+        rawBundleCache.evictAll()
+        unpackedTexCache.evictAll()
     }
 
     // ------------------------------------------------------------------
@@ -3084,9 +3169,10 @@ class ModesEngine(
         val imgModSet = active.filter { it.kind == "style_namecard_img" || it.kind == "style_atlas_img" }
             .map { "${JSONObject(it.paramsJson).optString("category")}:${it.targetKey}" }.toSet()
 
+        val localHashes = skinEngine.listAllLocallyAvailableHashes(ModesTables.DEFAULT_PKG)
         fun isBundleCached(bn: String): Boolean {
             val b = dm.bundleByName[bn] ?: return false
-            return skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, b.fhash)
+            return b.fhash in localHashes
         }
 
         // Namecards discovered from manifest art_ui_namecard_cardbg_*
@@ -3103,7 +3189,7 @@ class ModesEngine(
                 origSpine = meta?.s3.orEmpty(),
                 boundDynamicSpine = dynMap["namecard:$cid"].orEmpty(),
                 imgModified = "namecard:$cid" in imgModSet,
-                cached = skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, b.fhash),
+                cached = b.fhash in localHashes,
             )
         }.sortedBy { it.iconId.toIntOrNull() ?: 999999 }
 
@@ -3167,7 +3253,7 @@ class ModesEngine(
                         bundleName = b.name,
                         title = short,
                         scene = "其他 BGM",
-                        cached = skinEngine.isBundleLocallyAvailable(ModesTables.DEFAULT_PKG, b.fhash),
+                        cached = b.fhash in localHashes,
                         modified = b.name in modBgmSet,
                     )
                 )
@@ -3190,7 +3276,7 @@ class ModesEngine(
 
     fun getStylePreviewBitmap(kind: String, itemId: String): Bitmap? {
         val key = "style:$kind:$itemId"
-        previewCache.get(key)?.let { return it }
+        previewCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
         return try {
             val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
             val (bn, itemName) = when (kind) {
@@ -3203,14 +3289,17 @@ class ModesEngine(
                 "mintmark_frame" -> StyleTables.COMMON_UI_BUNDLE to itemId
                 "mintmark" -> {
                     val targetPath = "${StyleTables.MINTMARK_ICON_PREFIX}${itemId.lowercase()}.png"
-                    val bid = lm.parsed.assets.firstOrNull { it.first.equals(targetPath, ignoreCase = true) }?.second ?: return null
-                    val mmBn = lm.parsed.bundles.getOrNull(bid)?.name ?: return null
-                    mmBn to itemId
+                    val hit = lm.parsed.findAsset(targetPath) ?: return null
+                    hit.second.name to itemId
                 }
                 else -> return null
             }
             val b = lm.parsed.bundleByName[bn] ?: return null
-            val raw = skinEngine.readBundleBytesOrApk(ModesTables.DEFAULT_PKG, b.fhash) ?: return null
+            loadDiskThumb(key, b.fhash)?.let { diskBmp ->
+                previewCache.put(key, diskBmp)
+                return diskBmp
+            }
+            val raw = readBundleBytesCached(ModesTables.DEFAULT_PKG, b, allowCdnPull = false) ?: return null
             val rgba = StyleBundlePatcher.extractSpriteOrTextureRgba(raw, itemName)
             val maxDim = if (kind == "battle_scene" || kind == "lobby_bg") 480 else 200
             val scaled = if (rgba.width > maxDim || rgba.height > maxDim) {
@@ -3221,6 +3310,7 @@ class ModesEngine(
             }
             val bmp = rgbaImageToBitmap(scaled)
             previewCache.put(key, bmp)
+            saveDiskThumb(key, b.fhash, bmp)
             bmp
         } catch (_: Throwable) {
             null
@@ -4343,10 +4433,15 @@ class ModesEngine(
         return try {
             val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
             val b = lm.parsed.bundleByName[bundleName] ?: return null
-            val raw = skinEngine.readBundleBytesOrApk(ModesTables.DEFAULT_PKG, b.fhash) ?: return null
+            loadDiskThumb(cacheKey, b.fhash)?.let { diskBmp ->
+                previewCache.put(cacheKey, diskBmp)
+                return diskBmp
+            }
+            val raw = readBundleBytesCached(ModesTables.DEFAULT_PKG, b, allowCdnPull = false) ?: return null
             val rgba = StyleBundlePatcher.extractSpriteOrTextureRgba(raw, pid)
             val bmp = rgbaImageToBitmap(rgba)
             previewCache.put(cacheKey, bmp)
+            saveDiskThumb(cacheKey, b.fhash, bmp)
             bmp
         } catch (_: Throwable) {
             null
@@ -4541,14 +4636,19 @@ class ModesEngine(
 
     fun loadBattleFxPreview(bundleName: String, spriteName: String): Bitmap? {
         val key = "bfx_${bundleName}_$spriteName"
-        previewCache.get(key)?.let { if (!it.isRecycled) return it }
+        previewCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
         return try {
             val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
             val b = lm.parsed.bundleByName[bundleName] ?: return null
-            val raw = skinEngine.readBundleBytesOrApk(ModesTables.DEFAULT_PKG, b.fhash) ?: return null
+            loadDiskThumb(key, b.fhash)?.let { diskBmp ->
+                previewCache.put(key, diskBmp)
+                return diskBmp
+            }
+            val raw = readBundleBytesCached(ModesTables.DEFAULT_PKG, b, allowCdnPull = false) ?: return null
             val rgba = StyleBundlePatcher.extractSpriteOrTextureRgba(raw, spriteName)
             val bmp = rgbaImageToBitmap(rgba)
             previewCache.put(key, bmp)
+            saveDiskThumb(key, b.fhash, bmp)
             bmp
         } catch (_: Throwable) {
             null

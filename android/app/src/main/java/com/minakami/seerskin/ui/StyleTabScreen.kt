@@ -160,9 +160,11 @@ private fun StylePreviewThumb(
     refreshKey: Int,
     modifier: Modifier,
 ) {
-    var bmp by remember(kind, itemId, refreshKey) { mutableStateOf<Bitmap?>(null) }
+    var bmp by remember(kind, itemId, refreshKey) { mutableStateOf(vm.peekStylePreviewBitmap(kind, itemId)) }
     LaunchedEffect(kind, itemId, refreshKey) {
-        bmp = withContext(Dispatchers.IO) { vm.modesEngine.getStylePreviewBitmap(kind, itemId) }
+        if (bmp == null || bmp?.isRecycled == true) {
+            bmp = withContext(Dispatchers.IO) { vm.modesEngine.getStylePreviewBitmap(kind, itemId) }
+        }
     }
     Box(
         modifier = modifier
