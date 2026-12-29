@@ -1,8 +1,8 @@
 {
-  "version": 5,
+  "version": 7,
   "repo": "MinakamiYuqi/SeerSkin-Studio",
   "branch": "main",
-  "updated_at": "2026-12-24",
+  "updated_at": "2026-12-30",
   "categories": [
     {
       "id": "taiwan",
@@ -2347,6 +2347,132 @@
         "纯矢量"
       ],
       "summary": "群友 哈雷斯 & 小米饭 联合打造的 Q 版萌君索伦森！299 KB 轻量纯矢量（含 2705 处炫光滤镜），356 帧 5 动作全齐，推荐 1.5x 部件超清引擎直出 8K 满血锐度。"
+    },
+    {
+      "id": "shenjuan_fengxi_sanjian",
+      "title": "神眷·风息（三剑齐出）",
+      "original_filename": "8002.swf",
+      "filename": "shenjuan_fengxi_sanjian.swf",
+      "preview": "shenjuan_fengxi_sanjian.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 41714429,
+      "sha256": "108483d9fc36b934fd24b4f54549f8af818969cf52a81aa2bf2ed27a4a6a1bb0",
+      "target_pid": "4376",
+      "target_name": "圣谕之风·岚",
+      "recommended_zoom": 1.25,
+      "total_frames": 441,
+      "fps": 24.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 32
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 135
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 129
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 108
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 9
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 28
+        }
+      ],
+      "shape_count": 208,
+      "morph_count": 0,
+      "bitmap_count": 211,
+      "sound_count": 0,
+      "filter_hits": 30,
+      "is_bitmap_heavy": true,
+      "tags": [
+        "玩家自制",
+        "圣谕之风·岚",
+        "三剑齐出",
+        "原创设定",
+        "矢量+贴图"
+      ],
+      "summary": "物攻（本攻）为「三剑齐出」、特攻为「三剑合一」（与另一版本相反）。以「圣谕之风·岚」为原型塑造的原创角色，《圆梦之书：风息之章》的主角，身负勇者之名的少年「沄」在与魔王的决战中所展现的最强姿态。沄拥有三柄神赐之剑——本源之剑、雷霆之剑、太虚之剑，使用终极大招时将三剑合为神之剑。皮肤画师：乾耀｜动画制作：晓痴",
+      "author": "蝶夏Channel（画师：乾耀 / 动画：晓痴）"
+    },
+    {
+      "id": "shenjuan_fengxi_heyi",
+      "title": "神眷·风息（三剑合一）",
+      "original_filename": "8002sp.swf",
+      "filename": "shenjuan_fengxi_heyi.swf",
+      "preview": "shenjuan_fengxi_heyi.jpg",
+      "category": "fanmade_epic",
+      "category_label": "整活特效大皮",
+      "size_bytes": 41714605,
+      "sha256": "95f5a1a8f31f0af030a9ea20f53ed4ab0463f83dc3c33c5009bfb2a31dbae287",
+      "target_pid": "4376",
+      "target_name": "圣谕之风·岚",
+      "recommended_zoom": 1.25,
+      "total_frames": 441,
+      "fps": 24.0,
+      "sequences": [
+        {
+          "name": "standby",
+          "label": "待机",
+          "frame_count": 32
+        },
+        {
+          "name": "attack",
+          "label": "物攻",
+          "frame_count": 129
+        },
+        {
+          "name": "sa",
+          "label": "特攻",
+          "frame_count": 135
+        },
+        {
+          "name": "cp",
+          "label": "属性",
+          "frame_count": 108
+        },
+        {
+          "name": "hited",
+          "label": "受击",
+          "frame_count": 9
+        },
+        {
+          "name": "appear",
+          "label": "登场",
+          "frame_count": 28
+        }
+      ],
+      "shape_count": 208,
+      "morph_count": 0,
+      "bitmap_count": 211,
+      "sound_count": 0,
+      "filter_hits": 30,
+      "is_bitmap_heavy": true,
+      "tags": [
+        "玩家自制",
+        "圣谕之风·岚",
+        "三剑合一",
+        "原创设定",
+        "矢量+贴图"
+      ],
+      "summary": "物攻（本攻）为「三剑合一」、特攻为「三剑齐出」（与另一版本相反）。以「圣谕之风·岚」为原型塑造的原创角色，《圆梦之书：风息之章》的主角，身负勇者之名的少年「沄」在与魔王的决战中所展现的最强姿态。沄拥有三柄神赐之剑——本源之剑、雷霆之剑、太虚之剑，使用终极大招时将三剑合为神之剑。皮肤画师：乾耀｜动画制作：晓痴",
+      "author": "蝶夏Channel（画师：乾耀 / 动画：晓痴）"
     }
   ]
 }

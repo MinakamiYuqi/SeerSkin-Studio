@@ -4739,7 +4739,33 @@ private fun CommunitySwfSubTab(vm: StudioViewModel) {
                         }
 
                         if (f.summary.isNotEmpty()) {
-                            Text(f.summary, fontSize = 12.sp, color = TextSec, lineHeight = 17.sp)
+                            val isLongSummary = f.summary.length > 52
+                            var summaryExpanded by remember(f.id) { mutableStateOf(false) }
+                            Column(
+                                modifier = if (isLongSummary) {
+                                    Modifier.clickable { summaryExpanded = !summaryExpanded }
+                                } else {
+                                    Modifier
+                                },
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = f.summary,
+                                    fontSize = 12.sp,
+                                    color = TextSec,
+                                    lineHeight = 17.sp,
+                                    maxLines = if (isLongSummary && !summaryExpanded) 2 else Int.MAX_VALUE,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (isLongSummary) {
+                                    Text(
+                                        text = if (summaryExpanded) "收起简介 ▴" else "展开完整设定 ▾",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = AccentTeal,
+                                    )
+                                }
+                            }
                         }
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

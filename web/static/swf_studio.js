@@ -6,7 +6,7 @@
     env: null,
     inspect: null,
     officialMeta: null,
-    community: { catalog: null, filter: "all", loaded: false, busyId: "", selectedFormByGroup: {} },
+    community: { catalog: null, filter: "all", loaded: false, busyId: "", selectedFormByGroup: {}, expandedSummaries: {} },
     job: null,
     pollTimer: null,
     bundles: [],
@@ -830,6 +830,12 @@
     renderCommunityGrid();
   }
 
+  function toggleCommunitySummary(itemId) {
+    if (!itemId) return;
+    state.community.expandedSummaries[itemId] = !state.community.expandedSummaries[itemId];
+    renderCommunityGrid();
+  }
+
   function renderCommunityGrid() {
     const grid = el("cswf-grid");
     const cat = state.community.catalog;
@@ -898,6 +904,15 @@
         ? "⏳ 正在拉取..."
         : (it.downloaded ? "⚡ 载入工坊转换" : `⬇️ 下载 (${formatBytes(it.size_bytes)}) 并转换`);
 
+      const rawSummary = String(it.summary || "");
+      const isLongSummary = rawSummary.length > 56;
+      const isSummaryExp = !!(state.community.expandedSummaries && state.community.expandedSummaries[it.id]);
+      const summaryHtml = rawSummary
+        ? (isLongSummary
+          ? `<div class="cswf-summary-wrap"><div class="cswf-summary-text expandable${isSummaryExp ? "" : " clamped"}" onclick="swfStudio.toggleCommunitySummary('${esc(it.id)}')" title="${isSummaryExp ? "点击收起简介" : "点击展开完整设定"}">${esc(rawSummary)}</div><button type="button" class="cswf-summary-toggle" onclick="swfStudio.toggleCommunitySummary('${esc(it.id)}')">${isSummaryExp ? "收起简介 ▴" : "展开完整设定 ▾"}</button></div>`
+          : `<div class="cswf-summary-wrap">${esc(rawSummary)}</div>`)
+        : "";
+
       return `
         <div class="builtin-card">
           <div class="builtin-hero">
@@ -909,7 +924,7 @@
             <div style="font-weight:700;font-size:14.5px;color:var(--text-primary)">${esc(card.cardTitle)}</div>
             ${formTabsHtml}
             <div class="row" style="gap:5px;flex-wrap:wrap">${authorBadge}${tgtBadge}${vecBadge}${sndBadge}</div>
-            <div style="font-size:12px;color:var(--text-sec);line-height:1.45">${esc(it.summary || "")}</div>
+            ${summaryHtml}
             <div class="row" style="gap:4px;flex-wrap:wrap">${tagsHtml} · <span style="font-size:11px;color:var(--text-muted)">${(it.sequences || []).length}动作 / ${it.total_frames || 0}帧</span></div>
             <div class="row" style="gap:6px;margin-top:auto;padding-top:6px;flex-wrap:wrap">
               <button class="btn btn-sm btn-primary" style="flex:1;justify-content:center" ${busy ? "disabled" : ""} onclick="swfStudio.downloadAndOpenCommunity('${esc(it.id)}')">${mainBtnTxt}</button>
@@ -1123,6 +1138,7 @@
     loadCommunityList,
     setCommunityFilter,
     selectCommunityForm,
+    toggleCommunitySummary,
     renderCommunityGrid,
     downloadAndOpenCommunity,
     downloadCommunityGroup,
