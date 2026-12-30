@@ -77,6 +77,23 @@ fun rememberAssetBitmap(assetPath: String): Bitmap? {
     }
 }
 
+@Composable
+private fun rememberCommunityPreviewBitmap(itemId: String, repo: String, branch: String): Bitmap? {
+    val ctx = LocalContext.current
+    var bmp by remember(itemId) {
+        mutableStateOf(com.minakami.seerskin.core.CommunitySwfRepository.peekPreviewBitmap(ctx, itemId))
+    }
+    LaunchedEffect(itemId, repo, branch) {
+        if (bmp == null) {
+            val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.minakami.seerskin.core.CommunitySwfRepository.loadOrFetchPreviewBitmap(ctx, itemId, repo, branch)
+            }
+            if (fetched != null) bmp = fetched
+        }
+    }
+    return bmp
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudioMainScreen(vm: StudioViewModel) {
@@ -970,6 +987,47 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
             }
         }
 
+        // Beginner-friendly 1-tap shortcut for single-pet avatar replacement (no model swap needed!)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            vm.selectedMainTab = 3
+                            vm.selectedWorkshopSubTab = 6
+                        }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "🖼️ 只想单换精灵头像 / 导图集？",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            "不换模型，直接从相册手势裁切替换任意精灵的战斗与背包头像",
+                            fontSize = 11.5.sp,
+                            color = TextSec,
+                        )
+                    }
+                    Text(
+                        "点此直达 →",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = AccentTeal,
+                    )
+                }
+            }
+        }
+
         // Collapsible advanced CDN pull card (saves precious mobile viewport space for beginners!)
         item {
             Card(
@@ -1580,7 +1638,7 @@ private fun WorkshopTab(vm: StudioViewModel) {
         "🎬 赛计大招 ($spCnt)",
         "⏩ 演出倍速",
         "🧬 多形态改调用",
-        "🖼️ 头像/图集",
+        "🖼️ 精灵头像/图集",
         "✨ 作者自制",
     )
 
@@ -2906,6 +2964,97 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
                         ) {
                             Text("🧹 恢复全部头像包", fontSize = 12.sp, color = AccentDanger, maxLines = 1)
                         }
+                    }
+                }
+            }
+        }
+
+        // Cross-platform .seerskin Theme Share Pack card (PC <-> Android)
+        item {
+            val ctx = LocalContext.current
+            var showExportDialog by remember { mutableStateOf(false) }
+            var exportName by remember { mutableStateOf("我的SeerSkin主题包") }
+            var exportAuthor by remember { mutableStateOf("") }
+            val themePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) vm.importThemePackFromUri(uri)
+            }
+            if (showExportDialog) {
+                AlertDialog(
+                    onDismissRequest = { showExportDialog = false },
+                    title = { Text("📤 导出 .seerskin 主题分享包", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "仅打包当前生效的换肤配方、P5R 结算框、动态装扮、刻印品质与自定义壁纸（不含游戏原包），PC 与安卓完全互通！",
+                                fontSize = 12.sp,
+                                color = TextSec,
+                            )
+                            OutlinedTextField(
+                                value = exportName,
+                                onValueChange = { exportName = it },
+                                label = { Text("主题包名称") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = exportAuthor,
+                                onValueChange = { exportAuthor = it },
+                                label = { Text("作者署名（选填）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showExportDialog = false
+                                vm.exportThemePack(exportName, exportAuthor) { file, _ ->
+                                    try {
+                                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                                            ctx,
+                                            "${ctx.packageName}.fileprovider",
+                                            file,
+                                        )
+                                        val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                            type = "application/octet-stream"
+                                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                            putExtra(android.content.Intent.EXTRA_SUBJECT, file.name)
+                                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        ctx.startActivity(android.content.Intent.createChooser(share, "分享 .seerskin 主题包"))
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                            },
+                        ) { Text("导出并分享") }
+                    },
+                    dismissButton = { TextButton(onClick = { showExportDialog = false }) { Text("取消") } },
+                )
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("📦 .seerskin 整套主题分享包（PC ↔ 手机互通）", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = TextPrimary)
+                    Text(
+                        "一键将整套换肤、P5R 结算框、动态装扮与壁纸打包发群，好友导入后 3 秒整套换装！",
+                        fontSize = 11.5.sp,
+                        color = TextSec,
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { showExportDialog = true },
+                            enabled = vm.gameValid && !vm.isBusy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("📤 导出并分享", fontSize = 12.sp, maxLines = 1) }
+                        Button(
+                            onClick = { themePicker.launch(arrayOf("*/*")) },
+                            enabled = vm.gameValid && !vm.isBusy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("📥 导入主题包", fontSize = 12.sp, maxLines = 1) }
                     }
                 }
             }
@@ -4648,7 +4797,11 @@ private fun CommunitySwfSubTab(vm: StudioViewModel) {
         items(cards, key = { it.key }) { card ->
             val activeIdx = (selectedFormIdxMap[card.key] ?: 0).coerceIn(0, card.forms.lastIndex)
             val f = card.forms[activeIdx]
-            val previewBmp = rememberAssetBitmap("community_swf/previews/${f.id}.jpg")
+            val previewBmp = rememberCommunityPreviewBitmap(
+                itemId = f.id,
+                repo = snap?.repo ?: com.minakami.seerskin.core.CommunitySwfRepository.DEFAULT_REPO,
+                branch = snap?.branch ?: com.minakami.seerskin.core.CommunitySwfRepository.DEFAULT_BRANCH,
+            )
             val mbText = "%.1f MB".format(f.sizeBytes / (1024.0 * 1024.0))
 
             Card(

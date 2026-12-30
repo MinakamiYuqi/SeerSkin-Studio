@@ -1733,6 +1733,75 @@ object UnityFsBundle {
     }
 
     /**
+     * Zero-Java-heap-spike variant of [replaceTexture2DFull]: encodes an Android ARGB_8888 [Bitmap]
+     * directly from native memory via [NativeCodec.astcEncodeBitmap], preventing 256 MB ART heap OOMs
+     * when compiling 8192x8192 ASTC_5x5 atlases on 512 MB heap Android devices.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun replaceTexture2DFullFromBitmap(
+        bundle: Bundle,
+        newName: String,
+        bitmap: Bitmap,
+        targetTexFormat: Int = 49,
+        astcQuality: Float = 10.0f,
+    ): Map<Long, ByteArray> {
+        val width = bitmap.width
+        val height = bitmap.height
+        require(width > 0 && height > 0) { "无效的纹理尺寸: ${width}x${height}" }
+        val astc = NativeCodec.astcBlockSize(targetTexFormat)
+        if (astc == null) {
+            val rgba = ByteArray(width * height * 4)
+            bitmap.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
+            if (bitmap.isPremultiplied) unpremultiplyRgbaInPlace(rgba)
+            return replaceTexture2DFull(bundle, newName, width, height, rgba, targetTexFormat, astcQuality)
+        }
+
+        val mainNode = bundle.mainSerializedNode()
+        val sf = parseSerializedFile(mainNode.data)
+        val types = UnityTypeTree.parseTypesFromSerializedFile(mainNode.data)
+        val texObj = sf.objects.firstOrNull { it.classId == CLASS_TEXTURE2D }
+            ?: throw IllegalStateException("模板模型包中未找到 Texture2D 对象")
+        val texRoot = types.getOrNull(texObj.typeId)?.rootNode
+            ?: throw IllegalStateException("模板包 Texture2D 缺少 TypeTree")
+
+        val texTree = UnityTypeTree.readObject(texRoot, sf.objectBytes(texObj))
+        val encoded = NativeCodec.astcEncodeBitmap(
+            bitmap = bitmap,
+            blockW = astc.first,
+            blockH = astc.second,
+            quality = astcQuality,
+            flipVertical = true,
+            unpremultiplyAlpha = bitmap.isPremultiplied,
+        )
+
+        var resNode = bundle.findNodeBySuffix(".resS")
+        if (resNode == null) {
+            resNode = DirNode("${mainNode.name}.resS", 0, encoded)
+            bundle.nodes.add(resNode)
+        } else {
+            resNode.data = encoded
+        }
+
+        texTree["m_Name"] = newName
+        texTree["m_Width"] = width
+        texTree["m_Height"] = height
+        texTree["m_CompleteImageSize"] = encoded.size
+        texTree["m_TextureFormat"] = targetTexFormat
+        texTree["m_MipCount"] = 1
+        texTree["image data"] = ByteArray(0)
+        val sd = (texTree["m_StreamData"] as? MutableMap<String, Any?>) ?: LinkedHashMap<String, Any?>().also {
+            texTree["m_StreamData"] = it
+        }
+        sd["offset"] = 0L
+        sd["size"] = encoded.size
+        sd["path"] = "archive:/${mainNode.name}/${resNode.name}"
+
+        val newBytes = UnityTypeTree.writeObject(texRoot, texTree)
+        mainNode.data = rebuildSerializedFile(sf, mapOf(texObj.pathId to newBytes))
+        return mapOf(texObj.pathId to newBytes)
+    }
+
+    /**
      * Rewrite Sprite & SwfClipAsset & SwfClipController inside a template FTRuntime bundle in a single rebuild pass.
      */
     @Suppress("UNCHECKED_CAST")

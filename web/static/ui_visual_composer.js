@@ -1382,6 +1382,9 @@
         if (l.variant_group === "pet_type_icons" && vOvs.has(`pet_type_slot::${l.id}`)) {
           im = vOvs.get(`pet_type_slot::${l.id}`).img || im;
           forceContain = true;
+        } else if (l.variant_group === "battle_host_flag" && vOvs.has(`battle_host_flag_slot::${l.id}`)) {
+          im = vOvs.get(`battle_host_flag_slot::${l.id}`).img || im;
+          forceContain = true;
         } else if (l.variant_group === "petbag_sex_icons" && vOvs.has("petbag_sex_icons")) {
           im = vOvs.get("petbag_sex_icons").img || im;
           forceContain = true;
@@ -1758,6 +1761,13 @@
       if (ov) return ov.bundle === bn && ov.item === it;
       return sel.bundle === bn && sel.item === it;
     }
+    if (gid === "battle_host_flag") {
+      const sel = inst.selectedHits && inst.selectedHits[inst.selectedIndex];
+      if (!sel) return false;
+      const ov = vOvs.get(`battle_host_flag_slot::${sel.id}`);
+      if (ov) return ov.bundle === bn && ov.item === it;
+      return sel.bundle === bn && sel.item === it;
+    }
     const cur = vOvs.get(gid);
     return !!(cur && cur.bundle === bn && cur.item === it);
   }
@@ -1851,6 +1861,7 @@
             (gid === "battle_hp_frame" && (!!inst.hpFrameKey || !!inst.hpFrameAccKey || !!inst.showSubHpBar)) ||
             (gid === "battle_head_frame" && (!!inst.customHeadFrame || inst.variantOverrides.has("battle_head_frame"))) ||
             (gid === "pet_type_icons" && !!(sel && inst.variantOverrides.has(`pet_type_slot::${sel.id}`))) ||
+            (gid === "battle_host_flag" && !!(sel && inst.variantOverrides.has(`battle_host_flag_slot::${sel.id}`))) ||
             (gid === "battle_restraint" && (
               inst.variantOverrides.has(`battle_restraint_arrow_${_restraintSide(inst)}`) ||
               inst.variantOverrides.has(`battle_restraint_word_${_restraintSide(inst)}`)
@@ -1858,7 +1869,7 @@
             inst.variantOverrides.has(gid);
           const sideHint = gid === "battle_restraint"
             ? (_restraintSide(inst) === "right" ? "（当前预览：右侧 · 敌方对我方）" : "（当前预览：左侧 · 我方对敌方）")
-            : (gid === "pet_type_icons" && sel ? `（当前点选槽位：${sel.label}）` : "");
+            : ((gid === "pet_type_icons" || gid === "battle_host_flag") && sel ? `（当前点选槽位：${sel.label}）` : "");
           const hasDrawer = !!(vdata.jump_action && vdata.jump_action.has_headframe_drawer);
           const isSearchable = !!vdata.searchable;
           let displayItems = vdata.items || [];
@@ -2141,6 +2152,11 @@
       if (sel) {
         inst.variantOverrides.set(`pet_type_slot::${sel.id}`, { bundle, item, label, img: im, isOverlay: false });
       }
+    } else if (gid === "battle_host_flag") {
+      const sel = inst.selectedHits && inst.selectedHits[inst.selectedIndex];
+      if (sel) {
+        inst.variantOverrides.set(`battle_host_flag_slot::${sel.id}`, { bundle, item, label, img: im, isOverlay: false });
+      }
     } else {
       inst.variantOverrides.set(gid, { bundle, item, label, img: im, isOverlay: false });
     }
@@ -2171,6 +2187,9 @@
     } else if (gid === "pet_type_icons") {
       const sel = inst.selectedHits && inst.selectedHits[inst.selectedIndex];
       if (sel) inst.variantOverrides.delete(`pet_type_slot::${sel.id}`);
+    } else if (gid === "battle_host_flag") {
+      const sel = inst.selectedHits && inst.selectedHits[inst.selectedIndex];
+      if (sel) inst.variantOverrides.delete(`battle_host_flag_slot::${sel.id}`);
     } else {
       inst.variantOverrides.delete(gid);
     }

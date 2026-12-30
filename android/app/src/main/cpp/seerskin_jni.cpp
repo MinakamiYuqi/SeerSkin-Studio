@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <android/bitmap.h>
 #include <android/log.h>
 #include <algorithm>
 #include <cstdint>
@@ -247,26 +248,15 @@ Java_com_minakami_seerskin_core_NativeCodec_astcDecodeDownsampled(
     return out;
 }
 
-JNIEXPORT jbyteArray JNICALL
-Java_com_minakami_seerskin_core_NativeCodec_astcEncode(
-    JNIEnv* env, jclass, jbyteArray rgbaArr, jint width, jint height,
-    jint blockW, jint blockH, jfloat quality, jboolean flipVertical) {
-    if (!rgbaArr || width <= 0 || height <= 0 || blockW < 4 || blockH < 4) {
-        throwRuntime(env, "Invalid ASTC encode arguments");
-        return nullptr;
-    }
-    const size_t expectedSize = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-    if (static_cast<size_t>(env->GetArrayLength(rgbaArr)) < expectedSize) {
-        throwRuntime(env, "RGBA buffer too small for ASTC encode");
-        return nullptr;
-    }
-
-    std::vector<uint8_t> rgba(expectedSize);
-    env->GetByteArrayRegion(rgbaArr, 0, static_cast<jsize>(expectedSize), reinterpret_cast<jbyte*>(rgba.data()));
-    if (flipVertical) {
-        flipVerticalRGBA(rgba.data(), width, height);
-    }
-
+static jbyteArray compressRgbaNativeToAstc(
+    JNIEnv* env,
+    std::vector<uint8_t>& rgba,
+    int width,
+    int height,
+    int blockW,
+    int blockH,
+    float quality
+) {
     astcenc_config config {};
     astcenc_error st = astcenc_config_init(
         ASTCENC_PRF_LDR,
@@ -317,6 +307,9 @@ Java_com_minakami_seerskin_core_NativeCodec_astcEncode(
     for (auto& w : workers) w.join();
     astcenc_context_free(ctx);
 
+    // Release 256MB native RGBA buffer immediately before allocating Java output ByteArray
+    std::vector<uint8_t>().swap(rgba);
+
     for (auto e : errs) {
         if (e != ASTCENC_SUCCESS) {
             LOGE("astcenc_compress_image failed: %s", astcenc_get_error_string(e));
@@ -329,6 +322,91 @@ Java_com_minakami_seerskin_core_NativeCodec_astcEncode(
     if (!out) return nullptr;
     env->SetByteArrayRegion(out, 0, static_cast<jsize>(outSize), reinterpret_cast<const jbyte*>(comp.data()));
     return out;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_minakami_seerskin_core_NativeCodec_astcEncode(
+    JNIEnv* env, jclass, jbyteArray rgbaArr, jint width, jint height,
+    jint blockW, jint blockH, jfloat quality, jboolean flipVertical) {
+    if (!rgbaArr || width <= 0 || height <= 0 || blockW < 4 || blockH < 4) {
+        throwRuntime(env, "Invalid ASTC encode arguments");
+        return nullptr;
+    }
+    const size_t expectedSize = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+    if (static_cast<size_t>(env->GetArrayLength(rgbaArr)) < expectedSize) {
+        throwRuntime(env, "RGBA buffer too small for ASTC encode");
+        return nullptr;
+    }
+
+    std::vector<uint8_t> rgba(expectedSize);
+    env->GetByteArrayRegion(rgbaArr, 0, static_cast<jsize>(expectedSize), reinterpret_cast<jbyte*>(rgba.data()));
+    if (flipVertical) {
+        flipVerticalRGBA(rgba.data(), width, height);
+    }
+    return compressRgbaNativeToAstc(env, rgba, width, height, blockW, blockH, quality);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_minakami_seerskin_core_NativeCodec_astcEncodeBitmap(
+    JNIEnv* env, jclass, jobject bitmap, jint blockW, jint blockH,
+    jfloat quality, jboolean flipVertical, jboolean unpremultiplyAlpha) {
+    if (!bitmap || blockW < 4 || blockH < 4) {
+        throwRuntime(env, "Invalid ASTC bitmap encode arguments");
+        return nullptr;
+    }
+    AndroidBitmapInfo info {};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        throwRuntime(env, "AndroidBitmap_getInfo failed");
+        return nullptr;
+    }
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || info.width == 0 || info.height == 0) {
+        throwRuntime(env, "astcEncodeBitmap requires non-empty ARGB_8888 Bitmap");
+        return nullptr;
+    }
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) {
+        throwRuntime(env, "AndroidBitmap_lockPixels failed");
+        return nullptr;
+    }
+
+    const int width = static_cast<int>(info.width);
+    const int height = static_cast<int>(info.height);
+    const size_t rowBytes = static_cast<size_t>(width) * 4;
+    std::vector<uint8_t> rgba(static_cast<size_t>(height) * rowBytes);
+    const uint8_t* srcBase = static_cast<const uint8_t*>(pixels);
+    const bool doFlip = (flipVertical == JNI_TRUE);
+    const bool doUnpremul = (unpremultiplyAlpha == JNI_TRUE);
+
+    for (int y = 0; y < height; ++y) {
+        const uint8_t* srcRow = srcBase + static_cast<size_t>(doFlip ? (height - 1 - y) : y) * info.stride;
+        uint8_t* dstRow = rgba.data() + static_cast<size_t>(y) * rowBytes;
+        if (!doUnpremul) {
+            std::memcpy(dstRow, srcRow, rowBytes);
+        } else {
+            for (int x = 0; x < width; ++x) {
+                const uint8_t* sp = srcRow + static_cast<size_t>(x) * 4;
+                uint8_t* dp = dstRow + static_cast<size_t>(x) * 4;
+                const uint32_t a = sp[3];
+                if (a == 0) {
+                    dp[0] = 0; dp[1] = 0; dp[2] = 0; dp[3] = 0;
+                } else if (a == 255) {
+                    dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = 255;
+                } else {
+                    const uint32_t half = a >> 1;
+                    uint32_t r = (static_cast<uint32_t>(sp[0]) * 255u + half) / a;
+                    uint32_t g = (static_cast<uint32_t>(sp[1]) * 255u + half) / a;
+                    uint32_t b = (static_cast<uint32_t>(sp[2]) * 255u + half) / a;
+                    dp[0] = static_cast<uint8_t>(r > 255u ? 255u : r);
+                    dp[1] = static_cast<uint8_t>(g > 255u ? 255u : g);
+                    dp[2] = static_cast<uint8_t>(b > 255u ? 255u : b);
+                    dp[3] = static_cast<uint8_t>(a);
+                }
+            }
+        }
+    }
+    AndroidBitmap_unlockPixels(env, bitmap);
+
+    return compressRgbaNativeToAstc(env, rgba, width, height, blockW, blockH, quality);
 }
 
 } // extern "C"

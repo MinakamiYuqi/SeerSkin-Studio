@@ -31,11 +31,13 @@ from core import mintmark_studio as mms
 from core import modes_catalog as mc
 from core import modes_engine as me
 from core import profile_and_art_studio as pas
+from core import replay_manager as rpm
 from core import seerplan_videos as spv
 from core import skill_fx_studio as sfx
 from core import skin_engine as se
 from core import sumo_studio as ss
 from core import swf_compiler as swfc
+from core import theme_pack as tpk
 from core import tier2_studio as t2
 from core import ui_layout_composer as ulc
 from core import update_radar as ur
@@ -87,6 +89,14 @@ class StudioController:
             self.log(f"已定位游戏目录：{self.game_root}")
         else:
             self.log("未自动检测到游戏目录，请在界面中手动选择 NewSeer 目录。")
+
+        self.replay_watcher = rpm.ReplayAutoWatcher(
+            self.engine.data_root,
+            enabled=bool(self._config.get("replay_auto_watch", True)),
+            poll_interval=2.5,
+            log_fn=self.log,
+        )
+        self.replay_watcher.start()
 
     def _save_config(self) -> None:
         self._config["game_root"] = self.game_root
@@ -3465,10 +3475,97 @@ class StudioController:
         )
 
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Peak Battle Replay Manager & Cross-Platform .seerskin Theme Pack
+    # ------------------------------------------------------------------
+    def api_replay_list(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        root = str(payload.get("record_root") or "").strip()
+        res = rpm.list_replays(self.game_root, self.engine.data_root, record_root=root)
+        res["watcher"] = self.replay_watcher.status()
+        return res
+
+    def api_replay_detail(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        key = str(payload.get("key") or "").strip()
+        root = str(payload.get("record_root") or "").strip()
+        auto_c = bool(payload.get("auto_complete", True))
+        return rpm.get_replay_detail(
+            self.game_root, self.engine.data_root, key, record_root=root, auto_complete=auto_c
+        )
+
+    def api_replay_complete(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        key = str(payload.get("key") or "").strip()
+        root = str(payload.get("record_root") or "").strip()
+        return rpm.complete_replay_from_cos(self.engine.data_root, key, record_root=root)
+
+    def api_replay_complete_all(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        root = str(payload.get("record_root") or "").strip()
+        return rpm.complete_all_incomplete_replays(self.engine.data_root, record_root=root)
+
+    def api_replay_import_code(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        code = str(payload.get("code") or "").strip()
+        root = str(payload.get("record_root") or "").strip()
+        return rpm.import_replay_by_share_code(self.engine.data_root, code, record_root=root)
+
+    def api_replay_watcher_status(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.replay_watcher.status()
+
+    def api_replay_watcher_toggle(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        enabled = bool(payload.get("enabled", True))
+        self._config["replay_auto_watch"] = enabled
+        self._save_config()
+        st = self.replay_watcher.set_enabled(enabled)
+        self.log("🛡️ 已开启巅峰回放后台静默蹲守（自动留档 + 自动补全）" if enabled else "⏸️ 已暂停巅峰回放后台静默蹲守")
+        return st
+
+    def api_replay_save_note(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return rpm.save_replay_note(
+            self.engine.data_root,
+            str(payload.get("key") or ""),
+            title=str(payload.get("title") or ""),
+            note=str(payload.get("note") or ""),
+            starred=bool(payload.get("starred", False)),
+        )
+
+    def api_replay_import_zip(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        zp = str(payload.get("zip_path") or "").strip()
+        return rpm.import_replay_zip(zp, data_root=self.engine.data_root)
+
+    def api_theme_pack_inspect(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pp = str(payload.get("pack_path") or "").strip()
+        return tpk.inspect_theme_pack(pp)
+
+    def api_theme_pack_apply(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pp = str(payload.get("pack_path") or "").strip()
+        return self._run_exclusive(
+            lambda: {
+                "result": tpk.apply_theme_pack(
+                    self.game_root,
+                    self.engine.data_root,
+                    pp,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
     # Media, Startup/Login, BGM & Battle/Lobby UI Studio
     # ------------------------------------------------------------------
     def api_media_startup_overview(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         return mus.get_startup_overview(self.game_root, self.engine.data_root)
+
+    def api_media_takeoff_fast_skip(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        speed = float(payload.get("speed") or 10.0)
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.apply_login_takeoff_fast_skip(
+                    self.game_root,
+                    self.engine.data_root,
+                    speed=speed,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
 
     def api_media_replace_startup_video(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         slots = payload.get("slot_ids") or ["login_v25", "login_startup", "login_def1"]
@@ -5090,6 +5187,50 @@ def start_local_server(
                 self.send_header("Cache-Control", "public, max-age=86400")
                 self.end_headers()
                 self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/replay/export/"):
+                match_key = unquote(path[len("/api/replay/export/") :]).strip("/")
+                try:
+                    zbytes, fname = rpm.export_replay_zip_bytes(match_key, data_root=ctrl.engine.data_root)
+                except Exception:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(zbytes)))
+                self.end_headers()
+                self.wfile.write(zbytes)
+                return
+
+            if path == "/api/theme_pack/export":
+                qs = parse_qs(urlparse(self.path).query)
+                tname = (qs.get("name") or ["SeerSkin_Theme"])[0]
+                tauthor = (qs.get("author") or [""])[0]
+                tnote = (qs.get("note") or [""])[0]
+                try:
+                    zbytes, fname, _sum = tpk.export_theme_pack_bytes(
+                        ctrl.game_root,
+                        ctrl.engine.data_root,
+                        name=tname,
+                        author=tauthor,
+                        note=tnote,
+                    )
+                except Exception:
+                    self.send_response(HTTPStatus.INTERNAL_SERVER_ERROR)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                from urllib.parse import quote as _uquote
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f"attachment; filename=\"theme.seerskin\"; filename*=UTF-8''{_uquote(fname)}")
+                self.send_header("Content-Length", str(len(zbytes)))
+                self.end_headers()
+                self.wfile.write(zbytes)
                 return
 
             if path.startswith("/api/media/startup_image/"):

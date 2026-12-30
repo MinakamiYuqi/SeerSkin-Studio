@@ -968,6 +968,9 @@ html, body {
       <button class="nav-btn" data-page="radar">
         <span>🔭 周更透视镜</span>
       </button>
+      <button class="nav-btn" data-page="replays">
+        <span>🎞️ 巅峰回放管理</span>
+      </button>
       <button class="nav-btn" data-page="active">
         <span>📦 已生效 &amp; 还原</span>
         <span class="nav-pill" id="pill-active">0</span>
@@ -2967,6 +2970,7 @@ html, body {
                     <input type="checkbox" id="med-startup-vid-audio" checked /> 同步提取 MP4 声音替换登录 BGM（仅影响登录页）
                   </label>
                   <button class="btn btn-primary" onclick="extStudios.mediaPickAndReplaceStartupVideo(this)">🎬 选择 MP4 并一键替换所选槽位</button>
+                  <button class="btn btn-teal" title="纯素材级一键将登录三段过场动画（Login_Loop_2 飞船冲出蓝星起飞 2.9s + Loop_4 白光 2.8s + Loop_5 进大厅 1.3s）全部无损提速 10 倍，总过场 7 秒压至 0.7 秒并显著缓解最小化卡飞船；绝不碰循环封面，随时可还原" onclick="(async()=>{try{toast('正在开启登录飞船起飞 + 跃迁三段过场 10x 极速跳过...');const r=await api('media_takeoff_fast_skip',{speed:10});toast(r.result?.message||'已开启！');if(window.extStudios?.loadMediaStartup)extStudios.loadMediaStartup();}catch(e){toast('操作失败：'+e.message,true);}})()">🚀 登录飞船起飞三段 10x 极速跳过</button>
                 </div>
               </div>
               <div>
@@ -3459,6 +3463,10 @@ html, body {
 
           <!-- Sub: Player Avatar Heads -->
           <div class="pa-subpanel" id="pa-sub-avatar_head" style="display:none">
+            <div class="row" style="gap:8px;justify-content:space-between;align-items:center;padding:8px 12px;border-radius:10px;background:rgba(20,184,166,0.1);border:1px solid rgba(20,184,166,0.32);margin-bottom:10px">
+              <span style="font-size:12px;color:var(--text-primary)">💡 这里是<b>个人资料·玩家头像</b>（79 款）；如果想给精灵单独换战斗/背包头像，请点右侧直达：</span>
+              <button class="btn btn-sm btn-teal" type="button" onclick="switchPage('workshop');document.querySelector('#page-workshop .subtab[data-sub=&quot;head&quot;]')?.click();">🙂 前往替换精灵头像 →</button>
+            </div>
             <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
               <input class="input" id="pa-ah-search" style="flex:1;min-width:210px" placeholder="搜玩家头像名或编号（如 黑色赛尔 / 逐界苍星 / 雷伊）..." oninput="profileRadarStudio.paOnSearch('av_head')" />
               <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
@@ -3696,7 +3704,75 @@ html, body {
             <div id="plan-list"></div>
           </div>
         </div>
+
+        <div class="card" style="margin-top:14px">
+          <div class="card-title">
+            <span>📦 .seerskin 整套主题分享包（PC ↔ 安卓双端互通）</span>
+            <span class="tag tag-teal">仅打包自定义差异与配方 · 绝不含游戏原包</span>
+          </div>
+          <p class="card-desc">把当前生效的精灵换肤、作者自制皮、P5R 战斗结算框、动态名片/头像、刻印品质、自定义壁纸与起飞加速，一键打包成轻量 <code>.seerskin</code> 文件发群分享；群友在电脑或手机端导入即可 3 秒整套换装！</p>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+            <input class="input" id="tpk-export-name" placeholder="主题包名称（如：P5R 怪盗团全套主题）" style="flex:1;min-width:200px" />
+            <input class="input" id="tpk-export-author" placeholder="作者署名（选填）" style="width:150px" />
+            <button class="btn btn-teal" type="button" onclick="replayThemeStudio.exportThemePack()">📤 导出当前配置为 .seerskin</button>
+            <button class="btn btn-primary" type="button" onclick="replayThemeStudio.importThemePack()">📥 导入并应用 .seerskin 主题包</button>
+          </div>
+          <div id="tpk-status" style="font-size:12px;color:var(--text-sec);margin-top:8px"></div>
+        </div>
       </section>
+
+      <!-- PAGE: PEAK BATTLE REPLAY MANAGER -->
+      <section class="page" id="page-replays">
+        <div class="card">
+          <div class="card-title">
+            <span>🎞️ 本地巅峰战斗回放管理器</span>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button class="btn btn-sm btn-teal" type="button" onclick="replayThemeStudio.loadReplays()">🔄 刷新列表</button>
+              <button class="btn btn-sm btn-warn" id="btn-replay-complete-all" type="button" onclick="replayThemeStudio.completeAllReplays(this)">☁️ 一键全部补全</button>
+              <button class="btn btn-sm btn-primary" type="button" onclick="replayThemeStudio.toggleShareCodeBox()">🔗 分享码直拉</button>
+              <button class="btn btn-sm" type="button" onclick="replayThemeStudio.importReplayZip()">📥 导入 .zip</button>
+            </div>
+          </div>
+          <p class="card-desc">自动解析巅峰 <code>.replay</code> 回放，支持 <b>逐回合详细战报（红伤/粉固伤/暴击/喝水药剂/被控/强弱化/回合与次数效果/6 宠终局战绩）</b>、超短分享码免登录直拉、收藏备注与 <code>.zip</code> 导出。</p>
+          <div id="replay-watcher-bar" style="padding:9px 12px;border-radius:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.35);font-size:12px;color:var(--text-primary);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;line-height:1.55">
+            <div id="replay-watcher-text" style="flex:1;min-width:260px">
+              🟢 <b>后台静默蹲守运行中</b>：游戏战绩页点一下「回放」→ 刚进加载动画立刻叉掉退出（每场 2 秒），软件后台自动永久留档至 <code>userdata/replay_archive/</code> 并静默补全 50 回合完整战报！
+            </div>
+            <button class="btn btn-sm" id="btn-replay-watcher-toggle" type="button" onclick="replayThemeStudio.toggleWatcher()">⏸ 暂停蹲守</button>
+          </div>
+          <div id="replay-share-box" style="display:none;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--accent);margin-bottom:10px">
+            <div style="font-size:12.5px;font-weight:700;margin-bottom:6px">🔗 超短「对局分享码」免登录直拉官服完整战报</div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <input id="replay-share-input" type="text" placeholder="粘贴好友分享码，如 SEER-RP:2026_12_30/88402221_258806935_1798609180（支持直接贴整段聊天记录）" style="flex:1;min-width:260px" onkeydown="if(event.key==='Enter')replayThemeStudio.pullByShareCode()" />
+              <button class="btn btn-sm btn-primary" id="btn-replay-pull-code" type="button" onclick="replayThemeStudio.pullByShareCode()">⚡ 免登录直拉并展开战报</button>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-sec);margin-top:5px">💡 无需登录游戏账号、无需传几百 KB 的压缩包！只要官服 COS 仍在保存期内，粘贴分享码 3 秒即可拉出完整 BP 与逐回合战报并永久留档（仅在软件内复盘，不会修改你的游戏内战绩列表）。</div>
+          </div>
+          <div id="replay-root-info" style="font-size:12px;color:var(--text-sec);margin-bottom:10px">正在扫描本地回放目录...</div>
+          <div id="replay-list" style="display:flex;flex-direction:column;gap:12px"></div>
+        </div>
+      </section>
+
+      <!-- MODAL: REPLAY TURN-BY-TURN BATTLE REPORT -->
+      <div class="modal-backdrop" id="replay-detail-modal" style="z-index:9950;padding:18px" onclick="if(event.target===this)this.classList.remove('open')">
+        <div class="modal-box" style="max-width:980px;width:95vw;max-height:90vh;display:flex;flex-direction:column;padding:0;overflow:hidden">
+          <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--bg-card)">
+            <div style="min-width:0">
+              <div id="replay-detail-title" style="font-weight:800;font-size:15.5px">📋 巅峰对局逐回合详细战报</div>
+              <div id="replay-detail-sub" style="font-size:12px;color:var(--text-sec);margin-top:2px"></div>
+            </div>
+            <div class="row" style="gap:6px;flex-shrink:0">
+              <button class="btn btn-sm btn-teal" id="btn-detail-copy-code" type="button" style="display:none">🔗 复制分享码</button>
+              <button class="btn btn-sm" type="button" onclick="document.getElementById('replay-detail-modal').classList.remove('open')">✕ 关闭</button>
+            </div>
+          </div>
+          <div id="replay-detail-tabs" style="display:none;padding:8px 18px;border-bottom:1px solid var(--border);background:var(--bg);gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="btn btn-sm btn-primary" id="btn-rp-tab-battle" type="button" onclick="replayThemeStudio.switchDetailTab('battle')">⚔️ 终局战绩 &amp; 逐回合战报</button>
+            <button class="btn btn-sm" id="btn-rp-tab-config" type="button" onclick="replayThemeStudio.switchDetailTab('config')">🔍 双方 6 宠配置单（面板 / 学习力 / 配招）</button>
+          </div>
+          <div id="replay-detail-body" style="padding:14px 18px;overflow-y:auto;flex:1;background:var(--bg-card)"></div>
+        </div>
+      </div>
 
       <!-- PAGE 5: OFFICIAL CHECK & SETTINGS -->
       <section class="page" id="page-settings">
@@ -4025,6 +4101,7 @@ const PAGE_TITLES = {
   tier2ui: "🏟️ 巅峰圣战 · 精灵背包 · 基地小屋 & 脚印气泡",
   profile_art: "🃏 个人名片 · 玩家头像/框 & 精灵立绘工坊",
   radar: "🔭 周更透视镜 · 拆包速报",
+  replays: "🎞️ 巅峰战斗回放管理器",
   active: "已生效换肤 & 还原",
   settings: "官方一致性体检 & 设置",
   logs: "📟 实时运行日志",
@@ -4055,6 +4132,7 @@ function switchPage(p) {
   if (p === "tier2ui" && window.tier2Studio) window.tier2Studio.onPageOpen();
   if (p === "profile_art" && window.profileRadarStudio) window.profileRadarStudio.onProfileArtPageOpen();
   if (p === "radar" && window.profileRadarStudio) window.profileRadarStudio.onRadarPageOpen();
+  if (p === "replays" && window.replayThemeStudio) window.replayThemeStudio.loadReplays();
   if (p === "active" && window.extStudios && STATE) window.extStudios.renderActiveEntries(STATE.mintmark_entries || [], STATE.media_ui_entries || [], STATE.profile_art_entries || [], STATE.battle_result_active || null);
   if (p === "logs") scrollLogsBottom();
 }
@@ -7862,6 +7940,660 @@ async function repairAllHeadBundles() {
     const body = _buildSubmitText();
     const url = "https://github.com/MinakamiYuqi/SeerSkin-Studio/issues/new?title=" + encodeURIComponent(title) + "&body=" + encodeURIComponent(body);
     window.open(url, "_blank");
+  };
+
+  window.replayThemeStudio = {
+    _watcherEnabled: true,
+    _watcherVer: -1,
+    _watcherTimer: null,
+    _renderWatcherBar(w) {
+      if (!w) return;
+      this._watcherEnabled = !!w.enabled;
+      if (this._watcherVer < 0 && typeof w.version === "number") this._watcherVer = w.version;
+      const bar = document.getElementById("replay-watcher-bar");
+      const txt = document.getElementById("replay-watcher-text");
+      const btn = document.getElementById("btn-replay-watcher-toggle");
+      if (!bar || !txt || !btn) return;
+      if (w.enabled) {
+        bar.style.background = "rgba(16,185,129,0.08)";
+        bar.style.borderColor = "rgba(16,185,129,0.35)";
+        const lastHtml = w.last_event
+          ? `<div style="margin-top:3px;font-size:11.5px;color:#047857">最近动态 [${esc(w.last_event_time || "")}]：${esc(w.last_event)}</div>`
+          : "";
+        txt.innerHTML = `🟢 <b>后台静默蹲守运行中</b>：游戏战绩页点一下「回放」→ 刚进加载动画立刻叉掉退出（每场 2 秒），软件后台自动永久留档至 <code>userdata/replay_archive/</code> 并静默补全 50 回合完整战报！${lastHtml}`;
+        btn.textContent = "⏸ 暂停蹲守";
+      } else {
+        bar.style.background = "rgba(148,163,184,0.10)";
+        bar.style.borderColor = "var(--border)";
+        txt.innerHTML = `⏸️ <b>后台静默蹲守已暂停</b>：如需在点游戏「回放」时自动留档与补全，请点击右侧重新开启。`;
+        btn.textContent = "▶ 开启蹲守";
+      }
+    },
+    _ensureWatcherPoll() {
+      if (this._watcherTimer) return;
+      this._watcherTimer = setInterval(async () => {
+        const pg = document.getElementById("page-replays");
+        if (!pg || !pg.classList.contains("active")) return;
+        try {
+          const w = await api("replay_watcher_status", {});
+          const prev = this._watcherVer;
+          this._renderWatcherBar(w);
+          if (typeof w.version === "number" && prev >= 0 && w.version > prev) {
+            this._watcherVer = w.version;
+            if (w.last_event) toast(w.last_event);
+            await this.loadReplays(true);
+          } else if (typeof w.version === "number") {
+            this._watcherVer = w.version;
+          }
+        } catch (_e) {}
+      }, 3500);
+    },
+    async toggleWatcher() {
+      const nextState = !this._watcherEnabled;
+      try {
+        const w = await api("replay_watcher_toggle", { enabled: nextState });
+        this._renderWatcherBar(w);
+        toast(nextState ? "已开启后台静默蹲守！" : "已暂停后台静默蹲守");
+      } catch (e) {
+        toast("切换失败：" + e.message, true);
+      }
+    },
+    toggleShareCodeBox(forceShow) {
+      const box = document.getElementById("replay-share-box");
+      if (!box) return;
+      const show = typeof forceShow === "boolean" ? forceShow : (box.style.display === "none");
+      box.style.display = show ? "block" : "none";
+      if (show) {
+        const inp = document.getElementById("replay-share-input");
+        if (inp) { inp.focus(); inp.select(); }
+      }
+    },
+    async copyShareCode(code, titleHint) {
+      const text = String(code || "").trim();
+      if (!text) return;
+      let ok = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        }
+      } catch (_e) {}
+      if (!ok) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          ok = document.execCommand("copy");
+          ta.remove();
+        } catch (_e) {}
+      }
+      if (ok) {
+        toast(`已复制分享码：${text}（好友粘贴即可免登录直拉完整战报！）`);
+      } else {
+        prompt(`复制以下对局分享码${titleHint ? `（${titleHint}）` : ""}发给好友：`, text);
+      }
+    },
+    async pullByShareCode() {
+      const inp = document.getElementById("replay-share-input");
+      const btn = document.getElementById("btn-replay-pull-code");
+      const code = (inp ? inp.value : "").trim();
+      if (!code) {
+        toast("请先粘贴对局分享码（如 SEER-RP:2026_12_30/...）", true);
+        if (inp) inp.focus();
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = "☁️ 正在免登录直拉..."; }
+      try {
+        const r = await api("replay_import_code", { code });
+        toast(r.message || "分享码拉取成功！");
+        if (inp) inp.value = "";
+        await this.loadReplays();
+        if (r.key) {
+          await this.openDetail(r.key);
+        }
+      } catch (e) {
+        toast("分享码直拉失败：" + e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "⚡ 免登录直拉并展开战报"; }
+      }
+    },
+    async completeAllReplays(btnEl) {
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "☁️ 批量补全中..."; }
+      try {
+        const r = await api("replay_complete_all", {});
+        toast(r.message || "批量补全完成！");
+        await this.loadReplays();
+      } catch (e) {
+        toast("批量补全失败：" + e.message, true);
+      } finally {
+        if (btnEl) { btnEl.disabled = false; }
+      }
+    },
+    async loadReplays(silent) {
+      this._ensureWatcherPoll();
+      const box = document.getElementById("replay-list");
+      const info = document.getElementById("replay-root-info");
+      if (!box) return;
+      if (!silent) {
+        box.innerHTML = `<div style="color:var(--text-sec);font-size:12.5px">正在解析本地 .replay 回放...</div>`;
+      }
+      try {
+        const res = await api("replay_list", {});
+        if (res.watcher) {
+          if (typeof res.watcher.version === "number") this._watcherVer = res.watcher.version;
+          this._renderWatcherBar(res.watcher);
+        }
+        const list = res.matches || [];
+        const incompleteCnt = list.filter(x => !x.is_complete).length;
+        const btnAll = document.getElementById("btn-replay-complete-all");
+        if (btnAll) {
+          btnAll.textContent = incompleteCnt > 0 ? `☁️ 一键全部补全 (${incompleteCnt})` : "☁️ 一键全部补全";
+        }
+        if (info) {
+          info.textContent = `实时缓存：${res.record_root} ｜ 永久归档：${res.archive_root || "userdata/replay_archive"} ｜ 共 ${res.count || 0} 场已留档巅峰对局`;
+        }
+        if (!list.length) {
+          box.innerHTML = `<div style="padding:16px;border-radius:10px;border:1px dashed var(--border);color:var(--text-sec);font-size:13px;line-height:1.7">暂未扫描到本地缓存或永久归档的回放。<br/>👉 <b>最省事玩法</b>：保持本软件开启，在游戏巅峰战绩页点一下「<b>回放</b>」→ 刚进加载界面就立刻退出，后台蹲守会自动永久留档并补全 50 回合！<br/>🔗 也可以点上方「<b>🔗 分享码直拉</b>」粘贴好友发来的 <code>SEER-RP:...</code> 分享码免登录秒看战报，或点「📥 导入 .zip」。</div>`;
+          return;
+        }
+        const renderPickedStatus = (arr) => (arr || []).map(p => {
+          const dead = p.alive === false;
+          const hpTxt = dead
+            ? `☠️ 阵亡`
+            : (p.max_hp > 0 ? `${p.hp}/${p.max_hp}` : (p.appeared ? `存活` : `未登场`));
+          const cls = dead ? "tag-danger" : "tag-teal";
+          const styleExtra = dead ? "opacity:0.68;text-decoration:line-through;" : "";
+          const imgExtra = dead ? "filter:grayscale(1);" : "";
+          return `
+            <span class="tag ${cls}" style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px;${styleExtra}" title="${esc(p.name)} · ${hpTxt}${p.kills ? ` · ${p.kills}杀` : ""}${p.total_damage ? ` · 总伤${p.total_damage}` : ""}">
+              <img src="/api/avatar/${encodeURIComponent(p.pid)}" style="width:18px;height:18px;border-radius:4px;object-fit:cover;${imgExtra}" onerror="this.style.display='none'" />
+              <span>${esc(p.name)}</span>
+              <small style="opacity:0.8;text-decoration:none">${hpTxt}</small>
+              ${p.kills > 0 ? `<small style="color:#f59e0b;font-weight:700;text-decoration:none">🗡️${p.kills}</small>` : ""}
+            </span>`;
+        }).join("");
+        const renderBanned = (arr) => (arr || []).map(p => `
+          <span class="tag tag-danger" style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px">
+            <img src="/api/avatar/${encodeURIComponent(p.pid)}" style="width:18px;height:18px;border-radius:4px;object-fit:cover" onerror="this.style.display='none'" />
+            ${esc(p.name)}
+          </span>`).join("");
+        box.innerHTML = list.map(m => {
+          const sp = m.self_player || {};
+          const op = m.opp_player || {};
+          const scoreStr = m.score_text || `${sp.alive_count ?? "?"} : ${op.alive_count ?? "?"}`;
+          const endReason = m.end_reason || "";
+          const winTag = !m.is_complete
+            ? `<span class="tag" style="background:rgba(245,158,11,0.16);color:#d97706;border-color:rgba(245,158,11,0.4)">⏳ 未播完（缓存至 R${m.rounds || 0}）</span>`
+            : (sp.is_winner
+                ? `<span class="tag tag-ok">🏆 胜利 · ${scoreStr}${endReason ? `（${esc(endReason)}）` : ""}</span>`
+                : (op.is_winner
+                    ? `<span class="tag tag-danger">💀 落败 · ${scoreStr}${endReason ? `（${esc(endReason)}）` : ""}</span>`
+                    : `<span class="tag">对局 · ${scoreStr}</span>`));
+          const szKb = Math.max(1, Math.round((m.total_bytes || 0) / 1024));
+          const archTag = m.archived ? `<span class="tag tag-ok" title="已自动备份到 userdata/replay_archive，游戏清缓存也不会丢失">🛡️ 已永久留档</span>` : "";
+          const completeBtn = !m.is_complete
+            ? `<button class="btn btn-sm btn-warn" type="button" onclick="replayThemeStudio.completeFromCos('${esc(m.key)}', this)">☁️ 云端补全完整回放</button>`
+            : "";
+          const hostFlag = `<span class="tag" style="background:rgba(245,158,11,0.16);color:#d97706;border-color:rgba(245,158,11,0.45);font-weight:700;font-size:11px;padding:1px 6px" title="房主（1P 小旗子，同速与回合末同时结算优先）">🚩 房主</span>`;
+          const renderLoadoutPills = (p) => {
+            const arr = [];
+            if (p.is_host) arr.push(hostFlag);
+            if (p.suit_name) arr.push(`<span class="tag" style="font-size:10.5px;padding:1px 6px;background:rgba(99,102,241,0.11);color:#6366f1;border-color:rgba(99,102,241,0.28)">👕 ${esc(p.suit_name)}</span>`);
+            if (p.title_name) arr.push(`<span class="tag" style="font-size:10.5px;padding:1px 6px;background:rgba(168,85,247,0.11);color:#9333ea;border-color:rgba(168,85,247,0.28)" title="${esc(p.title_desc || p.title_name)}">🏅 ${esc(p.title_name)}</span>`);
+            return arr.join(" ");
+          };
+          return `
+            <div style="padding:12px 14px;border-radius:12px;background:var(--bg);border:1px solid ${m.starred ? "var(--teal)" : "var(--border)"}">
+              <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+                <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;cursor:pointer" onclick="replayThemeStudio.openDetail('${esc(m.key)}')">
+                  ${winTag}
+                  <b style="font-size:14px">${sp.is_host ? "🚩" : ""}${esc(sp.nick)} (${sp.stars || 0}星) <span style="color:var(--text-sec);font-weight:400">vs</span> ${op.is_host ? "🚩" : ""}${esc(op.nick)} (${op.stars || 0}星)</b>
+                  <span class="tag">${m.rounds || 0} 回合</span>
+                  ${archTag}
+                  <span style="font-size:11.5px;color:var(--text-sec)">${esc(m.time_str)} · ${szKb} KB</span>
+                  ${m.custom_title ? `<span class="tag tag-skin">⭐ ${esc(m.custom_title)}</span>` : ""}
+                </div>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  ${completeBtn}
+                  <button class="btn btn-sm btn-primary" type="button" onclick="replayThemeStudio.openDetail('${esc(m.key)}')">📋 战报 &amp; 配置单</button>
+                  <button class="btn btn-sm btn-teal" type="button" onclick="replayThemeStudio.copyShareCode('${esc(m.share_code || m.key)}', '${esc(sp.nick)} vs ${esc(op.nick)}')" title="复制超短分享码，发群即可免登录直拉完整战报">🔗 复制分享码</button>
+                  <button class="btn btn-sm" type="button" onclick="replayThemeStudio.editNote('${esc(m.key)}', '${esc(m.custom_title || "")}', ${m.starred ? "true" : "false"})">${m.starred ? "⭐ 已收藏" : "☆ 备注/收藏"}</button>
+                  <a class="btn btn-sm" href="/api/replay/export/${encodeURIComponent(m.key)}" download>📤 导出 .zip</a>
+                </div>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12px">
+                <div style="padding:8px 10px;border-radius:8px;background:var(--bg-card);border:1px solid var(--border)">
+                  <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+                    <span style="font-weight:700;color:var(--text-primary)">己方出战 (${esc(sp.nick)} · 存活 ${sp.alive_count ?? 0}/${sp.total_pets ?? 6})</span>
+                    ${renderLoadoutPills(sp)}
+                  </div>
+                  <div class="row" style="gap:4px;flex-wrap:wrap;margin-bottom:5px">${renderPickedStatus(sp.picked) || "<span style='color:var(--text-sec)'>无</span>"}</div>
+                  ${(sp.banned || []).length ? `<div style="font-size:11px;color:var(--text-sec);margin-top:4px">被对手禁用：${renderBanned(sp.banned)}</div>` : ""}
+                </div>
+                <div style="padding:8px 10px;border-radius:8px;background:var(--bg-card);border:1px solid var(--border)">
+                  <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+                    <span style="font-weight:700;color:var(--text-primary)">对手出战 (${esc(op.nick)} · 存活 ${op.alive_count ?? 0}/${op.total_pets ?? 6})</span>
+                    ${renderLoadoutPills(op)}
+                  </div>
+                  <div class="row" style="gap:4px;flex-wrap:wrap;margin-bottom:5px">${renderPickedStatus(op.picked) || "<span style='color:var(--text-sec)'>无</span>"}</div>
+                  ${(op.banned || []).length ? `<div style="font-size:11px;color:var(--text-sec);margin-top:4px">被我方禁用：${renderBanned(op.banned)}</div>` : ""}
+                </div>
+              </div>
+            </div>`;
+        }).join("");
+      } catch (e) {
+        box.innerHTML = `<div style="color:var(--danger);font-size:12.5px">扫描失败：${esc(e.message)}</div>`;
+      }
+    },
+    async completeFromCos(key, btnEl) {
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "☁️ 正在补全分片..."; }
+      try {
+        const r = await api("replay_complete", { key });
+        toast(r.message || "补全完成！");
+        await this.loadReplays();
+      } catch (e) {
+        toast("云端补全失败：" + e.message, true);
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = "☁️ 云端补全完整回放"; }
+      }
+    },
+    _detailTab: "battle",
+    _configSideFilter: "all",
+    switchDetailTab(tab) {
+      this._detailTab = tab === "config" ? "config" : "battle";
+      const bPane = document.getElementById("rp-pane-battle");
+      const cPane = document.getElementById("rp-pane-config");
+      const bBtn = document.getElementById("btn-rp-tab-battle");
+      const cBtn = document.getElementById("btn-rp-tab-config");
+      if (bPane) bPane.style.display = this._detailTab === "battle" ? "block" : "none";
+      if (cPane) cPane.style.display = this._detailTab === "config" ? "block" : "none";
+      if (bBtn) bBtn.classList.toggle("btn-primary", this._detailTab === "battle");
+      if (cBtn) cBtn.classList.toggle("btn-primary", this._detailTab === "config");
+    },
+    filterConfigSide(side) {
+      this._configSideFilter = side;
+      const sSec = document.getElementById("rp-cfg-sec-self");
+      const oSec = document.getElementById("rp-cfg-sec-opp");
+      if (sSec) sSec.style.display = (side === "all" || side === "self") ? "block" : "none";
+      if (oSec) oSec.style.display = (side === "all" || side === "opp") ? "block" : "none";
+      ["all", "self", "opp"].forEach(k => {
+        const el = document.getElementById(`btn-rp-cfg-${k}`);
+        if (el) el.classList.toggle("btn-primary", k === side);
+      });
+    },
+    async openDetail(key) {
+      const modal = document.getElementById("replay-detail-modal");
+      const titleEl = document.getElementById("replay-detail-title");
+      const subEl = document.getElementById("replay-detail-sub");
+      const tabsEl = document.getElementById("replay-detail-tabs");
+      const bodyEl = document.getElementById("replay-detail-body");
+      if (!modal || !bodyEl) return;
+      modal.classList.add("open");
+      if (tabsEl) tabsEl.style.display = "none";
+      titleEl.textContent = "📋 正在补全并解析逐回合战报与双方配置单...";
+      subEl.textContent = key;
+      bodyEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text-sec)">如该局未播完将自动从官服补全剩余回合，并解码全部技能中文名、6 宠完整面板与学习力配置...</div>`;
+      try {
+        const d = await api("replay_detail", { key, auto_complete: true });
+        const sp = d.self_player || {};
+        const op = d.opp_player || {};
+        const scoreStr = d.score_text || `${sp.alive_count ?? 0} : ${op.alive_count ?? 0}`;
+        const reasonStr = d.end_reason ? `（${d.end_reason}）` : "";
+        const resTxt = sp.is_winner
+          ? `🏆 己方胜利 ${scoreStr}${reasonStr}`
+          : (op.is_winner ? `💀 对手获胜 ${scoreStr}${reasonStr}` : `对局记录 ${scoreStr}${reasonStr}`);
+        const hostName = sp.is_host ? `🚩 房主：${sp.nick}` : (op.is_host ? `🚩 房主：${op.nick}` : "");
+        titleEl.textContent = `${resTxt} · ${sp.is_host ? "🚩" : ""}${sp.nick} (${sp.stars || 0}星) vs ${op.is_host ? "🚩" : ""}${op.nick} (${op.stars || 0}星)`;
+        subEl.textContent = `${d.time_str}${hostName ? ` ｜ ${hostName}` : ""} ｜ 共 ${d.rounds || 0} 回合 ｜ 解码出 ${d.timeline_count || 0} 条出招/换宠事件 ｜ 分享码：${d.share_code || key}`;
+        const copyBtn = document.getElementById("btn-detail-copy-code");
+        if (copyBtn) {
+          copyBtn.style.display = "inline-flex";
+          copyBtn.onclick = () => this.copyShareCode(d.share_code || key, `${sp.nick} vs ${op.nick}`);
+        }
+        const totalCfgs = (sp.configs || []).length + (op.configs || []).length;
+        if (tabsEl) {
+          tabsEl.style.display = "flex";
+          const cBtn = document.getElementById("btn-rp-tab-config");
+          if (cBtn) cBtn.textContent = `🔍 双方 6 宠配置单${totalCfgs > 0 ? ` (${totalCfgs} 宠)` : ""}`;
+        }
+
+        const renderTrainerMeta = (p) => {
+          const pills = [];
+          if (p.is_host) pills.push(`<span class="tag" style="background:rgba(245,158,11,0.18);color:#d97706;border-color:rgba(245,158,11,0.48);font-weight:700;font-size:11px" title="1P 房主（血条带小旗子，同速与回合末结算优先）">🚩 房主 1P</span>`);
+          else pills.push(`<span class="tag" style="font-size:10.5px;opacity:0.8">⚔️ 挑战方 2P</span>`);
+          if (p.suit_name) pills.push(`<span class="tag" style="font-size:11px;background:rgba(99,102,241,0.12);color:#6366f1;border-color:rgba(99,102,241,0.3)">👕 ${esc(p.suit_name)}</span>`);
+          if (p.title_name) pills.push(`<span class="tag" style="font-size:11px;background:rgba(168,85,247,0.12);color:#9333ea;border-color:rgba(168,85,247,0.3)" title="${esc(p.title_desc || p.title_name)}">🏅 ${esc(p.title_name)}${p.title_desc ? ` · ${esc(p.title_desc)}` : ""}</span>`);
+          return pills.join(" ");
+        };
+
+        const renderSixRoster = (arr) => (arr || []).map(p => {
+          const dead = p.alive === false;
+          const pct = dead ? 0 : (p.max_hp > 0 ? Math.max(0, Math.min(100, Math.round(p.hp * 100 / p.max_hp))) : 100);
+          const barCol = dead ? "#ef4444" : (pct > 50 ? "#10b981" : (pct > 20 ? "#f59e0b" : "#ef4444"));
+          const hpLabel = dead
+            ? `☠️ R${p.ko_round || "?"} 阵亡`
+            : (p.max_hp > 0 ? `${p.hp} / ${p.max_hp} (${pct}%)` : (p.appeared ? `存活` : `未登场 · 满血`));
+          return `
+            <div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bg-card);border:1px solid var(--border);${dead ? "opacity:0.7" : ""}">
+              <img src="/api/avatar/${encodeURIComponent(p.pid)}" style="width:30px;height:30px;border-radius:6px;object-fit:cover;${dead ? "filter:grayscale(1)" : ""}" onerror="this.style.display='none'" />
+              <div style="flex:1;min-width:0">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px">
+                  <b style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;${dead ? "text-decoration:line-through;color:var(--text-sec)" : ""}">${esc(p.name)}</b>
+                  <span style="font-size:11px;color:${dead ? "var(--danger)" : "var(--text-sec)"};white-space:nowrap">${hpLabel}</span>
+                </div>
+                <div style="height:5px;border-radius:3px;background:rgba(148,163,184,0.22);overflow:hidden;margin:4px 0 3px">
+                  <div style="width:${pct}%;height:100%;background:${barCol};transition:width .2s"></div>
+                </div>
+                <div style="display:flex;gap:8px;font-size:10.5px;color:var(--text-sec)">
+                  ${p.kills > 0 ? `<span style="color:#d97706;font-weight:700">🗡️ ${p.kills} 击杀</span>` : ""}
+                  ${p.total_damage > 0 ? `<span>⚔️ 总伤 ${p.total_damage}</span>` : `<span>${p.appeared ? "辅助/未造成直接伤害" : "未登场"}</span>`}
+                </div>
+              </div>
+            </div>`;
+        }).join("");
+
+        const renderPool = (pool) => (pool || []).map(p => {
+          const stCls = p.status === "picked" ? "tag-teal" : (p.status === "banned" ? "tag-danger" : "");
+          const stTxt = p.status === "picked" ? "出战" : (p.status === "banned" ? "被禁" : "未选");
+          return `<span class="tag ${stCls}" style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px;${p.status === "bench" ? "opacity:0.65" : ""}">
+            <img src="/api/avatar/${encodeURIComponent(p.pid)}" style="width:18px;height:18px;border-radius:4px;object-fit:cover" onerror="this.style.display='none'" />
+            ${esc(p.name)} <small style="opacity:0.75">(${stTxt})</small>
+          </span>`;
+        }).join("");
+
+        const renderConfigCards = (cfgs, sideColor) => {
+          if (!cfgs || !cfgs.length) {
+            return `<div style="padding:12px;border-radius:10px;border:1px dashed var(--border);color:var(--text-sec);font-size:12px">本场录像缺少开局 _0.replay 分片，暂未读取到精灵配置数据。</div>`;
+          }
+          const statCols = [
+            ["hp", "体力", "#10b981", ""],
+            ["atk", "攻击", "#ef4444", ""],
+            ["def", "防御(裸)", "#f59e0b", "官服回放开局包仅记录裸装防御（不含刻印/称号加成；学习力与性格修正均准确）"],
+            ["sp_atk", "特攻", "#8b5cf6", ""],
+            ["sp_def", "特防", "#0ea5e9", ""],
+            ["spd", "速度", "#14b8a6", ""],
+          ];
+          return `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(385px,1fr));gap:10px">` + cfgs.map((c, idx) => {
+            const st = c.stats || {};
+            const ev = c.evs || {};
+            const evSum = (ev.hp || 0) + (ev.atk || 0) + (ev.def || 0) + (ev.sp_atk || 0) + (ev.sp_def || 0) + (ev.spd || 0);
+            const statTiles = statCols.map(([k, lbl, col, tip]) => {
+              const v = st[k] || 0;
+              const e = ev[k] || 0;
+              const isMainEv = e >= 100;
+              const bg = isMainEv ? `${col}1c` : "var(--bg)";
+              const bd = isMainEv ? `${col}66` : "var(--border)";
+              return `<div style="padding:5px 4px;border-radius:7px;background:${bg};border:1px solid ${bd};text-align:center" ${tip ? `title="${esc(tip)}"` : ""}>
+                <div style="font-size:10px;color:var(--text-sec);line-height:1.2">${lbl}</div>
+                <div style="font-size:13.5px;font-weight:800;color:${isMainEv ? col : "var(--text-primary)"};line-height:1.35">${v}</div>
+                <div style="font-size:10px;font-weight:${isMainEv ? "700" : "500"};color:${e > 0 ? col : "var(--text-sec)"};opacity:${e > 0 ? "0.95" : "0.45"}">${e > 0 ? `EV ${e}` : "—"}</div>
+              </div>`;
+            }).join("");
+            const skHtml = (c.skills || []).map(sk => {
+              if (sk.is_fifth) {
+                return `<span class="tag" style="font-size:11px;padding:3px 7px;background:rgba(245,158,11,0.16);color:#b45309;border-color:rgba(245,158,11,0.48);font-weight:700" title="第五技能 · ID ${sk.id}">⭐ ${esc(sk.name)} <small style="opacity:0.78">PP ${sk.pp}</small></span>`;
+              }
+              return `<span class="tag" style="font-size:11px;padding:3px 7px;background:var(--bg);border-color:var(--border)" title="技能 ID ${sk.id}">${esc(sk.name)} <small style="opacity:0.65">PP ${sk.pp}</small></span>`;
+            }).join("");
+            const starTxt = c.trait_star > 0 ? `${"★".repeat(Math.min(5, c.trait_star))} ` : "";
+            const natShort = (c.nature_desc || "").replace(/\s*,\s*/g, " / ").replace(/10%/g, "");
+            return `
+              <div style="padding:11px 12px;border-radius:11px;background:var(--bg-card);border:1px solid var(--border);border-top:3px solid ${sideColor};display:flex;flex-direction:column;gap:8px">
+                <div style="display:flex;align-items:center;gap:10px">
+                  <div style="position:relative;flex-shrink:0">
+                    <img src="/api/avatar/${encodeURIComponent(c.pid)}" style="width:44px;height:44px;border-radius:9px;object-fit:cover;border:1px solid var(--border)" onerror="this.style.display='none'" />
+                    ${idx === 0 ? `<span style="position:absolute;top:-5px;left:-5px;font-size:9.5px;font-weight:800;padding:1px 4px;border-radius:4px;background:${sideColor};color:#fff">首发</span>` : ""}
+                  </div>
+                  <div style="flex:1;min-width:0">
+                    <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+                      <b style="font-size:13.5px">${esc(c.name)}</b>
+                      <span style="font-size:11px;color:var(--text-sec)">Lv.${c.level || 100}</span>
+                      ${c.dv > 0 ? `<span class="tag ${c.dv >= 31 ? "tag-ok" : ""}" style="font-size:10px;padding:1px 5px">个体 ${c.dv}</span>` : ""}
+                      ${c.kills > 0 ? `<span style="font-size:10.5px;color:#d97706;font-weight:700">🗡️${c.kills}杀</span>` : ""}
+                    </div>
+                    <div class="row" style="gap:5px;flex-wrap:wrap;margin-top:4px">
+                      <span class="tag tag-teal" style="font-size:10.5px;padding:1px 6px" title="${esc(c.nature_desc || "")}">性格：${esc(c.nature_name)}${natShort ? ` (${esc(natShort)})` : ""}</span>
+                      ${c.trait_name ? `<span class="tag" style="font-size:10.5px;padding:1px 6px;background:rgba(168,85,247,0.13);color:#7e22ce;border-color:rgba(168,85,247,0.32)" title="${esc(c.trait_desc || c.trait_name)}">✨ ${starTxt}${esc(c.trait_name)}</span>` : ""}
+                      ${evSum > 0 ? `<span style="font-size:10.5px;color:var(--text-sec)">学习力 ${evSum}</span>` : ""}
+                    </div>
+                  </div>
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:5px">${statTiles}</div>
+                <div class="row" style="gap:5px;flex-wrap:wrap">${skHtml || "<span style='font-size:11px;color:var(--text-sec)'>无配招数据</span>"}</div>
+              </div>`;
+          }).join("") + `</div>`;
+        };
+
+        let battleHtml = `
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">
+            <div style="padding:10px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
+              <div style="font-weight:700;font-size:13px;margin-bottom:4px;color:var(--teal)">🟦 己方 6 宠终局战绩 · ${esc(sp.nick)}（存活 ${sp.alive_count ?? 0}/${sp.total_pets ?? 6}）</div>
+              <div class="row" style="gap:5px;flex-wrap:wrap;margin-bottom:7px">${renderTrainerMeta(sp)}</div>
+              <div style="display:flex;flex-direction:column;gap:5px">${renderSixRoster(sp.picked)}</div>
+            </div>
+            <div style="padding:10px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
+              <div style="font-weight:700;font-size:13px;margin-bottom:4px;color:var(--danger)">🟥 对手 6 宠终局战绩 · ${esc(op.nick)}（存活 ${op.alive_count ?? 0}/${op.total_pets ?? 6}）</div>
+              <div class="row" style="gap:5px;flex-wrap:wrap;margin-bottom:7px">${renderTrainerMeta(op)}</div>
+              <div style="display:flex;flex-direction:column;gap:5px">${renderSixRoster(op.picked)}</div>
+            </div>
+          </div>
+          <details style="margin-bottom:12px;padding:8px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
+            <summary style="cursor:pointer;font-weight:700;font-size:12.5px">📋 查看双方完整 12 精灵池 &amp; BP 禁用详情</summary>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
+              <div><div style="font-size:11.5px;color:var(--teal);margin-bottom:4px">己方 12 池</div><div class="row" style="gap:4px;flex-wrap:wrap">${renderPool(sp.pool)}</div></div>
+              <div><div style="font-size:11.5px;color:var(--danger);margin-bottom:4px">对手 12 池</div><div class="row" style="gap:4px;flex-wrap:wrap">${renderPool(op.pool)}</div></div>
+            </div>
+          </details>`;
+
+        // Refresh list in background in case auto_complete just completed an incomplete match!
+        this.loadReplays(true);
+
+        const renderStateLine = (label, sideColor, st) => {
+          if (!st) return "";
+          const pills = [];
+          if (st.stat_summary) {
+            const isNeg = st.stat_summary.includes("-") && !st.stat_summary.includes("+");
+            pills.push(`<span class="tag" style="font-size:10.5px;background:${isNeg ? "rgba(59,130,246,0.14);color:#2563eb" : "rgba(245,158,11,0.14);color:#b45309"}">📈 ${esc(st.stat_summary)}</span>`);
+          }
+          if (st.common_shield > 0) pills.push(`<span class="tag tag-teal" style="font-size:10.5px">🛡️ 护盾 ${st.common_shield}</span>`);
+          if (st.const_shield > 0) pills.push(`<span class="tag" style="font-size:10.5px;background:rgba(14,165,233,0.14);color:#0284c7">🔰 护罩 ${st.const_shield}</span>`);
+          (st.statuses || []).forEach(s => {
+            pills.push(`<span class="tag ${s.is_cc ? "tag-danger" : ""}" style="font-size:10.5px" title="异常状态：${esc(s.name)}（剩余 ${s.turns} 回合）">${s.is_cc ? "❄️" : "🌀"} ${esc(s.name)}(${s.turns})</span>`);
+          });
+          (st.turn_effects || []).forEach(e => {
+            pills.push(`<span class="tag" style="font-size:10.5px;background:rgba(168,85,247,0.12);color:#7e22ce" title="${esc(e.desc || e.tag)}">⏱️ ${esc(e.tag)}${e.num > 0 ? `(${e.num}回)` : ""}</span>`);
+          });
+          (st.count_effects || []).forEach(e => {
+            pills.push(`<span class="tag" style="font-size:10.5px;background:rgba(16,185,129,0.13);color:#047857" title="${esc(e.desc || e.tag)}">🔢 ${esc(e.tag)}${e.num > 0 ? `(${e.num}次)` : ""}</span>`);
+          });
+          (st.marks || []).forEach(mk => {
+            pills.push(`<span class="tag" style="font-size:10.5px;background:rgba(236,72,153,0.12);color:#be185d">💠 ${esc(mk.name)}${mk.num > 0 ? `(${mk.num})` : ""}</span>`);
+          });
+          if (!pills.length) return "";
+          return `<div class="row" style="gap:4px;flex-wrap:wrap;align-items:center;font-size:11px;padding:3px 6px;border-radius:6px;background:rgba(148,163,184,0.07)">
+            <span style="font-weight:700;color:${sideColor};white-space:nowrap">${label}状态</span>
+            ${pills.join("")}
+          </div>`;
+        };
+
+        const tl = d.timeline || [];
+        if (!tl.length) {
+          battleHtml += `<div style="padding:14px;border-radius:10px;border:1px dashed var(--border);color:var(--text-sec);font-size:12.5px">本场录像未包含逐回合出招分片（可能是直接认输/掉线或仅保存了 BP 分片）。</div>`;
+        } else {
+          battleHtml += `<div style="display:flex;flex-direction:column;gap:8px">` + tl.map(r => {
+            const evs = r.events || [];
+            const hasExplicitItemOrSwitch = new Set(evs.filter(e => e.kind === "item" || e.kind === "switch").map(e => e.side));
+            const evHtml = evs.map(ev => {
+              const isSelf = ev.side === "self";
+              const sideBadge = isSelf
+                ? `<span class="tag tag-teal" style="font-size:11px">己方</span>`
+                : `<span class="tag tag-danger" style="font-size:11px">对手</span>`;
+              const avatar = ev.pet_id && ev.pet_id !== "0"
+                ? `<img src="/api/avatar/${encodeURIComponent(ev.pet_id)}" style="width:22px;height:22px;border-radius:5px;object-fit:cover" onerror="this.style.display='none'" />`
+                : "";
+              if (ev.kind === "item") {
+                return `<div class="row" style="gap:7px;align-items:center;flex-wrap:wrap;padding:5px 8px;border-radius:7px;background:rgba(16,185,129,0.10);border-left:3px solid #10b981;font-size:12.5px">
+                  ${sideBadge}${avatar}<b>${esc(ev.pet_name)}</b>
+                  <span>🧪 实时喝水 <b style="color:#047857">【${esc(ev.item_name)}】</b></span>
+                  ${ev.gain_hp > 0 ? `<span class="tag tag-ok" style="font-size:11px">💚 回复 +${ev.gain_hp}</span>` : ""}
+                  <span style="color:var(--text-sec);font-size:11.5px">（喝后血量 ${ev.hp}${ev.max_hp > 0 ? `/${ev.max_hp}` : ""}）</span>
+                </div>`;
+              }
+              if (ev.kind === "switch") {
+                return `<div class="row" style="gap:7px;align-items:center;flex-wrap:wrap;padding:5px 8px;border-radius:7px;background:rgba(99,102,241,0.08);border-left:3px solid #6366f1;font-size:12.5px">
+                  ${sideBadge}${avatar}<b>${esc(ev.pet_name)}</b>
+                  <span style="color:var(--text-sec)">🔄 换上出战 · HP ${ev.hp}/${ev.max_hp}</span>
+                </div>`;
+              }
+              const alreadyItemOrSwitch = hasExplicitItemOrSwitch.has(ev.side);
+              if (ev.skill_id <= 0 && !ev.ko && !ev.red_dmg && !ev.pink_dmg && !ev.gain_hp && !ev.hp_delta && alreadyItemOrSwitch) {
+                return "";
+              }
+              const parts = [];
+              if (ev.skill_id > 0) {
+                parts.push(`使用 <b style="color:var(--accent)">【${esc(ev.skill_name)}】</b>`);
+              } else if (alreadyItemOrSwitch) {
+                parts.push(`<span class="tag" style="font-size:11px">⚖️ 回合末结算</span>`);
+              } else {
+                const reason = ev.no_act_reason || "未出招";
+                const isCc = reason.includes("被控");
+                parts.push(`<span class="tag ${isCc ? "tag-danger" : ""}" style="font-size:11px">${isCc ? "❄️ " : ""}${esc(reason)}</span>`);
+              }
+              if (ev.red_dmg > 0) {
+                parts.push(`<span class="tag tag-danger" style="font-size:11px">🔴 红伤 ${ev.red_dmg}${ev.is_crit ? " 💥暴击" : ""}</span>`);
+              }
+              if (ev.pink_dmg > 0) {
+                parts.push(`<span class="tag" style="font-size:11px;background:rgba(236,72,153,0.14);color:#db2777">🩷 粉/固伤 ${ev.pink_dmg}</span>`);
+              }
+              if (ev.skill_id > 0 && ev.red_dmg === 0 && ev.pink_dmg === 0 && ev.atk_times === 0) {
+                parts.push(`<span class="tag" style="font-size:10.5px">未命中/被免</span>`);
+              }
+              if (ev.gain_hp > 0) {
+                parts.push(`<span class="tag tag-ok" style="font-size:11px">💚 回复 +${ev.gain_hp}</span>`);
+              }
+              if (ev.hp_delta && Math.abs(ev.hp_delta) >= 1) {
+                const dSign = ev.hp_delta > 0 ? `+${ev.hp_delta}` : `${ev.hp_delta}`;
+                const dCol = ev.hp_delta > 0 ? "#059669" : "#be185d";
+                parts.push(`<span style="font-size:11px;color:${dCol}" title="本回合该精灵自身净血量变动（含固伤/百分比/吸血/弹伤/回合末结算）">（净变 ${dSign}）</span>`);
+              }
+              if (ev.max_hp > 0) {
+                parts.push(`<span style="color:var(--text-sec);font-size:11.5px">血量 ${ev.remain_hp}/${ev.max_hp}</span>`);
+              }
+              if (ev.ko) parts.push(`<span class="tag tag-danger" style="font-size:11px">☠️ 阵亡</span>`);
+              return `<div class="row" style="gap:6px;align-items:center;flex-wrap:wrap;padding:5px 8px;border-radius:7px;background:var(--bg-card);border-left:3px solid ${isSelf ? "var(--teal)" : "var(--danger)"};font-size:12.5px">
+                ${sideBadge}${avatar}<b>${esc(ev.pet_name)}</b> ${parts.join(" ")}
+              </div>`;
+            }).filter(Boolean).join("");
+            const stObj = r.states || {};
+            const stHtml = [
+              renderStateLine("🟦己方", "var(--teal)", stObj.self),
+              renderStateLine("🟥对手", "var(--danger)", stObj.opp),
+            ].filter(Boolean).join("");
+            return `<div style="padding:8px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
+              <div style="font-weight:700;font-size:12px;color:var(--text-sec);margin-bottom:6px">第 ${r.round} 回合</div>
+              <div style="display:flex;flex-direction:column;gap:5px">${evHtml}</div>
+              ${stHtml ? `<div style="display:flex;flex-direction:column;gap:3px;margin-top:6px;padding-top:5px;border-top:1px dashed var(--border)">${stHtml}</div>` : ""}
+            </div>`;
+          }).join("") + `</div>`;
+        }
+
+        const configHtml = `
+          <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button class="btn btn-sm btn-primary" id="btn-rp-cfg-all" type="button" onclick="replayThemeStudio.filterConfigSide('all')">全部 12 宠</button>
+              <button class="btn btn-sm" id="btn-rp-cfg-opp" type="button" onclick="replayThemeStudio.filterConfigSide('opp')">🟥 只看对手 (${esc(op.nick)})</button>
+              <button class="btn btn-sm" id="btn-rp-cfg-self" type="button" onclick="replayThemeStudio.filterConfigSide('self')">🟦 只看己方 (${esc(sp.nick)})</button>
+            </div>
+            <span style="font-size:11.5px;color:var(--text-sec)">💡 彩色高亮为主刷学习力（EV≥100），金色为第五技能；注：官服开局包仅下发「裸装防御」（不含刻印加成），其余五维与学习力/性格均与实战一致</span>
+          </div>
+          <div id="rp-cfg-sec-opp" style="margin-bottom:16px">
+            <div style="padding:9px 12px;border-radius:10px;background:rgba(239,68,68,0.07);border:1px solid rgba(239,68,68,0.28);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+              <b style="font-size:13.5px;color:var(--danger)">🟥 对手配置单 · ${esc(op.nick)} (${op.stars || 0}星 · UID ${op.uid || ""})</b>
+              <div class="row" style="gap:6px;flex-wrap:wrap">${renderTrainerMeta(op)}</div>
+            </div>
+            ${renderConfigCards(op.configs, "#ef4444")}
+          </div>
+          <div id="rp-cfg-sec-self">
+            <div style="padding:9px 12px;border-radius:10px;background:rgba(20,184,166,0.08);border:1px solid rgba(20,184,166,0.3);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+              <b style="font-size:13.5px;color:var(--teal)">🟦 己方配置单 · ${esc(sp.nick)} (${sp.stars || 0}星 · UID ${sp.uid || ""})</b>
+              <div class="row" style="gap:6px;flex-wrap:wrap">${renderTrainerMeta(sp)}</div>
+            </div>
+            ${renderConfigCards(sp.configs, "#14b8a6")}
+          </div>`;
+
+        bodyEl.innerHTML = `<div id="rp-pane-battle">${battleHtml}</div><div id="rp-pane-config" style="display:none">${configHtml}</div>`;
+        this.switchDetailTab("battle");
+      } catch (e) {
+        titleEl.textContent = "解析战报失败";
+        bodyEl.innerHTML = `<div style="color:var(--danger);font-size:13px">${esc(e.message)}</div>`;
+      }
+    },
+    async editNote(key, oldTitle, oldStar) {
+      const title = prompt("给这场对局起个备注名（留空清除）：", oldTitle || "");
+      if (title === null) return;
+      try {
+        await api("replay_save_note", { key, title, starred: !!title.trim() || !oldStar });
+        toast("已保存回放备注！");
+        this.loadReplays();
+      } catch (e) {
+        toast("保存失败：" + e.message, true);
+      }
+    },
+    async importReplayZip() {
+      try {
+        const picked = await StudioUpload.pickFile({
+          title: "导入好友分享的巅峰回放 (.zip)",
+          desc: "支持拖入或选择由 SeerSkin Studio 导出的 SeerReplay_*.zip",
+          accept: ".zip",
+          filters: ["回放压缩包 (*.zip)"],
+        });
+        if (!picked || !picked.path) return;
+        const r = await api("replay_import_zip", { zip_path: picked.path });
+        toast(r.message || "回放导入成功！");
+        this.loadReplays();
+      } catch (e) {
+        toast("导入失败：" + e.message, true);
+      }
+    },
+    exportThemePack() {
+      const nm = (document.getElementById("tpk-export-name")?.value || "").trim() || "我的SeerSkin主题包";
+      const au = (document.getElementById("tpk-export-author")?.value || "").trim();
+      const url = `/api/theme_pack/export?name=${encodeURIComponent(nm)}&author=${encodeURIComponent(au)}`;
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${nm}.seerskin`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast(`已开始导出「${nm}.seerskin」，可直接发群给 PC 或安卓好友一键导入！`);
+    },
+    async importThemePack() {
+      const st = document.getElementById("tpk-status");
+      try {
+        const picked = await StudioUpload.pickFile({
+          title: "导入 .seerskin 整套主题分享包（PC ↔ 安卓互通）",
+          desc: "支持拖入或选择 .seerskin 文件，导入前会自动展示包内包含的项目清单",
+          accept: ".seerskin,.zip",
+          filters: ["SeerSkin 主题包 (*.seerskin;*.zip)"],
+        });
+        if (!picked || !picked.path) return;
+        const info = await api("theme_pack_inspect", { pack_path: picked.path });
+        const summaryTxt = `主题包「${info.name}」（来源：${info.source_platform}）\n\n` + (info.preview_lines || []).join("\n") + "\n\n确认一键应用以上全部可用项？（首次修改均自动备份官方原包，随时可还原）";
+        if (!confirm(summaryTxt)) return;
+        if (st) st.textContent = `⏳ 正在批量应用主题包「${info.name}」...`;
+        const res = await api("theme_pack_apply", { pack_path: picked.path });
+        if (res.state) applyState(res.state);
+        const msg = res.result?.message || "主题包已应用！";
+        if (st) st.textContent = "✅ " + msg;
+        toast(msg);
+      } catch (e) {
+        if (st) st.textContent = "❌ 导入失败：" + e.message;
+        toast("主题包导入失败：" + e.message, true);
+      }
+    },
   };
 })();
 </script>

@@ -50,6 +50,20 @@ object NativeCodec {
     ): ByteArray
 
     /**
+     * Zero-Java-heap-spike ASTC encoder: locks native Android Bitmap pixels directly in C++
+     * (via AndroidBitmap_lockPixels), avoiding a 256 MB Java ByteArray allocation for 8K atlases!
+     */
+    @JvmStatic
+    external fun astcEncodeBitmap(
+        bitmap: Bitmap,
+        blockW: Int,
+        blockH: Int,
+        quality: Float,
+        flipVertical: Boolean,
+        unpremultiplyAlpha: Boolean,
+    ): ByteArray
+
+    /**
      * Map Unity TextureFormat ID to ASTC (blockW, blockH), or null if non-ASTC.
      * Unity 2022 TextureFormat enum:
      *   48 = ASTC_4x4, 49 = ASTC_5x5, 50 = ASTC_6x6, 51 = ASTC_8x8, 52 = ASTC_10x10, 53 = ASTC_12x12

@@ -384,11 +384,16 @@ object SwfBundleCompiler {
         val maxAtlas = if (options.maxAtlas >= 8192) 8192 else 4096
 
         onProgress(5, "正在解析 SWF 显示列表、矢量图形与 DoABC 脚本...")
-        val swfBytes = swfFile.readBytes()
-        val inspect = SwfParser.inspectSwf(swfBytes, swfFile.name)
+        // Scope swfBytes tightly so 40+ MB raw SWF buffer is immediately eligible for GC right after parse!
+        var inspect: SwfParser.SwfInspectResult? = run {
+            val rawSwfBytes = swfFile.readBytes()
+            SwfParser.inspectSwf(rawSwfBytes, swfFile.name)
+        }
+        val insp0 = inspect!!
         checkCancel()
 
-        var seqs = inspect.sequences
+        val defaultSwfName = insp0.defaultName
+        var seqs = insp0.sequences
         if (!options.selectedSeqs.isNullOrEmpty()) {
             val wanted = options.selectedSeqs.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
             seqs = seqs.filter { it.name.lowercase() in wanted || it.name == "standby" }
@@ -404,24 +409,24 @@ object SwfBundleCompiler {
         }
 
         onProgress(12, "正在查找或拉取标准 FTRuntime 模型模板包...")
-        val tplBytes = engine.findOrPullTemplatePpetsBytes(log)
+        var tplBytes: ByteArray? = engine.findOrPullTemplatePpetsBytes(log)
         checkCancel()
 
-        val fps = if (options.fpsOverride > 0f) options.fpsOverride else if (inspect.fps > 0f) inspect.fps else 25f
+        val fps = if (options.fpsOverride > 0f) options.fpsOverride else if (insp0.fps > 0f) insp0.fps else 25f
         var pxPerUnit = 215.0f / scaleAdj
 
         onProgress(18, "正在展开嵌套时间轴 (${seqs.size} 动作)...")
-        val expanded = SwfParser.expandTimelines(inspect, seqs)
+        val expanded = SwfParser.expandTimelines(insp0, seqs)
         checkCancel()
         require(expanded.usedShapes.isNotEmpty() || expanded.usedMorphs.isNotEmpty()) {
             "未在选中动作中检测到任何可绘制的矢量或位图部件"
         }
 
-        // Pre-check total 1x pixel area & giant single shapes (e.g. 41MB bitmap-heavy SWFs like 8002am/8002sm)
+        // Pre-check total 1x pixel area & giant single shapes (e.g. 41MB bitmap-heavy SWFs like 8002/8002sp)
         // Cap effective base zoom before rasterization so Android never OOMs or stalls.
         var tot1xArea = 0.0
         for (cid in expanded.usedShapes) {
-            val sh = inspect.swf.shapes[cid] ?: continue
+            val sh = insp0.swf.shapes[cid] ?: continue
             tot1xArea += max(1.0, (sh.x1Px - sh.x0Px).toDouble()) * max(1.0, (sh.y1Px - sh.y0Px).toDouble())
         }
         val atlasBudget = maxAtlas.toDouble() * maxAtlas.toDouble()
@@ -440,7 +445,7 @@ object SwfBundleCompiler {
         // Compute adaptive per-shape zoom buckets
         val shapeTargetZoom = HashMap<Int, Float>()
         for (cid in expanded.usedShapes) {
-            val sh = inspect.swf.shapes[cid]
+            val sh = insp0.swf.shapes[cid]
             val rw = max(1f, (sh?.let { it.x1Px - it.x0Px } ?: 100f))
             val rh = max(1f, (sh?.let { it.y1Px - it.y0Px } ?: 100f))
             val sc = expanded.shapeMaxScale[cid] ?: 1f
@@ -465,8 +470,8 @@ object SwfBundleCompiler {
             }
         }
 
-        onProgress(24, "正在解码 SWF 内嵌位图资源 (${inspect.swf.bitmaps.size} 张)...")
-        val embeddedBmps = SwfVectorRenderer.decodeEmbeddedBitmaps(inspect.swf)
+        onProgress(24, "正在准备流式位图解码器 (${insp0.swf.bitmaps.size} 张按需 LRU 解码)...")
+        val embeddedBmps = SwfVectorRenderer.LazySwfBitmapMap(insp0.swf, maxCached = 20)
         val baseTiles = LinkedHashMap<Pair<Int, Int>, SwfVectorRenderer.RenderedTile>()
 
         try {
@@ -474,7 +479,7 @@ object SwfBundleCompiler {
             var doneShapes = 0
             for (cid in expanded.usedShapes) {
                 checkCancel()
-                val sh = inspect.swf.shapes[cid]
+                val sh = insp0.swf.shapes[cid]
                 if (sh != null) {
                     val tz = shapeTargetZoom[cid] ?: zoom
                     val tile = SwfVectorRenderer.renderShapeToTile(sh, embeddedBmps, tz)
@@ -491,15 +496,17 @@ object SwfBundleCompiler {
                 onProgress(58, "正在采样 ${expanded.usedMorphs.size} 个渐变形变部件...")
                 for ((mcid, qr) in expanded.usedMorphs) {
                     checkCancel()
-                    val mp = inspect.swf.morphs[mcid] ?: continue
+                    val mp = insp0.swf.morphs[mcid] ?: continue
                     val interp = SwfParser.interpolateMorphShape(mp, qr)
                     val tile = SwfVectorRenderer.renderShapeToTile(interp, embeddedBmps, zoom)
                     if (tile != null) baseTiles[mcid to qr] = tile
                 }
             }
         } finally {
-            embeddedBmps.values.forEach { if (!it.isRecycled) it.recycle() }
+            embeddedBmps.recycleAll()
         }
+        // Release the entire parsed SWF (~40+ MB of raw embedded JPEG/Lossless byte arrays) BEFORE atlas packing!
+        inspect = null
 
         // Bake filtered subtrees
         onProgress(64, "正在烘焙 Flash 发光/模糊滤镜并去重部件...")
@@ -660,18 +667,25 @@ object SwfBundleCompiler {
         }
 
         require(uniqueList.isNotEmpty()) { "所有绘制图层均为空" }
-        onProgress(74, "正在打包 ${uniqueList.size} 张部件贴片进超清图集...")
+        onProgress(74, "正在打包 ${uniqueList.size} 张部件贴片进原生超清图集...")
+        val solidFlags = BooleanArray(uniqueList.size) { uniqueList[it].solidSwatch }
+        val tileCount = uniqueList.size
         val packedAtlas = try {
-            SwfVectorRenderer.packAtlasAndExportStraightRgba(uniqueList, maxAtlas = maxAtlas)
+            SwfVectorRenderer.packAtlasToBitmap(uniqueList, maxAtlas = maxAtlas)
         } finally {
             for (t in baseTiles.values) if (!t.bitmap.isRecycled) t.bitmap.recycle()
             for (t in filteredTiles.values) if (!t.bitmap.isRecycled) t.bitmap.recycle()
+            baseTiles.clear()
+            filteredTiles.clear()
+            uniqueList.clear()
+            uniqueByDigest.clear()
         }
         checkCancel()
 
-        onProgress(84, "正在多核压缩 ${packedAtlas.atlasSize}×${packedAtlas.atlasSize} ASTC_5x5 并写入模型包...")
-        val tplBundle = UnityFsBundle.unpack(tplBytes)
-        val stem = safeFilenameStem(options.outputName.ifEmpty { inspect.defaultName })
+        onProgress(84, "正在 C++ 原生多核压缩 ${packedAtlas.atlasSize}×${packedAtlas.atlasSize} ASTC_5x5 并写入模型包...")
+        val tplBundle = UnityFsBundle.unpack(tplBytes!!)
+        tplBytes = null
+        val stem = safeFilenameStem(options.outputName.ifEmpty { defaultSwfName })
 
         // Extract default Material FileID from template SwfClipAsset
         var defaultFileId = 1
@@ -698,7 +712,6 @@ object SwfBundleCompiler {
         } catch (_: Throwable) {
         }
 
-        val solidFlags = BooleanArray(uniqueList.size) { uniqueList[it].solidSwatch }
         val (seqTreeList, maxQuads) = buildSwfClipSequencesTree(
             seqs = seqs,
             resolvedSeqs = resolvedSeqs,
@@ -709,15 +722,17 @@ object SwfBundleCompiler {
             defaultMaterialFileId = defaultFileId,
         )
 
-        UnityFsBundle.replaceTexture2DFull(
-            bundle = tplBundle,
-            newName = "swf_${stem}._Atlas_",
-            width = packedAtlas.atlasSize,
-            height = packedAtlas.atlasSize,
-            straightRgba = packedAtlas.straightRgba,
-            targetTexFormat = 49, // ASTC_5x5
-            astcQuality = options.astcQuality,
-        )
+        try {
+            UnityFsBundle.replaceTexture2DFullFromBitmap(
+                bundle = tplBundle,
+                newName = "swf_${stem}._Atlas_",
+                bitmap = packedAtlas.atlasBitmap,
+                targetTexFormat = 49, // ASTC_5x5
+                astcQuality = options.astcQuality,
+            )
+        } finally {
+            if (!packedAtlas.atlasBitmap.isRecycled) packedAtlas.atlasBitmap.recycle()
+        }
         UnityFsBundle.rewriteFTRuntimeClipObjects(
             bundle = tplBundle,
             stem = stem,
@@ -778,7 +793,7 @@ object SwfBundleCompiler {
             put("fps", fps.toDouble())
             put("atlas_size", packedAtlas.atlasSize)
             put("pack_scale", ((packedAtlas.packScale * 1000).roundToInt() / 1000.0))
-            put("tile_count", uniqueList.size)
+            put("tile_count", tileCount)
             put("total_frames", expanded.totalFrames)
             put("max_quads_per_frame", maxQuads)
             put("size_bytes", outBytes.size.toLong())
@@ -790,7 +805,7 @@ object SwfBundleCompiler {
         log(
             "[SWF矢量编译完成] ${outBundleFile.name} (${outBytes.size / 1024} KB, " +
                 "${packedAtlas.atlasSize}px ASTC_5x5 scale=${"%.2f".format(packedAtlas.packScale)}, " +
-                "${uniqueList.size} 贴片, 延展幕布 $curtainExpanded 帧次, ${dt}s)"
+                "$tileCount 贴片, 延展幕布 $curtainExpanded 帧次, ${dt}s)"
         )
         onProgress(100, "转换完成！")
 
@@ -807,7 +822,7 @@ object SwfBundleCompiler {
             fps = fps,
             atlasSize = packedAtlas.atlasSize,
             packScale = packedAtlas.packScale,
-            tileCount = uniqueList.size,
+            tileCount = tileCount,
             totalFrames = expanded.totalFrames,
             maxQuadsPerFrame = maxQuads,
             sizeBytes = outBytes.size.toLong(),

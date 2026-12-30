@@ -1059,6 +1059,8 @@ def extract_ui_scene_layout(
                     return "battle_head_frame"
                 if any(k in spl or k in nnl for k in ("arrow_white", "arrowleft", "arrowright", "restraint", "kezhi")):
                     return "battle_restraint"
+                if spl.startswith("challenger_") or nnl == "flag":
+                    return "battle_host_flag"
             if bnl == "art_ui_battleeffect_headframe":
                 return "battle_head_frame"
             if bnl == "game_ui_petbag" and spl in ("sex_male", "sex_female", "sex_sexless"):
@@ -1092,9 +1094,15 @@ def extract_ui_scene_layout(
                 return
             gp = int(rt["m_GameObject"]["m_PathID"])
             go = gos.get(gp, {})
-            if not is_root and not go.get("m_IsActive", 1):
-                return
             nname = str(go.get("m_Name") or "")
+            force_show_battle_flag = (
+                scene_id == "battle_main"
+                and nname == "flag"
+                and "grpHP" in path_prefix
+                and "MyInfoPanel" in path_prefix
+            )
+            if not is_root and not go.get("m_IsActive", 1) and not force_show_battle_flag:
+                return
             if not is_root and nname in excl:
                 return
 
@@ -1226,10 +1234,17 @@ def extract_ui_scene_layout(
                                 vis_y -= 2.0
                                 vis_w = 22.0
                                 vis_h = 22.0
+                            elif force_show_battle_flag:
+                                eff_bn = "game_ui_battle"
+                                eff_item = "challenger_2"
+                                eff_w, eff_h = 45, 45
+                                vis_y = max(2.0, vis_y)
                             vgrp = _detect_variant_group(eff_bn, eff_item, nname)
                             if eff_bn == "art_ui_pettype":
                                 t_cn = (pet_type_names.get(eff_item) or (eff_item, 0))[0]
                                 lyr_lbl = f"「{t_cn}」属性图标 ({eff_item})"
+                            elif force_show_battle_flag:
+                                lyr_lbl = "🚩 实机血条房主小旗子 (challenger_2)"
                             else:
                                 lyr_lbl = _friendly_node_label(nname, eff_item, ctexts)
                             ppu_mult = float(im.get("m_PixelsPerUnitMultiplier", 1.0) or 1.0)
@@ -1963,6 +1978,12 @@ _HP_FRAME_SUB_GROUPS: List[Dict[str, Any]] = [
     },
 ]
 
+_BATTLE_HOST_FLAG_ITEMS: List[Tuple[str, str, str]] = [
+    ("game_ui_battle", "challenger_2", "🚩 实机血条房主小旗子（游戏实际生效 · challenger_2）"),
+    ("game_ui_battle", "challenger_0", "🛡️ 同包备用/历史盾牌旗（challenger_0）"),
+    ("game_ui_battle", "challenger_1", "⚔️ 同包备用/历史小剑旗（challenger_1）"),
+]
+
 _BATTLE_RESTRAINT_ITEMS: List[Tuple[str, str, str]] = [
     ("game_ui_battle", "battle_imge_restraint_arrow_imge_4", "🔴 红色克制箭头（高倍克制 >>）"),
     ("game_ui_battle", "battle_imge_restraint_arrow_imge_3", "🟠 橙色克制箭头（克制 >>）"),
@@ -2073,6 +2094,10 @@ def get_variant_group_items(game_root: str, data_root: str, group_id: str) -> Di
         title = "⚔️ 克制倍数箭头 & 全部红/橙/蓝克制与微弱标（含大红克制）"
         desc = "👆 点击任意克制箭头或红字/橙字/蓝字倍数标，可在上方顶部克制区实时切换预览并直接替换！"
         candidates = list(_BATTLE_RESTRAINT_ITEMS)
+    elif gid == "battle_host_flag":
+        title = "🚩 血条房主小旗子（改 challenger_2 即全局生效）"
+        desc = "👆 游戏实机左右双方房主都共用同一张「challenger_2」（45×45）；另外两款带盾/剑的是同图集里的备用/历史素材，直接替换第 1 项 challenger_2 即可在实战中生效！"
+        candidates = list(_BATTLE_HOST_FLAG_ITEMS)
     elif gid == "lobby_left_icons":
         title = "✨ 大厅左侧全部常驻 & 活动入口图标"
         desc = "👆 点击任意图标可在上方画布预览替换，支持一键自定义活动中心/群星牌/苏摩庄园/皮肤商城等图标！"

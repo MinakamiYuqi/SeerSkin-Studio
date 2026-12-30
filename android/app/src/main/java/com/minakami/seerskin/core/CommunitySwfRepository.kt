@@ -1,6 +1,9 @@
 package com.minakami.seerskin.core
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -111,6 +114,82 @@ object CommunitySwfRepository {
 
     fun cacheDir(context: Context): File =
         File(context.filesDir, "swf_community_cache").apply { mkdirs() }
+
+    fun previewCacheDir(context: Context): File =
+        File(cacheDir(context), "previews").apply { mkdirs() }
+
+    private val previewMemCache = LruCache<String, Bitmap>(128)
+
+    /**
+     * Synchronously check RAM -> APK bundled assets -> local disk cache for a community SWF preview JPEG.
+     */
+    fun peekPreviewBitmap(context: Context, itemId: String): Bitmap? {
+        val safeId = itemId.trim()
+        if (safeId.isEmpty()) return null
+        previewMemCache.get(safeId)?.takeIf { !it.isRecycled }?.let { return it }
+
+        // 1. Built-in APK asset preview
+        try {
+            context.assets.open("community_swf/previews/$safeId.jpg").use { ins ->
+                BitmapFactory.decodeStream(ins)?.let { bmp ->
+                    previewMemCache.put(safeId, bmp)
+                    return bmp
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // 2. Previously downloaded cloud preview on disk
+        val diskFile = File(previewCacheDir(context), "$safeId.jpg")
+        if (diskFile.isFile && diskFile.length() > 100L) {
+            try {
+                BitmapFactory.decodeFile(diskFile.absolutePath)?.let { bmp ->
+                    previewMemCache.put(safeId, bmp)
+                    return bmp
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    /**
+     * Load preview bitmap locally if available; otherwise download the ~15 KB JPEG from
+     * China-direct CDN mirrors and cache it to disk so newly cloud-synced SWFs display covers immediately.
+     */
+    fun loadOrFetchPreviewBitmap(
+        context: Context,
+        itemId: String,
+        repo: String = DEFAULT_REPO,
+        branch: String = DEFAULT_BRANCH,
+    ): Bitmap? {
+        peekPreviewBitmap(context, itemId)?.let { return it }
+        val safeId = itemId.trim()
+        if (safeId.isEmpty()) return null
+        return try {
+            val (bytes, _) = fetchRemoteBytes(
+                relPath = "previews/$safeId.jpg",
+                repo = repo.ifBlank { DEFAULT_REPO },
+                branch = branch.ifBlank { DEFAULT_BRANCH },
+                timeoutMs = 12_000,
+            )
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            val dst = File(previewCacheDir(context), "$safeId.jpg")
+            val tmp = File(previewCacheDir(context), "$safeId.jpg.tmp")
+            try {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(dst)) {
+                    tmp.copyTo(dst, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (_: Throwable) {
+            }
+            previewMemCache.put(safeId, bmp)
+            bmp
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     private fun remoteCatalogFile(context: Context): File =
         File(cacheDir(context), "catalog.remote.json")

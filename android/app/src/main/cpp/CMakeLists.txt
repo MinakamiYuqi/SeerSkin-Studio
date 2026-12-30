@@ -44,4 +44,5 @@ else()
 endif()
 
 find_library(log-lib log)
-target_link_libraries(seerskin_native ${log-lib})
+find_library(jnigraphics-lib jnigraphics)
+target_link_libraries(seerskin_native ${log-lib} ${jnigraphics-lib})

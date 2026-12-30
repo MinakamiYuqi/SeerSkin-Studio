@@ -187,6 +187,21 @@
                   </div>
                 </div>
 
+                <div id="su-bgrm-wrap" style="padding:8px 10px;border-radius:8px;background:var(--card);border:1px solid var(--border)">
+                  <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:5px">
+                    <span style="font-size:12px;font-weight:700;color:var(--text-primary)">✂️ 纯本地一键去背（抠图）</span>
+                    <button type="button" class="btn btn-sm" id="su-btn-bgrm-reset" style="display:none;padding:2px 7px;font-size:11px" onclick="StudioUpload._restoreOrigImg()">↩️ 还原原图</button>
+                  </div>
+                  <div class="row" style="gap:6px;align-items:center;margin-bottom:6px;font-size:11px;color:var(--text-sec)">
+                    <span>容差</span>
+                    <input type="range" id="su-bgrm-tol" min="10" max="95" value="34" style="flex:1" />
+                    <span id="su-bgrm-tol-val" style="min-width:22px;text-align:right;font-family:monospace">34</span>
+                    <span>羽化</span>
+                    <input type="range" id="su-bgrm-feather" min="0" max="3" value="1" style="width:48px" />
+                  </div>
+                  <button type="button" class="btn btn-sm btn-teal" style="width:100%;justify-content:center" onclick="StudioUpload._applySmartBgRemove()">✨ 一键去除纯色/边缘背景</button>
+                </div>
+
                 <div id="su-ghost-wrap" style="display:none;padding:8px 10px;border-radius:8px;background:var(--card);border:1px solid var(--border)">
                   <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;cursor:pointer">
                     <input type="checkbox" id="su-chk-ghost" onchange="StudioUpload._onGhostToggle(this.checked)" />
@@ -278,6 +293,15 @@
         }
       }
     });
+
+    // Tol slider display
+    const tolEl = document.getElementById("su-bgrm-tol");
+    if (tolEl) {
+      tolEl.addEventListener("input", () => {
+        const v = document.getElementById("su-bgrm-tol-val");
+        if (v) v.textContent = String(tolEl.value);
+      });
+    }
 
     // Escape closes modal
     window.addEventListener("keydown", (e) => {
@@ -377,8 +401,12 @@
 
   async function enterCropStage(info) {
     const im = await loadImg(info.preview_url);
+    modalState.origSrcImg = im;
     modalState.srcImg = im;
     modalState.srcInfo = info;
+    modalState.bgRemoved = false;
+    const rstBtn = document.getElementById("su-btn-bgrm-reset");
+    if (rstBtn) rstBtn.style.display = "none";
     modalState.stage = "crop";
     modalState.stretchMode = false;
     modalState.flipX = false;
@@ -767,6 +795,128 @@
     _onGhostAlpha(val) {
       modalState.ghostAlpha = Math.max(0.05, Math.min(0.95, (parseFloat(val) || 38) / 100));
       renderCropStage();
+    },
+    async _applySmartBgRemove() {
+      const baseImg = modalState.origSrcImg || modalState.srcImg;
+      if (!baseImg) return;
+      const tol = Math.max(8, Math.min(110, parseInt((document.getElementById("su-bgrm-tol") || {}).value || "34", 10)));
+      const feather = Math.max(0, Math.min(3, parseInt((document.getElementById("su-bgrm-feather") || {}).value || "1", 10)));
+      setCropStatus("正在执行本地智能边缘去背...", false);
+      try {
+        const w = baseImg.naturalWidth;
+        const h = baseImg.naturalHeight;
+        const cv = document.createElement("canvas");
+        cv.width = w;
+        cv.height = h;
+        const ctx = cv.getContext("2d");
+        ctx.drawImage(baseImg, 0, 0, w, h);
+        const imgData = ctx.getImageData(0, 0, w, h);
+        const d = imgData.data;
+
+        // Sample 4 corners & border midpoints to identify dominant background colors
+        const seeds = [
+          [0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1],
+          [w >> 1, 0], [w >> 1, h - 1], [0, h >> 1], [w - 1, h >> 1],
+        ];
+        const bgColors = [];
+        for (const [sx, sy] of seeds) {
+          const p = (sy * w + sx) * 4;
+          if (d[p + 3] > 20) bgColors.push([d[p], d[p + 1], d[p + 2]]);
+        }
+        if (!bgColors.length) {
+          setCropStatus("图片四周已是透明背景，无需去背。", false);
+          return;
+        }
+        const tolSq = tol * tol * 3;
+        const isBgPixel = (idx) => {
+          const p = idx * 4;
+          if (d[p + 3] <= 12) return true;
+          const r = d[p], g = d[p + 1], b = d[p + 2];
+          for (let i = 0; i < bgColors.length; i++) {
+            const dr = r - bgColors[i][0];
+            const dg = g - bgColors[i][1];
+            const db = b - bgColors[i][2];
+            if (dr * dr + dg * dg + db * db <= tolSq) return true;
+          }
+          return false;
+        };
+
+        // Flood-fill from all 4 borders so foreground interior pixels of similar color stay protected!
+        const n = w * h;
+        const visited = new Uint8Array(n);
+        const bgMask = new Uint8Array(n);
+        const queue = new Int32Array(n);
+        let qh = 0, qt = 0;
+        const pushSeed = (x, y) => {
+          const idx = y * w + x;
+          if (visited[idx]) return;
+          visited[idx] = 1;
+          if (isBgPixel(idx)) {
+            bgMask[idx] = 1;
+            queue[qt++] = idx;
+          }
+        };
+        for (let x = 0; x < w; x++) { pushSeed(x, 0); pushSeed(x, h - 1); }
+        for (let y = 1; y < h - 1; y++) { pushSeed(0, y); pushSeed(w - 1, y); }
+
+        while (qh < qt) {
+          const cur = queue[qh++];
+          const cx = cur % w;
+          const cy = (cur - cx) / w;
+          if (cx > 0) pushSeed(cx - 1, cy);
+          if (cx + 1 < w) pushSeed(cx + 1, cy);
+          if (cy > 0) pushSeed(cx, cy - 1);
+          if (cy + 1 < h) pushSeed(cx, cy + 1);
+        }
+
+        let removedCnt = 0;
+        for (let i = 0; i < n; i++) {
+          if (bgMask[i]) {
+            d[i * 4 + 3] = 0;
+            removedCnt++;
+          }
+        }
+        // Optional soft edge feathering on boundary pixels touching removed background
+        if (feather > 0 && removedCnt > 0) {
+          const alphaCopy = new Uint8Array(n);
+          for (let i = 0; i < n; i++) alphaCopy[i] = d[i * 4 + 3];
+          for (let pass = 0; pass < feather; pass++) {
+            const nextA = new Uint8Array(alphaCopy);
+            for (let y = 1; y < h - 1; y++) {
+              for (let x = 1; x < w - 1; x++) {
+                const i = y * w + x;
+                if (alphaCopy[i] > 0 && (alphaCopy[i - 1] === 0 || alphaCopy[i + 1] === 0 || alphaCopy[i - w] === 0 || alphaCopy[i + w] === 0)) {
+                  const avg = (alphaCopy[i] * 2 + alphaCopy[i - 1] + alphaCopy[i + 1] + alphaCopy[i - w] + alphaCopy[i + w]) / 6;
+                  nextA[i] = Math.round(avg * 0.72);
+                }
+              }
+            }
+            alphaCopy.set(nextA);
+          }
+          for (let i = 0; i < n; i++) d[i * 4 + 3] = alphaCopy[i];
+        }
+
+        ctx.putImageData(imgData, 0, 0);
+        const cutoutImg = await loadImg(cv.toDataURL("image/png"));
+        modalState.srcImg = cutoutImg;
+        modalState.bgRemoved = true;
+        const rstBtn = document.getElementById("su-btn-bgrm-reset");
+        if (rstBtn) rstBtn.style.display = "inline-flex";
+        renderCropStage();
+        const pct = Math.round((removedCnt * 100) / Math.max(1, n));
+        setCropStatus(`✅ 已去除 ${pct}% 背景像素（容差 ${tol} / 羽化 ${feather}px），不满意可调容差重试或点「还原原图」`, false);
+      } catch (e) {
+        setCropStatus("去背失败：" + e.message, true);
+      }
+    },
+    _restoreOrigImg() {
+      if (!modalState.origSrcImg) return;
+      modalState.srcImg = modalState.origSrcImg;
+      modalState.bgRemoved = false;
+      const rstBtn = document.getElementById("su-btn-bgrm-reset");
+      if (rstBtn) rstBtn.style.display = "none";
+      renderCropStage();
+      setCropStatus("已还原原始图片", false);
     },
     async _confirmCrop() {
       if (!modalState.srcImg) return;

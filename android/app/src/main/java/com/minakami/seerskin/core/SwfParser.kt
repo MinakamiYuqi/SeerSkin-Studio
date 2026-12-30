@@ -542,12 +542,39 @@ object SwfParser {
     // ------------------------------------------------------------------
     private data class RawTag(val tid: Int, val data: ByteArray)
 
-    private fun inflateZlib(src: ByteArray, offset: Int = 0, len: Int = src.size - offset): ByteArray {
+    private fun inflateZlib(
+        src: ByteArray,
+        offset: Int = 0,
+        len: Int = src.size - offset,
+        expectedSize: Int = 0,
+    ): ByteArray {
         val inf = Inflater()
         inf.setInput(src, offset, len)
-        val out = ByteArrayOutputStream(max(1024, len * 2))
-        val buf = ByteArray(16384)
         try {
+            if (expectedSize in 16..(256 * 1024 * 1024)) {
+                val direct = ByteArray(expectedSize)
+                var pos = 0
+                while (!inf.finished() && pos < expectedSize) {
+                    val n = inf.inflate(direct, pos, expectedSize - pos)
+                    if (n > 0) pos += n
+                    else if (inf.needsInput() || inf.needsDictionary()) break
+                }
+                if (inf.finished()) {
+                    return if (pos == expectedSize) direct else direct.copyOf(pos)
+                }
+                // Rare SWF where declared fileLength was slightly smaller than actual decompressed stream
+                val out = ByteArrayOutputStream(expectedSize + 65536)
+                out.write(direct, 0, pos)
+                val buf = ByteArray(16384)
+                while (!inf.finished()) {
+                    val n = inf.inflate(buf)
+                    if (n > 0) out.write(buf, 0, n)
+                    else if (inf.needsInput() || inf.needsDictionary()) break
+                }
+                return out.toByteArray()
+            }
+            val out = ByteArrayOutputStream(max(1024, len * 2))
+            val buf = ByteArray(16384)
             while (!inf.finished()) {
                 val n = inf.inflate(buf)
                 if (n > 0) {
@@ -556,10 +583,38 @@ object SwfParser {
                     if (inf.needsInput() || inf.needsDictionary()) break
                 }
             }
+            return out.toByteArray()
         } finally {
             inf.end()
         }
-        return out.toByteArray()
+    }
+
+    private inline fun forEachTag(
+        buf: ByteArray,
+        startPos: Int,
+        endPos: Int = buf.size,
+        block: (tid: Int, td: ByteArray) -> Unit,
+    ) {
+        var pos = startPos
+        while (pos + 2 <= endPos) {
+            val t = (buf[pos].toInt() and 0xFF) or ((buf[pos + 1].toInt() and 0xFF) shl 8)
+            pos += 2
+            val tid = t ushr 6
+            var tlen = t and 0x3F
+            if (tlen == 0x3F) {
+                if (pos + 4 > endPos) break
+                tlen = (buf[pos].toInt() and 0xFF) or
+                    ((buf[pos + 1].toInt() and 0xFF) shl 8) or
+                    ((buf[pos + 2].toInt() and 0xFF) shl 16) or
+                    ((buf[pos + 3].toInt() and 0xFF) shl 24)
+                pos += 4
+            }
+            if (tlen < 0 || pos + tlen > endPos) break
+            val td = buf.copyOfRange(pos, pos + tlen)
+            pos += tlen
+            block(tid, td)
+            if (tid == 0) break
+        }
     }
 
     private fun readTagStream(buf: ByteArray, startPos: Int, endPos: Int = buf.size): List<RawTag> {
@@ -591,9 +646,14 @@ object SwfParser {
         require(raw.size >= 12) { "文件过小，不是有效的 SWF 文件" }
         val sig = String(raw, 0, 3, Charsets.US_ASCII)
         val ver = raw[3].toInt() and 0xFF
+        val declaredFileLen = ((raw[4].toInt() and 0xFF) or
+            ((raw[5].toInt() and 0xFF) shl 8) or
+            ((raw[6].toInt() and 0xFF) shl 16) or
+            ((raw[7].toInt() and 0xFF) shl 24))
+        val expectedBodyLen = (declaredFileLen - 8).coerceAtLeast(0)
         val body: ByteArray = when (sig) {
             "FWS" -> raw.copyOfRange(8, raw.size)
-            "CWS" -> inflateZlib(raw, 8, raw.size - 8)
+            "CWS" -> inflateZlib(raw, 8, raw.size - 8, expectedSize = expectedBodyLen)
             "ZWS" -> throw IllegalArgumentException("暂不支持 LZMA 压缩 ZWS，请先用电脑版另存或转换")
             else -> throw IllegalArgumentException("不支持的 SWF 文件头：$sig")
         }
@@ -603,7 +663,6 @@ object SwfParser {
         val fpsFixed = br.readU16()
         val fps = if (fpsFixed > 0) (fpsFixed / 256f) else 24f
         val mainFc = br.readU16()
-        val tags = readTagStream(body, br.pos)
 
         val shapes = LinkedHashMap<Int, ParsedShape>()
         val morphs = LinkedHashMap<Int, ParsedMorph>()
@@ -620,9 +679,8 @@ object SwfParser {
         var curSounds = ArrayList<Int>()
         var filterHits = 0
 
-        for (tag in tags) {
-            val td = tag.data
-            when (tag.tid) {
+        forEachTag(body, br.pos) { tid, td ->
+            when (tid) {
                 8 -> { // JPEGTables
                     jpegTables = td
                 }
@@ -649,7 +707,7 @@ object SwfParser {
                     if (td.size >= 6) {
                         val cid = u16LE(td, 0)
                         val alphaOff = u32LE(td, 2).toInt()
-                        val headerSkip = if (tag.tid == 90) 8 else 6
+                        val headerSkip = if (tid == 90) 8 else 6
                         val endJpeg = min(td.size, headerSkip + alphaOff)
                         if (endJpeg > headerSkip) {
                             val jpegB = td.copyOfRange(headerSkip, endJpeg)
@@ -677,17 +735,17 @@ object SwfParser {
                                 height = h,
                                 colorTableSizeMinus1 = ctSz,
                                 zlibData = td.copyOfRange(zStart, td.size),
-                                hasAlpha = tag.tid == 36,
+                                hasAlpha = tid == 36,
                             )
                         }
                     }
                 }
                 2, 22, 32, 83 -> {
-                    val sh = parseDefineShape(tag.tid, td)
+                    val sh = parseDefineShape(tid, td)
                     if (sh != null) shapes[sh.cid] = sh
                 }
                 46, 84 -> {
-                    val mp = parseDefineMorphShape(tag.tid, td)
+                    val mp = parseDefineMorphShape(tid, td)
                     if (mp != null) morphs[mp.cid] = mp
                 }
                 39 -> { // DefineSprite
@@ -729,7 +787,7 @@ object SwfParser {
                     if (lbl.isNotEmpty()) curLabels.add(lbl)
                 }
                 26, 70 -> {
-                    val cmd = parsePlaceObject(tag.tid, td)
+                    val cmd = parsePlaceObject(tid, td)
                     if (cmd != null) {
                         if (cmd.filters != null) filterHits++
                         curPlaces.add(cmd)

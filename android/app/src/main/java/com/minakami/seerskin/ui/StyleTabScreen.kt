@@ -104,13 +104,14 @@ fun StyleStudioSubTab(vm: StudioViewModel) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val pills = listOf(
-                0 to "🃏 名片/头像/表情",
+                0 to "🃏 名片/玩家头像/表情",
                 1 to "🔮 刻印贴图&品质",
                 2 to "💥 战斗结算排版",
                 3 to "🖼️ 立绘&专属框",
                 4 to "🎙️ 配音&看板语音",
                 5 to "🏟️ 实机对战背景",
-                6 to "🎵 主页背景&BGM",
+                6 to "🎵 主页背景&视频BGM",
+                7 to "🔭 周更透视镜",
             )
             items(pills) { (idx, label) ->
                 FilterChip(
@@ -147,7 +148,8 @@ fun StyleStudioSubTab(vm: StudioViewModel) {
             3 -> PetArtAndBattleFxSection(vm, ::launchCroppedPick)
             4 -> VoiceAndSignboardSection(vm)
             5 -> BattleSceneBgSection(vm, snap, ::launchCroppedPick)
-            else -> LobbyAndBgmSection(vm, snap, ::launchCroppedPick)
+            6 -> LobbyAndBgmSection(vm, snap, ::launchCroppedPick)
+            else -> UpdateRadarSection(vm)
         }
     }
 }
@@ -275,8 +277,8 @@ private fun ProfileAndEmojiSection(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val cats = listOf(
                             "namecard" to "名片 (${snap.namecards.size})",
-                            "avatar_head" to "头像 (${snap.avatarHeads.size})",
-                            "avatar_frame" to "头像框 (${snap.avatarFrames.size})",
+                            "avatar_head" to "玩家头像 (${snap.avatarHeads.size})",
+                            "avatar_frame" to "玩家头像框 (${snap.avatarFrames.size})",
                             "emoji" to "表情 (${snap.emojis.size})",
                         )
                         items(cats) { (id, lbl) ->
@@ -306,6 +308,38 @@ private fun ProfileAndEmojiSection(
                         fontSize = 11.5.sp,
                         color = TextSec,
                     )
+                    if (cat == "avatar_head") {
+                        Surface(
+                            color = AccentTeal.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    vm.selectedMainTab = 3
+                                    vm.selectedWorkshopSubTab = 6
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "💡 这里是「个人资料·玩家头像」；想单换精灵头像？",
+                                    fontSize = 11.5.sp,
+                                    color = TextPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "前往精灵头像 →",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AccentTeal,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -882,6 +916,7 @@ private fun LobbyAndBgmSection(
 ) {
     var bgmQuery by remember { mutableStateOf("") }
     var pendingBgmTarget by remember { mutableStateOf<ModesEngine.LobbyBgmUiItem?>(null) }
+    var pendingVideoTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var swapTargetSlot by remember { mutableStateOf<StyleTables.LobbyBgSlot?>(null) }
     var syncSwapBgm by remember { mutableStateOf(true) }
     val refreshKey = vm.activeModes.size
@@ -891,6 +926,14 @@ private fun LobbyAndBgmSection(
         pendingBgmTarget = null
         if (uri != null && tgt != null) {
             vm.replaceGameBgm(tgt.bundleName, tgt.title, uri)
+        }
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val tgt = pendingVideoTarget
+        pendingVideoTarget = null
+        if (uri != null && tgt != null) {
+            vm.replaceGameVideo(tgt.first, tgt.second, uri)
         }
     }
 
@@ -1010,6 +1053,69 @@ private fun LobbyAndBgmSection(
 
         item {
             Spacer(Modifier.height(4.dp))
+            Text("🎬 登录封面 / 巅峰动态视频 & ⚡ 起飞极速跳过", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+        }
+
+        item {
+            val activeVideoMap = remember(vm.activeModes) {
+                vm.activeModes.filter { it.kind == "style_video" }.associateBy { it.targetKey }
+            }
+            val videoSlots = listOf(
+                Triple("game_videos_welcome_loop", "🌊 周更登录页动态封面", "替换登录界面的循环背景视频（支持任意 H.264 MP4）"),
+                Triple("game_videos_dianfeng", "🏆 巅峰首页神光动态视频", "替换巅峰圣战主界面循环播放的动态视频"),
+                Triple("game_videos_login_loop_2", "🚀 登录飞船起飞+跃迁三段过场", "一键 10x 极速跳过飞船冲出蓝星起飞(Loop_2) + 白光(Loop_4) + 进大厅(Loop_5)，约 7 秒压至 0.7 秒"),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((bn, title, desc) in videoSlots) {
+                    val rec = activeVideoMap[bn]
+                    val isMod = rec != null
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = BgCard),
+                        border = BorderStroke(1.dp, if (isMod) AccentTeal else BorderBlue),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(title, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                            Text(
+                                if (isMod) rec!!.detail else desc,
+                                fontSize = 11.5.sp,
+                                color = if (isMod) AccentTeal else TextSec,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (bn == "game_videos_login_loop_2") {
+                                    Button(
+                                        onClick = { vm.applyTakeoffFastSkip() },
+                                        enabled = !vm.isBusy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                        modifier = Modifier.weight(1f).height(32.dp),
+                                    ) { Text("⚡ 10x 极速跳过", fontSize = 11.5.sp) }
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        pendingVideoTarget = bn to title
+                                        videoPicker.launch(arrayOf("video/mp4", "video/*"))
+                                    },
+                                    enabled = !vm.isBusy,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.weight(1f).height(32.dp),
+                                ) { Text("🎬 选 MP4 替换", fontSize = 11.5.sp) }
+                                if (isMod) {
+                                    TextButton(
+                                        onClick = { vm.restoreStyleRecord("style_video::$bn") },
+                                        enabled = !vm.isBusy,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(32.dp),
+                                    ) { Text("还原", fontSize = 11.5.sp, color = Color(0xFFF87171)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Spacer(Modifier.height(4.dp))
             Text("🎵 游戏 BGM 音乐替换（共 ${snap.bgms.size} 首 · 支持 MP3/M4A/WAV/FLAC）", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
             Spacer(Modifier.height(6.dp))
             OutlinedTextField(
@@ -1063,6 +1169,148 @@ private fun LobbyAndBgmSection(
                             modifier = Modifier.height(30.dp),
                         ) {
                             Text("还原", fontSize = 11.sp, color = Color(0xFFF87171))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// Section 7: Weekly Update Radar (周更透视镜)
+// =========================================================================
+@Composable
+private fun UpdateRadarSection(vm: StudioViewModel) {
+    LaunchedEffect(Unit) {
+        if (vm.radarOverview == null) vm.loadUpdateRadar()
+    }
+    var selectedPkg by remember { mutableStateOf("PetAnimPackage") }
+    val ov = vm.radarOverview
+    val diff = vm.radarDiff
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgCard),
+                border = BorderStroke(1.dp, BorderBlue),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("🔭 周更透视镜（100% 只读快照）", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                        FilledTonalButton(
+                            onClick = { vm.loadUpdateRadar(forceCapture = true) },
+                            enabled = !vm.radarLoading,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) {
+                            Text(if (vm.radarLoading) "扫描中..." else "📸 留存快照", fontSize = 11.5.sp)
+                        }
+                    }
+                    if (ov != null) {
+                        Text(
+                            "精灵包 ${ov.petVersion.ifEmpty { "-" }} · 主资源 ${ov.defVersion.ifEmpty { "-" }} · 配置表 ${ov.cfgVersion.ifEmpty { "-" }}",
+                            fontSize = 11.sp,
+                            color = TextSec,
+                        )
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(com.minakami.seerskin.core.UpdateRadarEngine.RADAR_PKGS) { pkg ->
+                            val cnt = ov?.snapshotsByPkg?.get(pkg)?.size ?: 0
+                            FilterChip(
+                                selected = selectedPkg == pkg,
+                                onClick = { selectedPkg = pkg },
+                                label = { Text("$pkg ($cnt)", fontSize = 11.5.sp) },
+                            )
+                        }
+                    }
+                    val snaps = ov?.snapshotsByPkg?.get(selectedPkg).orEmpty()
+                    if (snaps.size >= 2) {
+                        Button(
+                            onClick = { vm.runRadarDiff(selectedPkg, snaps[1].version, snaps[0].version) },
+                            enabled = !vm.radarLoading,
+                            modifier = Modifier.fillMaxWidth().height(36.dp),
+                        ) {
+                            Text("🔍 一键对比最新两版（${snaps[1].version.take(8)} → ${snaps[0].version.take(8)}）", fontSize = 12.sp)
+                        }
+                    } else {
+                        Text(
+                            "💡 已自动存档当前官方清单快照！等下次游戏周更后再点这里，即可 1 秒透视新增精灵、皮肤、立绘与活动素材。",
+                            fontSize = 11.5.sp,
+                            color = AccentTeal,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (diff != null && diff.pkg == selectedPkg) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = BgCard),
+                    border = BorderStroke(1.dp, AccentTeal),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "📊 ${diff.pkg} 差分：+${diff.addedBundleCount} 新增包 · ~${diff.changedBundleCount} 更新包 · +${diff.addedAssetCount} 新资源",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = AccentTeal,
+                        )
+                        if (diff.newPets.isNotEmpty()) {
+                            Text("🧬 本次新增精灵/皮肤模型 (${diff.newPets.size})：", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            diff.newPets.take(30).forEach { np ->
+                                Text(
+                                    "• #${np.pid} ${np.name} (${if (np.isSpine) "Spine" else "FT"} · ${np.sizeBytes / 1024} KB)",
+                                    fontSize = 11.5.sp,
+                                    color = TextPrimary,
+                                )
+                            }
+                        }
+                        diff.categories.take(8).forEach { cat ->
+                            Text("${cat.label} (+${cat.items.size})", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = TextPrimary)
+                            Text(
+                                cat.items.take(10).joinToString("、") + if (cat.items.size > 10) " 等…" else "",
+                                fontSize = 11.sp,
+                                color = TextSec,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (ov != null && ov.newestPets.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = BgCard),
+                    border = BorderStroke(1.dp, BorderBlue),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("🆕 当前客户端最新收录精灵与皮肤（Top 20）", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        ov.newestPets.forEach { (pid, name) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("#$pid  $name", fontSize = 12.sp, color = TextPrimary)
+                                Text(
+                                    if ((pid.toLongOrNull() ?: 0L) >= 1_400_000L) "皮肤" else "精灵",
+                                    fontSize = 11.sp,
+                                    color = AccentTeal,
+                                )
+                            }
                         }
                     }
                 }

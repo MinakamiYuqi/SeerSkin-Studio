@@ -115,8 +115,22 @@ STARTUP_VIDEO_SLOTS: List[Dict[str, Any]] = [
         "id": "login_def2",
         "pkg": DEF_PKG,
         "bundle": "game_videos_login_loop_2",
-        "label": "登录界面备用动态视频 2",
-        "desc": "DefaultPackage 内的 Login_Loop_2.mp4",
+        "label": "🚀 飞船起飞动画（Login_Loop_2 · 加载后飞船冲出星球）",
+        "desc": "启动加载完成后播放的赛尔号飞船起飞过场（2.90s，最小化最容易卡死在此画面最后一帧）",
+    },
+    {
+        "id": "login_enter_flash",
+        "pkg": DEF_PKG,
+        "bundle": "game_videos_login_loop_4",
+        "label": "⚡ 登录白光过场（Login_Loop_4 · switchToEnter）",
+        "desc": "点击登录/选服时的白光跃迁过场动画（2.80s）",
+    },
+    {
+        "id": "login_exit_takeoff",
+        "pkg": DEF_PKG,
+        "bundle": "game_videos_login_loop_5",
+        "label": "⚡ 进大厅跃迁过场（Login_Loop_5 · playExitVideo）",
+        "desc": "退出登录页进入飞船大厅前的过渡动画（1.33s）",
     },
     {
         "id": "peak_first_video",
@@ -228,6 +242,7 @@ UI_PACK_TARGETS: Dict[str, Dict[str, Any]] = {
             {"item": "battle_loding_rightBg", "label": "进战 VS 右侧加载背景", "desc": "762×640 双方开战对阵右半背景"},
             {"item": "imgHp1", "label": "新版精灵血条前景", "desc": "对战顶部血条填充条（NewLeftInfo）"},
             {"item": "imgHpdi1", "label": "新版精灵血条底槽", "desc": "对战顶部血条底槽"},
+            {"item": "challenger_2", "label": "血条房主小旗子（实机生效）", "desc": "45×45 巅峰/PVP 血条末端房主 1P 小旗子（左右双方共用此图）"},
             {"item": "btnBattle 1", "label": "右下角「战斗」按钮", "desc": "新版操作栏主战斗按钮"},
             {"item": "btnPet 1", "label": "右下角「精灵」切换按钮", "desc": "新版操作栏切换精灵按钮"},
             {"item": "btnDaoju", "label": "右下角「道具」按钮", "desc": "新版操作栏背包道具按钮"},
@@ -504,6 +519,73 @@ def extract_startup_image_png(game_root: str, slot_id: str, *, data_root: Option
     )
 
 
+def _extract_first_mp4_from_bundle_bytes(raw_bundle: bytes) -> bytes:
+    env = UnityPy.load(raw_bundle)
+    for k, v in env.file.files.items():
+        if k.endswith(".resource"):
+            return bytes(v.bytes) if hasattr(v, "bytes") else bytes(v.save())
+    return b""
+
+
+def apply_login_takeoff_fast_skip(
+    game_root: str,
+    data_root: str,
+    *,
+    speed: float = 10.0,
+    log: LogFn = print,
+) -> Dict[str, Any]:
+    """Speed up ALL THREE non-looping login transition videos to 10x purely at the MP4 asset level
+    (zero code/DLL change, never touches looping login cover `welcome_loop` / `Login_Loop_3`):
+    - `game_videos_login_loop_2` (2.90s -> 0.29s): Spaceship blasting off over blue planet (most prone to minimize freeze!)
+    - `game_videos_login_loop_4` (2.80s -> 0.28s): Login enter white-flash transition
+    - `game_videos_login_loop_5` (1.33s -> 0.13s): Exit-to-lobby transition
+    Total transition time drops from ~7.03s to ~0.70s! Always reads pristine backup when available."""
+    from . import skin_engine as se
+
+    spd = max(2.0, min(20.0, float(speed or 10.0)))
+    norm = _ensure_game_writable(game_root)
+    st = load_media_ui_state(data_root)
+    out_dir = os.path.join(data_root, "exports", "media_ui_custom")
+    os.makedirs(out_dir, exist_ok=True)
+
+    target_slots = ("login_def2", "login_enter_flash", "login_exit_takeoff")
+    applied_slots: List[str] = []
+    skipped_slots: List[str] = []
+    for sid in target_slots:
+        sl = next((x for x in STARTUP_VIDEO_SLOTS if x["id"] == sid), None)
+        if not sl:
+            continue
+        try:
+            # Prefer pristine official backup if this slot was already accelerated before (avoid 10x*10x stacking!)
+            ob_key = f"{sl['pkg']}:{sl['bundle']}"
+            ob = (st.get("orig_bundles") or {}).get(ob_key)
+            orig_mp4 = b""
+            if ob and ob.get("orig_fhash"):
+                bak = ge.original_bundle_backup_path(data_root, sl["pkg"], ob["orig_fhash"])
+                if os.path.isfile(bak):
+                    orig_mp4 = _extract_first_mp4_from_bundle_bytes(open(bak, "rb").read())
+            if not orig_mp4:
+                orig_mp4 = extract_startup_video_mp4(norm, sid)
+            patched_mp4, _ = se.patch_mp4_playback_speed(orig_mp4, spd)
+            tmp_mp4 = os.path.join(out_dir, f"{sid}_fast_{int(round(spd))}x.mp4")
+            ge.atomic_write_bytes(tmp_mp4, patched_mp4)
+            replace_startup_video(norm, data_root, [sid], tmp_mp4, enable_audio=False, log=log)
+            applied_slots.append(sid)
+        except Exception as exc:
+            skipped_slots.append(f"{sid}: {exc}")
+            log(f"[登录过场加速] 跳过 {sid}：{exc}")
+
+    if not applied_slots:
+        raise MediaUiError("未能加速任何登录过场视频：" + "；".join(skipped_slots))
+
+    return {
+        "applied": applied_slots,
+        "skipped": skipped_slots,
+        "speed": spd,
+        "message": f"已为 {len(applied_slots)} 段登录飞船起飞/跃迁过场（Login_Loop_2 飞船起飞 + Loop_4/5）开启 {spd:g}x 极速跳过（约 7 秒压缩至 0.7 秒，随时可一键还原）！",
+    }
+
+
 def replace_startup_video(
     game_root: str,
     data_root: str,
@@ -625,7 +707,7 @@ def replace_startup_video(
         # (`game_audios_bgm_bgm_login` & `game_audios_bgm_sound_bgm_login`, used ONLY on the login screen).
         # When `enable_audio` is checked and any login slot was replaced, extract the MP4's audio track via native
         # Windows Media Foundation and sync both login BGM bundles automatically (zero impact on lobby/battle)!
-        login_slot_ids = {"welcome_loop", "v250321", "startup_main", "login_def1", "login_def2"}
+        login_slot_ids = {"welcome_loop", "v250321", "startup_main", "login_def1"}
         synced_login_bgm = False
         bgm_sync_note = ""
         if enable_audio and any(sid in login_slot_ids for sid in applied):

@@ -2978,7 +2978,7 @@ class ModesEngine(
                 val bn = JSONObject(target.paramsJson).optString("bundleName", "")
                 if (bn.isNotEmpty()) reconcileStyleAtlasBundle(bn, log)
             }
-            "style_battle_scene", "style_bgm", "style_battle_result" -> {
+            "style_battle_scene", "style_bgm", "style_battle_result", "style_video" -> {
                 val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
                 val bUpds = LinkedHashMap<String, Triple<String, String, Long>>()
                 for (b in target.bundles) {
@@ -3997,6 +3997,109 @@ class ModesEngine(
     }
 
     /**
+     * Replace a DefaultPackage Unity VideoClip bundle (e.g. `game_videos_welcome_loop` login cover,
+     * `game_videos_dianfeng` peak lobby video, or `game_videos_login_loop_5` takeoff transition) with a custom MP4.
+     */
+    fun replaceGameVideoBundle(
+        bundleName: String,
+        title: String,
+        mp4Uri: Uri,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val mp4Bytes = context.contentResolver.openInputStream(mp4Uri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("无法读取所选 MP4 视频文件")
+        require(Mp4SpeedPatcher.isValidMp4(mp4Bytes)) { "所选文件不是有效的 H.264 MP4 视频" }
+        val savedMp4 = File(customAssetsDir, "style_video_${bundleName.replace(Regex("[^A-Za-z0-9_.-]"), "_")}.mp4")
+        savedMp4.writeBytes(mp4Bytes)
+        return applyGameVideoFromFile(bundleName, title, savedMp4, speedOnly = 0.0, log = log)
+    }
+
+    /**
+     * Speed up the login spaceship takeoff transition (`game_videos_login_loop_5`) to 10x so login finishes
+     * ~3s faster and avoids Windows/Android pause freeze at the last frame!
+     */
+    fun applyTakeoffFastSkip(
+        speed: Double = 10.0,
+        log: (String) -> Unit = {},
+    ): String = synchronized(lock) {
+        val targets = listOf(
+            "game_videos_login_loop_2" to "飞船起飞过场 (${speed.toInt()}x)",
+            "game_videos_login_loop_4" to "登录白光过场 (${speed.toInt()}x)",
+            "game_videos_login_loop_5" to "进大厅跃迁过场 (${speed.toInt()}x)",
+        )
+        var okCnt = 0
+        val skipped = ArrayList<String>()
+        for ((bn, label) in targets) {
+            try {
+                applyGameVideoFromFile(
+                    bundleName = bn,
+                    title = label,
+                    mp4File = null,
+                    speedOnly = speed,
+                    log = log,
+                )
+                okCnt++
+            } catch (e: Throwable) {
+                skipped.add("$bn: ${e.message}")
+                log("[起飞加速] 跳过 $bn: ${e.message}")
+            }
+        }
+        if (okCnt == 0) {
+            throw IllegalStateException("未能加速登录过场视频：${skipped.joinToString("；")}")
+        }
+        return "已为 $okCnt 段登录飞船起飞/跃迁过场（Login_Loop_2/4/5）开启 ${speed.toInt()}x 极速跳过（约 7 秒压缩至 0.7 秒）！"
+    }
+
+    private fun applyGameVideoFromFile(
+        bundleName: String,
+        title: String,
+        mp4File: File?,
+        speedOnly: Double,
+        log: (String) -> Unit,
+    ): String {
+        val lm = skinEngine.loadManifest(ModesTables.DEFAULT_PKG)
+        val (b, pristine) = readPristineBundleBytes(ModesTables.DEFAULT_PKG, lm, bundleName, log)
+        val existingOrig = loadActiveModes().firstOrNull { it.id == "style_video::$bundleName" }
+            ?.bundles?.firstOrNull { it.bundleName == bundleName }
+        val patchedBytes = if (speedOnly > 0.0) {
+            SkillTimelinePatcher.patchVideoBundleSpeed(pristine, speedOnly).bundleBytes
+        } else {
+            val bytes = mp4File?.takeIf { it.isFile }?.readBytes()
+                ?: throw IllegalStateException("自定义 MP4 缓存不存在，请重新选择视频")
+            SkillTimelinePatcher.replaceVideoBundleMp4(pristine, bytes).bundleBytes
+        }
+        val (nh, nc, ns) = skinEngine.writePatchedCacheBundle(ModesTables.DEFAULT_PKG, patchedBytes)
+        skinEngine.commitManifestRebuilt(lm, bundleUpdates = mapOf(bundleName to Triple(nh, nc, ns)))
+        val mb = ModeBundleRecord(
+            ModesTables.DEFAULT_PKG, bundleName,
+            existingOrig?.origFhash ?: b.fhash,
+            existingOrig?.origFcrc ?: b.fcrc,
+            existingOrig?.origFsize ?: b.fsize,
+            nh, nc, ns,
+        )
+        upsertModeRecord(
+            ActiveModeRecord(
+                id = "style_video::$bundleName",
+                domain = "style",
+                kind = "style_video",
+                targetKey = bundleName,
+                label = "动态视频：$title",
+                detail = if (speedOnly > 0.0) "⚡ 极速 ${speedOnly.toInt()}x 跳过" else "🎬 自定义 MP4 (${"%.1f".format(patchedBytes.size / 1048576.0)} MB)",
+                paramsJson = JSONObject().apply {
+                    put("bundleName", bundleName)
+                    put("title", title)
+                    put("mp4Path", mp4File?.absolutePath.orEmpty())
+                    put("speedOnly", speedOnly)
+                }.toString(),
+                bundles = listOf(mb),
+                timestamp = nowStr(),
+            )
+        )
+        log("[动态视频] 已生效 $title ($bundleName)")
+        return "已生效「$title」，重启游戏即可体验！"
+    }
+
+    /**
      * Re-apply a single inactive mode/style record cleanly on top of the latest official bundles.
      */
     fun reloadModeRecord(recordId: String, log: (String) -> Unit = {}): String = synchronized(lock) {
@@ -4117,6 +4220,14 @@ class ModesEngine(
                     nh, nc, ns,
                 )
                 saveActiveModes(refreshed.map { if (it.id == r.id) it.copy(bundles = listOf(mb)) else it })
+            }
+            "style_video" -> {
+                val bn = p.optString("bundleName", r.targetKey)
+                val title = p.optString("title", bn)
+                val sp = p.optDouble("speedOnly", 0.0)
+                val mp4Path = p.optString("mp4Path", "")
+                val f = mp4Path.takeIf { it.isNotEmpty() }?.let { File(it) }
+                applyGameVideoFromFile(bn, title, f, speedOnly = sp, log = log)
             }
             "style_battle_result" -> {
                 val layObj = JSONObject(p.optString("layoutJson", "{}"))

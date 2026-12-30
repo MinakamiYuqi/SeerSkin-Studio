@@ -22,6 +22,8 @@ import com.minakami.seerskin.core.PetAnimationEngine
 import com.minakami.seerskin.core.SeerPlanRepository
 import com.minakami.seerskin.core.SwfBundleCompiler
 import com.minakami.seerskin.core.SwfParser
+import com.minakami.seerskin.core.ThemePackEngine
+import com.minakami.seerskin.core.UpdateRadarEngine
 import com.minakami.seerskin.storage.StorageBridge
 import com.minakami.seerskin.storage.WirelessPairingService
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +43,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     val bridge = StorageBridge(app.applicationContext)
     val engine = AndroidSkinEngine(app.applicationContext, bridge)
     val modesEngine = ModesEngine(app.applicationContext, bridge, engine)
+    val radarEngine = UpdateRadarEngine(app.applicationContext, engine)
+    val themePackEngine = ThemePackEngine(app.applicationContext, engine, modesEngine)
     private val prefs = app.getSharedPreferences("seerskin_prefs", Context.MODE_PRIVATE)
 
     var storageMode by mutableStateOf(StorageBridge.Mode.NONE)
@@ -131,6 +135,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     var styleSnapshot by mutableStateOf<ModesEngine.StyleStudioSnapshot?>(null)
         private set
     var styleLoading by mutableStateOf(false)
+        private set
+    var radarOverview by mutableStateOf<UpdateRadarEngine.LatestHighlight?>(null)
+        private set
+    var radarDiff by mutableStateOf<UpdateRadarEngine.RadarDiffResult?>(null)
+        private set
+    var radarLoading by mutableStateOf(false)
         private set
 
     var communitySnapshot by mutableStateOf<CommunitySwfRepository.CatalogSnapshot?>(null)
@@ -2175,6 +2185,88 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val msg = modesEngine.applyPetSkillVoiceFromUri(petId, petName, skillId, skillName, audioUri, speedGuard, log = ::appendLog)
         refreshStyleAndModesAfterWrite()
         msg
+    }
+
+    fun replaceGameVideo(bundleName: String, title: String, mp4Uri: Uri) =
+        runTask("正在注入动态视频「$title」...") {
+            val msg = modesEngine.replaceGameVideoBundle(bundleName, title, mp4Uri, log = ::appendLog)
+            refreshStyleAndModesAfterWrite()
+            msg
+        }
+
+    fun applyTakeoffFastSkip() =
+        runTask("正在应用登录飞船起飞 10x 极速跳过...") {
+            val msg = modesEngine.applyTakeoffFastSkip(10.0, log = ::appendLog)
+            refreshStyleAndModesAfterWrite()
+            msg
+        }
+
+    fun exportThemePack(
+        name: String,
+        author: String = "",
+        onReady: (File, ThemePackEngine.ThemePackSummary) -> Unit,
+    ) {
+        if (isBusy) return
+        viewModelScope.launch {
+            isBusy = true
+            busyMessage = "正在打包 .seerskin 主题分享包..."
+            try {
+                val (file, sum) = withContext(Dispatchers.IO) {
+                    themePackEngine.exportCurrentThemePack(name, author)
+                }
+                appendLog("[主题分享包] 已导出 ${file.name} (${file.length() / 1024} KB)")
+                snackMessage = "✅ 已导出「${file.name}」，正在调起分享..."
+                onReady(file, sum)
+            } catch (e: Throwable) {
+                snackMessage = "导出失败：${e.message}"
+            } finally {
+                isBusy = false
+                busyMessage = ""
+            }
+        }
+    }
+
+    fun importThemePackFromUri(uri: Uri) =
+        runTask("正在导入并应用 .seerskin 主题包...") {
+            val msg = themePackEngine.importAndApplyFromUri(uri, log = ::appendLog)
+            refreshStyleAndModesAfterWrite()
+            msg
+        }
+
+    fun loadUpdateRadar(forceCapture: Boolean = false) {
+        if (!gameValid || radarLoading) return
+        radarLoading = true
+        viewModelScope.launch {
+            try {
+                val ov = withContext(Dispatchers.IO) {
+                    if (forceCapture) radarEngine.captureCurrentSnapshots(force = true)
+                    radarEngine.loadOverview()
+                }
+                radarOverview = ov
+            } catch (e: Throwable) {
+                appendLog("[周更透视镜] 加载失败：${e.message}")
+            } finally {
+                radarLoading = false
+            }
+        }
+    }
+
+    fun runRadarDiff(pkg: String, oldVer: String, newVer: String) {
+        if (!gameValid || radarLoading) return
+        radarLoading = true
+        viewModelScope.launch {
+            try {
+                val diff = withContext(Dispatchers.IO) {
+                    radarEngine.diffVersions(pkg, oldVer, newVer)
+                }
+                radarDiff = diff
+                snackMessage = "对比完成：新增 ${diff.addedBundleCount} 包 / 变动 ${diff.changedBundleCount} 包"
+            } catch (e: Throwable) {
+                snackMessage = "对比失败：${e.message}"
+            } finally {
+                radarLoading = false
+            }
+        }
     }
 
     fun decodeBitmapFromUriPublic(uri: Uri): Bitmap? = decodeBitmapFromUri(uri)

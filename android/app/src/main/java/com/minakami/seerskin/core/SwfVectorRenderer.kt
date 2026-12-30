@@ -61,6 +61,58 @@ object SwfVectorRenderer {
         val uvBoxes: List<IntArray>, // [x0, y0, x1, y1]
     )
 
+    data class PackedAtlasBitmapResult(
+        val atlasSize: Int,
+        val packScale: Float,
+        val atlasBitmap: Bitmap,
+        val uvBoxes: List<IntArray>, // [x0, y0, x1, y1]
+    )
+
+    /**
+     * Memory-safe lazy LRU bitmap map for huge bitmap-heavy SWFs (e.g. 40 MB / 211 bitmaps):
+     * decodes each embedded JPEG/Lossless image on demand and recycles LRU evicted bitmaps
+     * instead of holding all 211 decoded ARGB bitmaps in RAM simultaneously!
+     */
+    class LazySwfBitmapMap(
+        private val swf: SwfParser.ParsedSwf,
+        private val maxCached: Int = 20,
+    ) : AbstractMap<Int, Bitmap>() {
+        private val lru = object : LinkedHashMap<Int, Bitmap>(maxCached + 2, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Bitmap>?): Boolean {
+                if (size > maxCached && eldest != null) {
+                    val bmp = eldest.value
+                    if (!bmp.isRecycled) bmp.recycle()
+                    return true
+                }
+                return false
+            }
+        }
+
+        override val entries: Set<Map.Entry<Int, Bitmap>> get() = emptySet()
+
+        override fun get(key: Int): Bitmap? {
+            lru[key]?.let { if (!it.isRecycled) return it else lru.remove(key) }
+            val def = swf.bitmaps[key] ?: return null
+            val decoded = try {
+                when (def) {
+                    is SwfParser.ParsedBitmap.Jpeg -> decodeSwfJpeg(def)
+                    is SwfParser.ParsedBitmap.Lossless -> decodeSwfLossless(def)
+                }
+            } catch (_: Throwable) {
+                null
+            } ?: return null
+            lru[key] = decoded
+            return decoded
+        }
+
+        fun recycleAll() {
+            for (b in lru.values) {
+                if (!b.isRecycled) b.recycle()
+            }
+            lru.clear()
+        }
+    }
+
     // ------------------------------------------------------------------
     // SWF Embedded Bitmap Decoder (DefineBits / JPEG2 / JPEG3 / Lossless)
     // ------------------------------------------------------------------
@@ -1119,10 +1171,14 @@ object SwfVectorRenderer {
         return positions.toList()
     }
 
-    fun packAtlasAndExportStraightRgba(
+    /**
+     * Pack unique tiles directly onto a native-heap ARGB_8888 [Bitmap] WITHOUT allocating a 256 MB
+     * Java RGBA ByteArray (for 8192px atlases). Caller MUST recycle [PackedAtlasBitmapResult.atlasBitmap]!
+     */
+    fun packAtlasToBitmap(
         tiles: List<UniqueAtlasTile>,
         maxAtlas: Int = 4096,
-    ): PackedAtlasResult {
+    ): PackedAtlasBitmapResult {
         val rawSizes = tiles.map { it.w to it.h }
         val candidates = listOf(2048, 4096, maxAtlas).filter { it <= maxAtlas }.distinct()
         var chosenAtlas = maxAtlas
@@ -1192,13 +1248,19 @@ object SwfVectorRenderer {
             uvBoxes.add(intArrayOf(px, py, px + sw, py + sh))
         }
 
-        // Convert premultiplied ARGB_8888 atlas buffer to straight-alpha RGBA bytes for ASTC encoding
-        val rgba = ByteArray(chosenAtlas * chosenAtlas * 4)
-        atlasBmp.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
-        atlasBmp.recycle()
-        UnityFsBundle.unpremultiplyRgbaInPlace(rgba)
+        return PackedAtlasBitmapResult(chosenAtlas, chosenScale, atlasBmp, uvBoxes)
+    }
 
-        return PackedAtlasResult(chosenAtlas, chosenScale, rgba, uvBoxes)
+    fun packAtlasAndExportStraightRgba(
+        tiles: List<UniqueAtlasTile>,
+        maxAtlas: Int = 4096,
+    ): PackedAtlasResult {
+        val packed = packAtlasToBitmap(tiles, maxAtlas)
+        val rgba = ByteArray(packed.atlasSize * packed.atlasSize * 4)
+        packed.atlasBitmap.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
+        packed.atlasBitmap.recycle()
+        UnityFsBundle.unpremultiplyRgbaInPlace(rgba)
+        return PackedAtlasResult(packed.atlasSize, packed.packScale, rgba, packed.uvBoxes)
     }
 
     // ------------------------------------------------------------------

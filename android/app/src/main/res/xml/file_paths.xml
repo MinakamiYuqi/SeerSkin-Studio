@@ -2,4 +2,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="shared_stickers" path="shared_stickers/" />
     <cache-path name="apk_updates" path="updates/" />
+    <files-path name="theme_packs" path="theme_packs/" />
 </paths>
