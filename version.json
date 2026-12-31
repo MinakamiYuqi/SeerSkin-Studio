@@ -8,7 +8,7 @@
   "pc_exe_sha256": "92277dbe0fb2a224562035d7cd56aa2d327dcac0ccb3885d3670ae30f8d1f440",
   "android_apk_name": "SeerSkinStudio-Android-v1.9.0.apk",
   "android_apk_size": 28711698,
-  "android_apk_sha256": "af1f908622564904d588fa042526e4579a0643dd70aefcb441daa928e46aaae",
+  "android_apk_sha256": "af1f908622564904d588fa042526e4579a0643dd70aefcb441daa928e46aaae4",
   "release_url": "https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/tag/v2.0.0",
   "highlights": [
     "🎛️ 新增「本地多套整装方案」一键秒切：支持保存任意数量的整装方案（整活奶龙套/P5R巅峰套等）并内置「🧼 纯净官版（一键清空）」槽位，一键自动清空并整套切换，支持改名、覆盖更新与导入/导出 .seerskin",
