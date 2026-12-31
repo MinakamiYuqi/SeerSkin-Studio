@@ -910,6 +910,9 @@ html, body {
       <button class="nav-btn" data-page="preview">
         <span>🎬 动画预览 &amp; GIF</span>
       </button>
+      <button class="nav-btn" data-page="petvideos">
+        <span>🎞️ 技能视频 &amp; 倍速</span>
+      </button>
       <button class="nav-btn" data-page="special">
         <span>🧬 多形态改调用</span>
       </button>
@@ -962,6 +965,10 @@ html, body {
       <button class="nav-btn" data-page="profile_art">
         <span>🃏 名片 · 表情 &amp; 精灵立绘</span>
         <span class="nav-pill" id="pill-pa" style="display:none">0</span>
+      </button>
+      <button class="nav-btn" data-page="avatar_dressup">
+        <span>👔 赛尔装扮 &amp; 坐骑</span>
+        <span class="nav-pill" id="pill-avatar" style="display:none">0</span>
       </button>
 
       <div class="nav-group-label">管理与维护</div>
@@ -1170,7 +1177,6 @@ html, body {
             <button class="subtab active" data-sub="community_swf" onclick="swfStudio.onCommunityTabOpen()">🎭 玩家自制 SWF</button>
             <button class="subtab" data-sub="author">✨ 作者自制皮肤</button>
             <button class="subtab" data-sub="swf" onclick="swfStudio.onTabOpen()">⚡ SWF 高清重制 / 转换</button>
-            <button class="subtab" data-sub="petvideo" onclick="loadPetVideos()">🎬 技能视频 &amp; 倍速</button>
             <button class="subtab" data-sub="parts">🧩 部件拆解改图</button>
             <button class="subtab" data-sub="recolor">🖼️ 整张图集改色</button>
             <button class="subtab" data-sub="head">🙂 替换精灵头像</button>
@@ -1188,6 +1194,8 @@ html, body {
                 <button class="btn btn-teal" id="btn-split-parts" onclick="splitPetParts()">🧩 一键拆解/重置原版</button>
                 <button class="btn btn-primary" id="btn-load-existing-parts" onclick="loadExistingParts()">📂 加载已有部件</button>
                 <button class="btn" id="btn-open-parts" style="display:none" onclick="openPartsDir()">📂 打开部件文件夹</button>
+                <button class="btn btn-teal" id="btn-pt-refmap" style="display:none" onclick="V2Studio.openPartsReferenceMap()" title="查看带编号气泡与方向提示的高清图集参考图">🗺️ 编号参考图</button>
+                <button class="btn" id="btn-pt-hotreload" style="display:none" onclick="V2Studio.togglePartsHotReload()" title="监听 parts 文件夹变动，PS 按 Ctrl+S 自动刷新">🔥 开启 PS 热重载监听</button>
                 <button class="btn" id="btn-refresh-parts" style="display:none" onclick="refreshPartsView()">🔄 刷新修改状态</button>
                 <button class="btn btn-primary" id="btn-preview-parts-anim" style="display:none" onclick="previewWorkshopPartsAnim()">🎬 试看改后动画</button>
               </div>
@@ -1304,33 +1312,6 @@ html, body {
               <button class="btn btn-primary" onclick="installCustomHead()">🖼️ 注入 200×200 头像进游戏</button>
               <button class="btn btn-teal" type="button" onclick="openWorkshopAvatarCrop()">✂️ 官方 / 模型 / 本地图 缩放裁切</button>
             </div>
-          </div>
-
-          <!-- Subpanel 4: Pet Skill / Entrance Videos -->
-          <div class="subpanel" id="sub-petvideo">
-            <div style="background:var(--bg);border:1px solid var(--border);border-radius:11px;padding:11px 13px;margin-bottom:13px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-              <div style="font-size:12.5px;color:var(--text-sec);flex:1;min-width:220px">
-                <b style="color:var(--text)">⏩ 无损原地加速（零重编码 · 秒生效）</b>：改写游戏内 MP4 容器播放倍速，专治墨迹出招动画！<br/>
-                <label style="display:inline-flex;align-items:center;gap:6px;margin-top:5px;cursor:pointer;color:var(--text)">
-                  <input type="checkbox" id="chk-pvid-sync-tl" checked /> 同步加速 SkillTimeline 整套招式时长（防播完干等黑屏）
-                </label>
-              </div>
-              <div class="row" style="gap:6px;flex-wrap:wrap">
-                <select class="input" id="sel-pvid-speed-all" style="width:118px;padding:6px 8px;font-size:12.5px">
-                  <option value="0.5">0.5x 慢放</option>
-                  <option value="1.5">1.5x</option>
-                  <option value="2">2x</option>
-                  <option value="3" selected>3x 推荐</option>
-                  <option value="4">4x</option>
-                  <option value="5">5x</option>
-                  <option value="8">8x 极速</option>
-                </select>
-                <button class="btn btn-primary btn-sm" onclick="applyAllPetVideosSpeed()">⚡ 一键加速全部视频</button>
-                <button class="btn btn-sm" onclick="applyAllPetVideosSpeed(1)">↩️ 全部恢复原速</button>
-                <button class="btn btn-sm" onclick="loadPetVideos()">🔄 刷新列表</button>
-              </div>
-            </div>
-            <div id="pet-video-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px"></div>
           </div>
 
           <!-- Subpanel 5B: Flash .swf -> UnityFS .bundle Compiler -->
@@ -1589,6 +1570,7 @@ html, body {
               <button class="btn btn-sm" onclick="setAnimBg('checker')">🏁 网格</button>
               <button class="btn btn-sm" onclick="setAnimBg('light')">☀️ 浅色</button>
               <button class="btn btn-sm" onclick="resetAnimCamera()">🎯 居中</button>
+              <button class="btn btn-sm" id="btn-anim-hotreload" onclick="V2Studio.togglePartsHotReload()" title="在 PS/SAI 保存工坊部件 PNG 后，舞台 1 秒内自动无感刷新">🔥 开启 PS 热重载监听</button>
               <button class="btn btn-sm" id="btn-anim-expand" onclick="toggleAnimStageExpand()">⛶ 放大</button>
             </div>
           </div>
@@ -1639,6 +1621,8 @@ html, body {
               <option value="30">30 FPS 丝滑</option>
             </select>
             <button class="btn btn-sm btn-primary" id="btn-anim-export-gif" onclick="exportCurrentPetGif()">🎞️ 导出当前动作 GIF</button>
+            <button class="btn btn-sm btn-teal" id="btn-anim-export-webp" onclick="exportCurrentPetWebp()" title="无 256 色锯齿的高清透明 WebP 动图">✨ 透明 WebP 动图</button>
+            <button class="btn btn-sm" id="btn-anim-export-pngzip" onclick="exportCurrentPetPngZip()" title="逐帧无损透明 PNG 序列打包为 .zip，剪辑/AE 直接导入">📦 PNG 透明序列 .zip</button>
             <button class="btn btn-sm" id="btn-anim-export-png" onclick="exportCurrentPetPng()">📸 当前帧 PNG</button>
           </div>
           <div class="anim-export-result" id="anim-export-result"></div>
@@ -1660,10 +1644,45 @@ html, body {
                 <button class="btn btn-sm" onclick="exportPetVideo(ANIM_STATE.videoPid)">📤 导出 .mp4</button>
                 <button class="btn btn-sm btn-teal" onclick="replacePetVideo(ANIM_STATE.videoPid, true)">🎬 替换自定义 .mp4</button>
                 <button class="btn btn-sm btn-danger" id="btn-anim-video-restore" style="display:none" onclick="restorePetVideo(ANIM_STATE.videoPid, true)">↩️ 还原原版视频</button>
+                <button class="btn btn-sm" onclick="switchPage('petvideos')">🎞️ 全部技能视频 &amp; 倍速 →</button>
               </div>
             </div>
             <video id="anim-video-player" controls preload="metadata" style="width:100%;max-height:380px;border-radius:10px;background:#000"></video>
           </div>
+        </div>
+      </section>
+
+      <!-- PAGE 2B: PET SKILL VIDEOS & LOSSLESS SPEED -->
+      <section class="page" id="page-petvideos">
+        <div class="card">
+          <div class="card-title">
+            <span>🎞️ 精灵技能演出视频 &amp; 无损倍速</span>
+            <span class="tag tag-teal">零重编码原地倍速 · 支持神流 / 帝皇之戎 / 薇尔诗等全系演出视频</span>
+          </div>
+          <p class="card-desc">集中预览、无损倍速、导出与替换游戏内所有精灵的 1080p 专属大招/过场动画视频（含 <code>SkillTimeline</code> 与 <code>pgame_videos_*</code> 演出视频），并自动同步时间轴时长防止播完干等黑屏。</p>
+          <div style="background:var(--bg);border:1px solid var(--border);border-radius:11px;padding:11px 13px;margin-bottom:13px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <div style="font-size:12.5px;color:var(--text-sec);flex:1;min-width:220px">
+              <b style="color:var(--text)">⏩ 无损原地加速（零重编码 · 秒生效）</b>：改写游戏内 MP4 容器播放倍速，专治墨迹出招动画！<br/>
+              <label style="display:inline-flex;align-items:center;gap:6px;margin-top:5px;cursor:pointer;color:var(--text)">
+                <input type="checkbox" id="chk-pvid-sync-tl" checked /> 同步加速 SkillTimeline 整套招式时长（防播完干等黑屏）
+              </label>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <select class="input" id="sel-pvid-speed-all" style="width:118px;padding:6px 8px;font-size:12.5px">
+                <option value="0.5">0.5x 慢放</option>
+                <option value="1.5">1.5x</option>
+                <option value="2">2x</option>
+                <option value="3" selected>3x 推荐</option>
+                <option value="4">4x</option>
+                <option value="5">5x</option>
+                <option value="8">8x 极速</option>
+              </select>
+              <button class="btn btn-primary btn-sm" onclick="applyAllPetVideosSpeed()">⚡ 一键加速全部视频</button>
+              <button class="btn btn-sm" onclick="applyAllPetVideosSpeed(1)">↩️ 全部恢复原速</button>
+              <button class="btn btn-sm" onclick="loadPetVideos()">🔄 刷新列表</button>
+            </div>
+          </div>
+          <div id="pet-video-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px"></div>
         </div>
       </section>
 
@@ -2764,6 +2783,7 @@ html, body {
 
           <div class="sim-stage" style="max-height:460px">
             <canvas id="sfx-sim-canvas"></canvas>
+            <canvas id="sfx-sim-spine-canvas" style="display:none;width:100%;height:100%;position:absolute;inset:0"></canvas>
             <video id="sfx-sim-video" playsinline></video>
             <div class="sim-hud-top">
               <span class="sim-pill" id="sfx-sim-phase-pill">请先选择上方精灵，或点击已生效快捷胶囊开始预览</span>
@@ -2858,6 +2878,7 @@ html, body {
               <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
                 <input type="checkbox" onchange="extStudios.mmToggleOnlyMod(this.checked)" /> 仅看已改
               </label>
+              <button class="btn btn-sm btn-teal" onclick="V2Studio.openBatchModal('mintmark')" title="按文件名(刻印ID或中文名)一键批量替换整个文件夹的刻印图标">📂 批量导入文件夹</button>
             </div>
             <div style="font-size:11.5px;color:var(--text-sec);margin-bottom:8px">💡 点击任意刻印上的「<b>✨ 改品</b>」弹出可视化品质选择菜单；同名同款刻印（标注 <code>同名×N</code>）修改品质或贴图时会自动同步修改全部序号，告别改错副本！</div>
             <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">
@@ -3109,6 +3130,7 @@ html, body {
 
             <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
               <input class="input" id="bat-ui-search" style="flex:1;min-width:220px" placeholder="搜战斗UI部件名（如 imgHp / btnBattle / diwu / clock / loding）..." oninput="extStudios.uiSearchInput('battle')" />
+              <button class="btn btn-sm btn-teal" onclick="V2Studio.openBatchModal('ui_pack','battle')" title="按贴图名一键批量替换文件夹内的战斗UI图片">📂 批量导入文件夹</button>
               <span class="tag tag-teal" id="bat-ui-count">加载中...</span>
             </div>
             <div id="bat-ui-groups" class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
@@ -3131,6 +3153,7 @@ html, body {
               <button class="btn btn-sm pt-flt-btn" data-flt="single" onclick="extStudios.ptPageSetFilter('single')">单属性</button>
               <button class="btn btn-sm pt-flt-btn" data-flt="double" onclick="extStudios.ptPageSetFilter('double')">双属性</button>
               <button class="btn btn-sm pt-flt-btn" data-flt="mod" onclick="extStudios.ptPageSetFilter('mod')">仅已改</button>
+              <button class="btn btn-sm btn-teal" onclick="V2Studio.openBatchModal('pet_type')" title="按编号或中文属性名(如 草.png / 72.png)一键批量替换全套属性图标">📂 批量导入文件夹</button>
             </div>
             <div id="pt-page-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:9px;max-height:600px;overflow-y:auto;padding-right:4px"></div>
           </div>
@@ -3159,6 +3182,7 @@ html, body {
               <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
                 <input type="checkbox" id="bfx-only-mod" onchange="extStudios.bfxLoad(true)" /> 仅看已改
               </label>
+              <button class="btn btn-sm btn-teal" onclick="V2Studio.openBatchModal(document.getElementById('bfx-title')?.textContent?.includes('头像框')?'headframe':'signbuff')" title="按文件名/精灵ID一键批量替换当前分类的散装图包">📂 批量导入文件夹</button>
             </div>
             <div id="bfx-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px"></div>
             <div id="bfx-pager" class="row" style="justify-content:center;gap:12px;margin-top:14px"></div>
@@ -3524,6 +3548,7 @@ html, body {
                 <button class="btn btn-sm pa-emo-chip" data-f="modified" onclick="profileRadarStudio.paSetEmojiFilter('modified')">仅看已改</button>
               </div>
               <button class="btn btn-sm btn-teal" onclick="profileRadarStudio.paExportAllEmojis(this)" title="一键导出全部游戏表情 PNG 至本地文件夹">📦 全部导出 PNG</button>
+              <button class="btn btn-sm btn-primary" onclick="V2Studio.openBatchModal('emoticon')" title="按文件名一键批量替换整套表情包">📂 批量导入文件夹</button>
             </div>
             <div class="muted" id="pa-emo-stats" style="font-size:12px;margin-bottom:10px"></div>
             <div id="pa-emo-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:9px"></div>
@@ -3560,6 +3585,83 @@ html, body {
         </div>
       </section>
 
+      <!-- PAGE: SEER AVATAR DRESSUP / SUITS / WINGS / MOUNTS / FOLLOW / NONO (v2.0 Standalone) -->
+      <section class="page" id="page-avatar_dressup">
+        <div class="card">
+          <div class="card-title">
+            <span>👔 赛尔本体装扮 · 套装 / 翅膀 / 坐骑 / 跟随精灵 &amp; NoNo</span>
+            <button class="btn btn-sm btn-danger" onclick="V2Studio.restoreAvatarEntry('')">♻️ 一键还原全部装扮</button>
+          </div>
+          <p class="card-desc">直接修改游戏本地 DragonBones 装扮/飞行坐骑模型、`FollowPackage` 跟随精灵与主界面 NoNo Spine，<b>游戏内大地图实机穿戴/骑乘与个人资料展示全局生效</b>（非仅改图鉴图标），100% 自动备份支持随时字节级还原。</p>
+          <div style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);margin-bottom:12px" id="av-active-list">
+            <span style="font-size:12px;color:var(--text-muted)">正在加载已生效装扮状态…</span>
+          </div>
+          <div class="subtabs" style="margin-bottom:12px;flex-wrap:wrap">
+            <button class="subtab av-subtab active" data-avsub="suits" onclick="V2Studio.setAvatarSub('suits')">👔 赛尔套装整套互换 (482套)</button>
+            <button class="subtab av-subtab" data-avsub="cloths" onclick="V2Studio.setAvatarSub('cloths')">🪽 单件装扮 &amp; 翅膀涂装 (2800+件)</button>
+            <button class="subtab av-subtab" data-avsub="mounts" onclick="V2Studio.setAvatarSub('mounts')">🛸 飞行坐骑 &amp; 跟随精灵 (36座驾+5841跟宠)</button>
+            <button class="subtab av-subtab" data-avsub="nono" onclick="V2Studio.setAvatarSub('nono')">🤖 NoNo 外观 &amp; 芯片 (92项)</button>
+          </div>
+
+          <div id="av-pane-suits">
+            <div id="av-target-suit-banner" style="padding:8px 12px;border-radius:9px;background:var(--accent-soft);border:1px solid rgba(59,130,246,0.35);font-size:12px;margin-bottom:10px">
+              💡 操作方式：先点你当前穿戴套装（如新手装 / 晨曦之星战甲 / 漆黑天使）的 <b>「🎯 设为被替换」</b>，再点任意心仪套装的 <b>「✨ 换成这套」</b>，即可按部位 1:1 整套换装！
+            </div>
+            <div class="row" style="gap:8px;margin-bottom:10px">
+              <input class="input" id="av-suit-q" style="flex:1" placeholder="搜套装名称或编号（如 晨曦 / 漆黑天使 / 帝皇 / 银翼 / 1）…" oninput="V2Studio.loadAvatarSuits()" />
+              <span class="tag tag-teal" id="av-suit-count">加载中…</span>
+            </div>
+            <div id="av-suits-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(255px,1fr));gap:9px;max-height:560px;overflow-y:auto;padding-right:4px"></div>
+          </div>
+
+          <div id="av-pane-cloths" style="display:none">
+            <div id="av-target-cloth-banner" style="padding:8px 12px;border-radius:9px;background:var(--accent-soft);border:1px solid rgba(59,130,246,0.35);font-size:12px;margin-bottom:10px">
+              💡 支持单件部件/翅膀 DragonBones 互换，或点「💾 导出图集」导出高清 PNG 到 <code>userdata/exports/avatar_dressup/</code> 在 PS 改色后点「🎨 改贴图」回写进游戏！点击图标可放大查看完整图集。
+            </div>
+            <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap">
+              <input class="input" id="av-cloth-q" style="flex:1;min-width:200px" placeholder="搜单品名称或 ID（如 祥龙之盔 / 七月流火 / 翅膀 / 晨曦 / 100001）…" oninput="V2Studio.loadAvatarCloths()" />
+              <select class="input" id="av-cloth-part" style="width:130px" onchange="V2Studio.loadAvatarCloths()">
+                <option value="">全部部位</option>
+                <option value="head">头部 (head)</option>
+                <option value="eye">眼部/面饰 (eye)</option>
+                <option value="hand">手部 (hand)</option>
+                <option value="waist">腰部/胸甲 (waist)</option>
+                <option value="foot">脚部/底盘 (foot)</option>
+                <option value="back">背饰/翅膀 (back)</option>
+              </select>
+              <span class="tag tag-teal" id="av-cloth-count">加载中…</span>
+            </div>
+            <div id="av-cloths-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px;max-height:560px;overflow-y:auto;padding-right:4px"></div>
+          </div>
+
+          <div id="av-pane-mounts" style="display:none">
+            <div class="card" style="margin:0 0 12px 0;background:var(--bg)">
+              <div style="font-size:13px;font-weight:800;margin-bottom:6px">🐾 大地图跟随精灵 1:1 替换（5,841 只 FollowPackage）</div>
+              <div style="font-size:12px;color:var(--text-sec);margin-bottom:8px">把基地/大地图里跟在赛尔身后的某只精灵，替换成任意另一只精灵或绝版皮肤的跟随形象！</div>
+              <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+                <input class="input" id="av-follow-target" style="width:180px" placeholder="当前跟随精灵 ID（如 5000）" />
+                <span style="font-weight:700;color:var(--text-sec)">← 换成 ←</span>
+                <input class="input" id="av-follow-source" style="width:180px" placeholder="目标跟随精灵 ID（如 1400871）" />
+                <button class="btn btn-sm btn-primary" onclick="V2Studio.applySwapFollowPet()">✨ 立即替换跟随精灵</button>
+              </div>
+            </div>
+            <div id="av-target-fly-banner" style="padding:8px 12px;border-radius:9px;background:var(--accent-soft);border:1px solid rgba(59,130,246,0.35);font-size:12px;margin-bottom:10px">
+              🛸 <b>飞行坐骑 / 座驾实机模型换肤（36 款 DragonBones）</b>：修改的是 <code>art_ui_flypetani_&lt;id&gt;</code> 整体坐骑动态骨架（<b>大地图实际骑乘与个人资料座驾展示全局生效，不仅限图鉴图标</b>）！支持两款坐骑 1:1 互换、点「💾 导出原图」在 PS 改色后点「🎨 改贴图」涂装！
+            </div>
+            <div class="row" style="gap:8px;margin-bottom:10px">
+              <input class="input" id="av-fly-q" style="flex:1" placeholder="搜坐骑名称或 ID（如 帝皇驹 / 红色闪电 / 1300067）…" oninput="V2Studio.loadAvatarMounts()" />
+              <span class="tag tag-teal" id="av-fly-count">36 款</span>
+            </div>
+            <div id="av-fly-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px;max-height:440px;overflow-y:auto"></div>
+          </div>
+
+          <div id="av-pane-nono" style="display:none">
+            <div style="font-size:12px;color:var(--text-sec);margin-bottom:10px">🤖 替换主界面大 NoNo、大地图跟随 NoNo、变身形态 Spine 与芯片图标（支持点「💾 导出原图」导出 UV 涂装后无损回写，随时一键还原）：</div>
+            <div id="av-nono-grid" style="display:flex;flex-direction:column;gap:10px"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- PAGE: WEEKLY UPDATE RADAR -->
       <section class="page" id="page-radar">
         <div class="card">
@@ -3567,8 +3669,9 @@ html, body {
             <span>🔭 周更透视镜 2.0 · 资源 &amp; 配置表深度解包（100% 本地只读）</span>
             <div class="row" style="gap:6px;flex-wrap:wrap">
               <button class="btn btn-sm btn-teal" onclick="profileRadarStudio.radarCaptureNow(this)">📸 拍当前基线快照</button>
-              <button class="btn btn-sm" onclick="profileRadarStudio.radarExportLongPng()" title="将当前展示的配置表词条/技能/印记渲染成高清清爽长图 PNG 供发群分享">🖼️ 导出速报长图</button>
-              <button class="btn btn-sm btn-primary" onclick="profileRadarStudio.radarCopyMarkdown()">📋 复制 Markdown 速报</button>
+              <button class="btn btn-sm btn-primary" onclick="V2Studio.exportWeeklyDigestPoster(this)" title="一键把最新活动封面、新精灵、新皮肤、新刻印拼成一张高清发群日报长图 PNG">📰 生成周更图鉴日报</button>
+              <button class="btn btn-sm" onclick="profileRadarStudio.radarExportLongPng()" title="将当前展示的配置表词条/技能/印记渲染成高清清爽长图 PNG 供发群分享">🖼️ 导出配置速报长图</button>
+              <button class="btn btn-sm" onclick="profileRadarStudio.radarCopyMarkdown()">📋 复制 Markdown</button>
             </div>
           </div>
           <div class="subtabs" style="margin-bottom:12px">
@@ -3622,6 +3725,13 @@ html, body {
           </div>
 
           <div class="radar-subpanel" id="radar-sub-latest" style="display:none">
+            <div style="margin-bottom:14px">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+                <b style="font-size:13px">📅 活动封面 &amp; 版本预告大图速览（点击放大查看）</b>
+                <button class="btn btn-sm" onclick="V2Studio.loadWeeklyPreviewBanners()">🔄 刷新预告图</button>
+              </div>
+              <div id="v2-radar-banners-box"></div>
+            </div>
             <div id="radar-latest-box"></div>
           </div>
         </div>
@@ -3707,6 +3817,24 @@ html, body {
 
         <div class="card" style="margin-top:14px">
           <div class="card-title">
+            <span>🎛️ 本地多套「整装方案」一键秒切（v2.0）</span>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button class="btn btn-sm" type="button" onclick="V2Studio.importProfileFromFile()">📥 导入 .seerskin 进方案库</button>
+              <button class="btn btn-sm btn-teal" type="button" onclick="V2Studio.loadProfiles()">🔄 刷新方案</button>
+            </div>
+          </div>
+          <p class="card-desc">把「整活奶龙套」「P5R 巅峰严肃套」「录视频纯净官版套」等多套完整配置存成方案槽位，随时 1 键自动清空并整套切换！</p>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+            <input class="input" id="v2-prof-icon" value="🎭" style="width:52px;text-align:center" title="方案图标 Emoji" />
+            <input class="input" id="v2-prof-name" placeholder="给当前生效配置起个方案名（如：✨ 整活奶龙套 / 🔥 P5R 巅峰套）" style="flex:1;min-width:210px" />
+            <input class="input" id="v2-prof-note" placeholder="简短备注（选填）" style="width:180px" />
+            <button class="btn btn-primary" type="button" onclick="V2Studio.saveCurrentProfile()">💾 保存当前为新方案</button>
+          </div>
+          <div id="v2-profiles-box"></div>
+        </div>
+
+        <div class="card" style="margin-top:14px">
+          <div class="card-title">
             <span>📦 .seerskin 整套主题分享包（PC ↔ 安卓双端互通）</span>
             <span class="tag tag-teal">仅打包自定义差异与配方 · 绝不含游戏原包</span>
           </div>
@@ -3733,7 +3861,12 @@ html, body {
               <button class="btn btn-sm" type="button" onclick="replayThemeStudio.importReplayZip()">📥 导入 .zip</button>
             </div>
           </div>
-          <p class="card-desc">自动解析巅峰 <code>.replay</code> 回放，支持 <b>逐回合详细战报（红伤/粉固伤/暴击/喝水药剂/被控/强弱化/回合与次数效果/6 宠终局战绩）</b>、超短分享码免登录直拉、收藏备注与 <code>.zip</code> 导出。</p>
+          <p class="card-desc">自动解析巅峰 <code>.replay</code> 回放，支持 <b>逐回合详细战报（红伤/粉固伤/暴击/喝水药剂/被控/强弱化/回合与次数效果/6 宠终局战绩）</b>、超短分享码免登录直拉、<b>战报高清长图导出</b>与<b>个人巅峰数据看板</b>。</p>
+          <div class="subtabs" style="margin-bottom:12px">
+            <button class="subtab active" id="rp-subtab-list" type="button" onclick="V2Studio.switchReplaySubtab('list')">🎞️ 对局回放列表</button>
+            <button class="subtab" id="rp-subtab-analytics" type="button" onclick="V2Studio.switchReplaySubtab('analytics')">📊 个人巅峰数据看板</button>
+          </div>
+          <div id="rp-pane-main-list">
           <div id="replay-watcher-bar" style="padding:9px 12px;border-radius:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.35);font-size:12px;color:var(--text-primary);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;line-height:1.55">
             <div id="replay-watcher-text" style="flex:1;min-width:260px">
               🟢 <b>后台静默蹲守运行中</b>：游戏战绩页点一下「回放」→ 刚进加载动画立刻叉掉退出（每场 2 秒），软件后台自动永久留档至 <code>userdata/replay_archive/</code> 并静默补全 50 回合完整战报！
@@ -3750,6 +3883,10 @@ html, body {
           </div>
           <div id="replay-root-info" style="font-size:12px;color:var(--text-sec);margin-bottom:10px">正在扫描本地回放目录...</div>
           <div id="replay-list" style="display:flex;flex-direction:column;gap:12px"></div>
+          </div>
+          <div id="rp-pane-main-analytics" style="display:none">
+            <div id="v2-replay-analytics-box"></div>
+          </div>
         </div>
       </section>
 
@@ -3762,6 +3899,7 @@ html, body {
               <div id="replay-detail-sub" style="font-size:12px;color:var(--text-sec);margin-top:2px"></div>
             </div>
             <div class="row" style="gap:6px;flex-shrink:0">
+              <button class="btn btn-sm btn-primary" id="btn-detail-export-poster" type="button" onclick="V2Studio.exportReplayPoster('', this)" title="一键渲染本场巅峰对局高清战报长图 PNG">🖼️ 导出战报长图</button>
               <button class="btn btn-sm btn-teal" id="btn-detail-copy-code" type="button" style="display:none">🔗 复制分享码</button>
               <button class="btn btn-sm" type="button" onclick="document.getElementById('replay-detail-modal').classList.remove('open')">✕ 关闭</button>
             </div>
@@ -4087,6 +4225,7 @@ const PAGE_TITLES = {
   swap: "自由换肤 & 本地实时图鉴",
   workshop: "皮肤工坊 & SWF 高清重制",
   preview: "动画实时预览 & GIF 导出",
+  petvideos: "🎞️ 技能视频预览 & 无损倍速",
   special: "多形态改调用",
   seerplan: "🎬 赛尔计划高清大招影院",
   skillfx: "🎙️ 技能大招 & 精灵配音台",
@@ -4100,6 +4239,7 @@ const PAGE_TITLES = {
   battleui: "⚔️ 对战界面皮肤工坊",
   tier2ui: "🏟️ 巅峰圣战 · 精灵背包 · 基地小屋 & 脚印气泡",
   profile_art: "🃏 个人名片 · 玩家头像/框 & 精灵立绘工坊",
+  avatar_dressup: "👔 赛尔本体装扮 · 套装 / 翅膀 / 坐骑 & NoNo",
   radar: "🔭 周更透视镜 · 拆包速报",
   replays: "🎞️ 巅峰战斗回放管理器",
   active: "已生效换肤 & 还原",
@@ -4112,6 +4252,7 @@ function switchPage(p) {
   document.querySelectorAll(".page").forEach(sec => sec.classList.toggle("active", sec.id === "page-" + p));
   document.getElementById("topbar-title").textContent = PAGE_TITLES[p] || "";
   if (p === "preview") resizeAnimCanvas();
+  if (p === "petvideos") loadPetVideos();
   if (p === "workshop") {
     const activeSub = document.querySelector(".subtab:not(.sumo-subtab):not(.ac-subtab):not(.lh-subtab).active");
     if (activeSub && activeSub.dataset.sub === "community_swf" && window.swfStudio) {
@@ -4131,9 +4272,11 @@ function switchPage(p) {
   if (p === "battleui" && window.extStudios) window.extStudios.onBattleUiPageOpen();
   if (p === "tier2ui" && window.tier2Studio) window.tier2Studio.onPageOpen();
   if (p === "profile_art" && window.profileRadarStudio) window.profileRadarStudio.onProfileArtPageOpen();
+  if (p === "avatar_dressup" && window.V2Studio) window.V2Studio.setAvatarSub(window.V2Studio._curAvatarSub || "suits");
   if (p === "radar" && window.profileRadarStudio) window.profileRadarStudio.onRadarPageOpen();
   if (p === "replays" && window.replayThemeStudio) window.replayThemeStudio.loadReplays();
   if (p === "active" && window.extStudios && STATE) window.extStudios.renderActiveEntries(STATE.mintmark_entries || [], STATE.media_ui_entries || [], STATE.profile_art_entries || [], STATE.battle_result_active || null);
+  if (p === "active" && window.V2Studio) window.V2Studio.loadProfiles();
   if (p === "logs") scrollLogsBottom();
 }
 window.switchPage = switchPage;
@@ -4469,6 +4612,7 @@ function renderActiveList(list) {
           </div>
         </div>
         <div class="row" style="gap:6px;flex-shrink:0">
+          ${r.kind !== "pet_video" && r.kind !== "custom_head" ? `<button class="btn btn-sm" onclick="window.CompareSlider&&CompareSlider.openModal({title:'↔️ 换肤效果对比 · #${esc(r.target_pid)} ${esc(r.target_name || "")}',beforeUrl:'/api/pet_thumb/${esc(r.target_pid)}?orig=1&size=512',afterUrl:'${r.live === false && r.kind === "swap" && r.skin_pid ? "/api/pet_thumb/" + esc(r.skin_pid) + "?size=512" : "/api/pet_thumb/" + esc(r.target_pid) + "?live=1&size=512"}',beforeLabel:'官方原版 #${esc(r.target_pid)} ${esc(r.target_name || "")}',afterLabel:'当前外观 · ${esc(r.skin_name || r.skin_pid || "已换肤")}'})" title="左右拖动滑块对比官方原版与当前换肤外观">↔️ 对比</button>` : ""}
           ${r.kind === "pet_video" ? "" : `<button class="btn btn-sm" style="background:rgba(59,130,246,0.14);color:#60a5fa;border-color:rgba(59,130,246,0.35)" onclick="openActiveAvatarCrop('${esc(r.target_pid)}','${esc(r.target_name || "")}')">🖼️ 改头像</button>`}
           ${r.kind === "pet_video" ? "" : `<button class="btn btn-sm btn-teal" onclick="reloadOnePet('${esc(r.target_pid)}')">🔄 重载</button>`}
           <button class="btn btn-sm btn-danger" onclick="${restoreCall}">还原此项</button>
@@ -4714,7 +4858,9 @@ function renderCatalog() {
   } else {
     grid.innerHTML = CATALOG_ITEMS.map(p => {
       let avaHtml = "";
-      if (p.avatar_kind === "no_anim") {
+      if (p.is_ui_flypet && !p.has_model) {
+        avaHtml = `<img src="/api/avatar_dressup/preview?kind=fly_icon&id=${encodeURIComponent(p.id)}" class="thumb-contain" loading="lazy" onerror="this.style.display='none';this.parentNode.textContent='#${esc(p.id)}'" />`;
+      } else if (p.avatar_kind === "no_anim") {
         avaHtml = `<span style="font-size:10px;color:var(--text-muted)">无演出</span>`;
       } else if (p.avatar_src) {
         avaHtml = `<img src="${esc(p.avatar_src)}" class="${p.avatar_kind === "model_thumb" ? "thumb-contain" : ""}" loading="lazy" onerror="this.style.display='none';this.parentNode.textContent='#${esc(p.id)}'" />`;
@@ -4798,11 +4944,15 @@ function renderCatalog() {
             ${noteHtml}
           </div>
         </div>
+        ${(p.is_ui_flypet && !p.has_model) ? `
+        <div class="pet-card-acts" style="grid-template-columns:1fr">
+          <button class="btn btn-sm btn-teal" style="justify-content:center" onclick="V2Studio.jumpToFlyMount('${esc(p.id)}','${esc(p.name)}')" title="此编号为赛尔飞行坐骑/座驾，点击直达「赛尔装扮 & 坐骑」工坊换肤或改贴图">🛸 前往「赛尔装扮 · 飞行坐骑」换肤 →</button>
+        </div>` : `
         <div class="pet-card-acts" style="grid-template-columns:1fr auto 1fr">
           <button class="btn btn-sm" style="justify-content:center" title="设为被替换的目标精灵" onclick="pickForSlot('target','${esc(p.id)}','${esc(p.name)}',false)">设为目标</button>
           <button class="btn btn-sm" style="justify-content:center;padding:5px 7px" title="追加到批量目标列表（可多选同时换同一个皮肤）" onclick="pickForSlot('target','${esc(p.id)}','${esc(p.name)}',true)">+多选</button>
           <button class="btn btn-sm btn-primary" style="justify-content:center" title="设为要换上的皮肤外观" onclick="pickForSlot('skin','${esc(p.id)}','${esc(p.name)}')">设为皮肤</button>
-        </div>
+        </div>`}
         ${subActsHtml}
       </div>`;
     }).join("");
@@ -5116,6 +5266,8 @@ function renderPartsMeta() {
   document.getElementById("cnt-pt-mod").textContent = modCnt;
   document.getElementById("cnt-pt-all").textContent = parts.length;
   document.getElementById("btn-open-parts").style.display = "inline-flex";
+  if (document.getElementById("btn-pt-refmap")) document.getElementById("btn-pt-refmap").style.display = "inline-flex";
+  if (document.getElementById("btn-pt-hotreload")) document.getElementById("btn-pt-hotreload").style.display = "inline-flex";
   document.getElementById("btn-refresh-parts").style.display = "inline-flex";
   document.getElementById("btn-preview-parts-anim").style.display = "inline-flex";
   document.getElementById("pt-toolbar").style.display = "flex";
@@ -5273,7 +5425,7 @@ function getAnimAtlasMaxDim() {
   return gpuCap;
 }
 
-// Spine 4.0 WebGL Player for SkillTimeline pets (e.g. #1400871 / #2900871 / #4000 / #1400837)
+// Spine 4.0 WebGL Player for SkillTimeline pets (supports dual/companion Spine skeletons e.g. Shenliu #1400901 + 3-starter summons!)
 const PET_SPINE = {
   gl: null,
   canvas: null,
@@ -5285,6 +5437,10 @@ const PET_SPINE = {
   skeletonData: null,
   skeleton: null,
   state: null,
+  companions: {}, // id -> { atlas, skeletonData, skeleton, state, bundleName }
+  activeCompanionId: null,
+  curSpec: null,
+  curTime: 0,
   placeholderTex: null,
   curAnim: "",
   curDuration: 1.0,
@@ -5323,19 +5479,28 @@ const PET_SPINE = {
     };
   },
 
-  _disposeAtlas() {
-    if (!this.atlas) return;
-    for (const p of this.atlas.pages) {
+  _disposeOneAtlas(atlas) {
+    if (!atlas) return;
+    for (const p of atlas.pages) {
       if (p.texture && p.texture !== this.placeholderTex && !p.texture.__isPlaceholder) {
         try { p.texture.dispose(); } catch (_) {}
       }
     }
-    this.atlas = null;
   },
 
-  _refreshMeshUVsForPage(pageName) {
-    if (!this.skeletonData) return;
-    for (const skin of this.skeletonData.skins) {
+  _disposeAtlas() {
+    this._disposeOneAtlas(this.atlas);
+    this.atlas = null;
+    for (const k of Object.keys(this.companions || {})) {
+      this._disposeOneAtlas(this.companions[k]?.atlas);
+    }
+    this.companions = {};
+    this.activeCompanionId = null;
+  },
+
+  _refreshMeshUVsForSkeletonData(skData, pageName) {
+    if (!skData) return;
+    for (const skin of skData.skins) {
       for (const entry of skin.getAttachments()) {
         const att = entry.attachment;
         if (att && att instanceof spine.MeshAttachment && att.region && att.region.page && att.region.page.name === pageName) {
@@ -5345,52 +5510,11 @@ const PET_SPINE = {
     }
   },
 
-  recomputeBounds() {
-    if (!this.skeleton) return;
-    const tmp = new Float32Array(2048);
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const slot of this.skeleton.drawOrder) {
-      if (!slot.bone.active || slot.color.a <= 0.01) continue;
-      const att = slot.getAttachment();
-      if (!att) continue;
-      if (att instanceof spine.RegionAttachment) {
-        att.computeWorldVertices(slot.bone, tmp, 0, 2);
-        for (let i = 0; i < 8; i += 2) {
-          const x = tmp[i], y = tmp[i + 1];
-          if (x < minX) minX = x; if (x > maxX) maxX = x;
-          if (y < minY) minY = y; if (y > maxY) maxY = y;
-        }
-      } else if (att instanceof spine.MeshAttachment) {
-        const need = att.worldVerticesLength;
-        const buf = need > tmp.length ? new Float32Array(need) : tmp;
-        att.computeWorldVertices(slot, 0, need, buf, 0, 2);
-        for (let i = 0; i < need; i += 2) {
-          const x = buf[i], y = buf[i + 1];
-          if (x < minX) minX = x; if (x > maxX) maxX = x;
-          if (y < minY) minY = y; if (y > maxY) maxY = y;
-        }
-      }
-    }
-    if (isFinite(minX) && maxX > minX + 1 && maxY > minY + 1) {
-      this.bounds = {
-        x: (minX + maxX) * 0.5,
-        y: (minY + maxY) * 0.5,
-        w: Math.max(maxX - minX, 60),
-        h: Math.max(maxY - minY, 60),
-      };
-    } else {
-      this.bounds = { x: 0, y: 200, w: 400, h: 400 };
-    }
-  },
-
-  async load(data, mode) {
-    if (!this.initGL()) throw new Error("当前浏览器环境不支持 WebGL Spine 4.0 渲染");
-    const seq = ++this.loadSeq;
-    this._disposeAtlas();
-    const rawStr = atob(data.skel_b64);
+  _buildSkeletonInstance(skelB64, atlasText) {
+    const rawStr = atob(skelB64);
     const bytes = new Uint8Array(rawStr.length);
     for (let i = 0; i < rawStr.length; i++) bytes[i] = rawStr.charCodeAt(i);
-    const atlas = new spine.TextureAtlas(data.atlas_text);
+    const atlas = new spine.TextureAtlas(atlasText);
     for (const reg of atlas.regions) {
       if (reg.degrees === 270 && reg.page && reg.page.width > 0 && reg.page.height > 0) {
         reg.u2 = (reg.x + reg.height) / reg.page.width;
@@ -5400,27 +5524,80 @@ const PET_SPINE = {
     for (const page of atlas.pages) page.setTexture(this._makeSizedPlaceholder(page));
     const bin = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(atlas));
     const skData = bin.readSkeletonData(bytes);
-    this.atlas = atlas;
-    this.skeletonData = skData;
-    this.skeleton = new spine.Skeleton(skData);
+    const skeleton = new spine.Skeleton(skData);
     const sd = new spine.AnimationStateData(skData);
-    sd.defaultMix = 0.1;
-    this.state = new spine.AnimationState(sd);
+    sd.defaultMix = 0.08;
+    const state = new spine.AnimationState(sd);
+    return { atlas, skeletonData: skData, skeleton, state };
+  },
 
-    const anims = skData.animations.map(a => a.name);
-    const pick = anims.includes("await") ? "await" : (anims.includes("standby") ? "standby" : (anims.includes("idle") ? "idle" : (anims[0] || "")));
-    this.setAnim(pick);
+  _measureSkeletonBounds(skeleton, acc) {
+    if (!skeleton) return;
+    const tmp = new Float32Array(2048);
+    for (const slot of skeleton.drawOrder) {
+      if (!slot.bone.active || slot.color.a <= 0.01) continue;
+      const att = slot.getAttachment();
+      if (!att) continue;
+      if (att instanceof spine.RegionAttachment) {
+        att.computeWorldVertices(slot.bone, tmp, 0, 2);
+        for (let i = 0; i < 8; i += 2) {
+          const x = tmp[i], y = tmp[i + 1];
+          if (x < acc.minX) acc.minX = x; if (x > acc.maxX) acc.maxX = x;
+          if (y < acc.minY) acc.minY = y; if (y > acc.maxY) acc.maxY = y;
+        }
+      } else if (att instanceof spine.MeshAttachment) {
+        const need = att.worldVerticesLength;
+        const buf = need > tmp.length ? new Float32Array(need) : tmp;
+        att.computeWorldVertices(slot, 0, need, buf, 0, 2);
+        for (let i = 0; i < need; i += 2) {
+          const x = buf[i], y = buf[i + 1];
+          if (x < acc.minX) acc.minX = x; if (x > acc.maxX) acc.maxX = x;
+          if (y < acc.minY) acc.minY = y; if (y > acc.maxY) acc.maxY = y;
+        }
+      }
+    }
+  },
 
-    const pages = data.pages || atlas.pages.map(p => p.name);
-    const bust = Date.now();
-    await Promise.all(pages.map(pn => new Promise(resolve => {
+  recomputeBounds(singlePoseOnly = false) {
+    if (!this.skeleton) return;
+    const acc = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    const comp = this.activeCompanionId ? this.companions[this.activeCompanionId] : null;
+    if (singlePoseOnly || !comp) {
+      this._measureSkeletonBounds(this.skeleton, acc);
+      if (comp && comp.skeleton) this._measureSkeletonBounds(comp.skeleton, acc);
+    } else {
+      // Sample across the whole combo timeline so summons appearing mid-clip never get clipped!
+      const savedT = this.curTime || 0;
+      const dur = Math.max(0.1, this.curDuration || 1.0);
+      const samples = 10;
+      for (let i = 0; i <= samples; i++) {
+        this._applyAtTime((i / samples) * dur);
+        this._measureSkeletonBounds(this.skeleton, acc);
+        if (comp.skeleton) this._measureSkeletonBounds(comp.skeleton, acc);
+      }
+      this._applyAtTime(savedT);
+    }
+    if (isFinite(acc.minX) && acc.maxX > acc.minX + 1 && acc.maxY > acc.minY + 1) {
+      this.bounds = {
+        x: (acc.minX + acc.maxX) * 0.5,
+        y: (acc.minY + acc.maxY) * 0.5,
+        w: Math.max(acc.maxX - acc.minX, 60),
+        h: Math.max(acc.maxY - acc.minY, 60),
+      };
+    } else {
+      this.bounds = { x: 0, y: 200, w: 400, h: 400 };
+    }
+  },
+
+  async _loadAtlasPages(inst, pid, pages, mode, bundleName, seq, bust) {
+    await Promise.all((pages || []).map(pn => new Promise(resolve => {
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => {
         if (seq !== this.loadSeq) return resolve();
         try {
-          if (this.atlas) {
-            const page = this.atlas.pages.find(p => p.name === pn);
+          if (inst.atlas) {
+            const page = inst.atlas.pages.find(p => p.name === pn);
             if (page) {
               const canMip = ((img.naturalWidth & (img.naturalWidth - 1)) === 0) && ((img.naturalHeight & (img.naturalHeight - 1)) === 0);
               const tex = new spine.GLTexture(this.gl, img, canMip);
@@ -5432,41 +5609,207 @@ const PET_SPINE = {
               if (window.PetAnimHD && window.PetAnimHD.boostSpineTexture) {
                 window.PetAnimHD.boostSpineTexture(this.gl, tex, img);
               }
-              this._refreshMeshUVsForPage(pn);
+              this._refreshMeshUVsForSkeletonData(inst.skeletonData, pn);
             }
           }
         } catch (e) { console.warn("PET_SPINE tex err", pn, e); }
         resolve();
       };
       img.onerror = () => resolve();
-      img.src = `/api/pet_spine_tex/${encodeURIComponent(data.pid)}/${encodeURIComponent(pn)}?mode=${encodeURIComponent(mode)}&v=${bust}`;
+      const bq = bundleName ? `&bundle=${encodeURIComponent(bundleName)}` : "";
+      img.src = `/api/pet_spine_tex/${encodeURIComponent(pid)}/${encodeURIComponent(pn)}?mode=${encodeURIComponent(mode)}${bq}&v=${bust}`;
     })));
+  },
+
+  async load(data, mode) {
+    if (!this.initGL()) throw new Error("当前浏览器环境不支持 WebGL Spine 4.0 渲染");
+    const seq = ++this.loadSeq;
+    this._disposeAtlas();
+    const mainInst = this._buildSkeletonInstance(data.skel_b64, data.atlas_text);
+    this.atlas = mainInst.atlas;
+    this.skeletonData = mainInst.skeletonData;
+    this.skeleton = mainInst.skeleton;
+    this.state = mainInst.state;
+
+    // Build companion skeletons (e.g. 1400901_base 3-starter summon Spine)
+    const compList = data.companion_spines || [];
+    for (const c of compList) {
+      try {
+        const cInst = this._buildSkeletonInstance(c.skel_b64, c.atlas_text);
+        cInst.bundleName = c.bundle_name;
+        cInst.pages = c.pages || cInst.atlas.pages.map(p => p.name);
+        this.companions[c.id] = cInst;
+      } catch (e) {
+        console.warn("PET_SPINE companion err", c.id, e);
+      }
+    }
+
+    const anims = data.animations || [];
+    const pickObj = anims.find(a => ["await", "standby", "idle"].includes(String(a.name || "").toLowerCase())) || anims[0];
+    if (pickObj) this.setAnimSpec(pickObj);
+
+    const pages = data.pages || this.atlas.pages.map(p => p.name);
+    const bust = Date.now();
+    const tasks = [this._loadAtlasPages(mainInst, data.pid, pages, mode, "", seq, bust)];
+    for (const c of compList) {
+      const cInst = this.companions[c.id];
+      if (cInst) tasks.push(this._loadAtlasPages(cInst, data.pid, cInst.pages, mode, c.bundle_name, seq, bust));
+    }
+    await Promise.all(tasks);
     if (seq !== this.loadSeq) return;
     this.recomputeBounds();
     this.render();
   },
 
-  setAnim(name) {
-    if (!this.state || !this.skeletonData || !name) return;
-    const animObj = this.skeletonData.findAnimation(name);
-    if (!animObj) return;
-    this.curAnim = name;
-    this.curDuration = Math.max(0.05, animObj.duration || 1.0);
-    this.state.setAnimation(0, name, true);
+  _resetTracksForSpec() {
+    const spec = this.curSpec;
+    if (!spec || !this.skeleton || !this.state) return;
+    this.curTime = 0;
+    this.skeleton.setToSetupPose();
+    this.state.clearTracks();
+    const mName = spec.main_anim || spec.name;
+    const mAnim = mName ? this.skeletonData.findAnimation(mName) : null;
+    if (mAnim) {
+      const tr = this.state.setAnimation(0, mName, !spec.main_after);
+      tr.mixDuration = 0;
+      if (spec.main_after && this.skeletonData.findAnimation(spec.main_after)) {
+        const tr2 = this.state.addAnimation(0, spec.main_after, true, 0);
+        tr2.mixDuration = 0.08;
+      }
+    }
     this.state.apply(this.skeleton);
     this.skeleton.updateWorldTransform();
-    this.recomputeBounds();
+
+    if (spec.companion_id && spec.companion_anim && this.companions[spec.companion_id]) {
+      const comp = this.companions[spec.companion_id];
+      comp.skeleton.setToSetupPose();
+      comp.state.clearTracks();
+      if (comp.skeletonData.findAnimation(spec.companion_anim)) {
+        const ctr = comp.state.setAnimation(0, spec.companion_anim, true);
+        ctr.mixDuration = 0;
+        comp.state.apply(comp.skeleton);
+        comp.skeleton.updateWorldTransform();
+      }
+    }
+  },
+
+  _applyAtTime(t) {
+    const spec = this.curSpec;
+    if (!spec || !this.skeleton || !this.state) return;
+    const dur = Math.max(0.05, this.curDuration || 1.0);
+    const tt = ((t % dur) + dur) % dur;
+    this.curTime = tt;
+
+    // Exact random-access pose (used only for scrubbing / bounds sampling / GIF export)
+    this.skeleton.setToSetupPose();
+    this.state.clearTracks();
+    const mName = spec.main_anim || spec.name;
+    const mAnim = mName ? this.skeletonData.findAnimation(mName) : null;
+    const mDur = mAnim ? Math.max(0.05, mAnim.duration || 0.05) : dur;
+    if (spec.main_after && tt >= mDur && this.skeletonData.findAnimation(spec.main_after)) {
+      const tr = this.state.setAnimation(0, spec.main_after, true);
+      tr.mixDuration = 0;
+      tr.trackTime = tt - mDur;
+    } else if (mAnim) {
+      const tr = this.state.setAnimation(0, mName, !spec.main_after);
+      tr.mixDuration = 0;
+      tr.trackTime = tt;
+    }
+    this.state.apply(this.skeleton);
+    this.skeleton.updateWorldTransform();
+
+    if (spec.companion_id && spec.companion_anim && this.companions[spec.companion_id]) {
+      const comp = this.companions[spec.companion_id];
+      comp.skeleton.setToSetupPose();
+      comp.state.clearTracks();
+      const cAnim = comp.skeletonData.findAnimation(spec.companion_anim);
+      if (cAnim) {
+        const ctr = comp.state.setAnimation(0, spec.companion_anim, true);
+        ctr.mixDuration = 0;
+        ctr.trackTime = tt;
+        comp.state.apply(comp.skeleton);
+        comp.skeleton.updateWorldTransform();
+      }
+    }
+  },
+
+  setAnimSpec(spec) {
+    if (!this.state || !this.skeletonData || !spec) return;
+    const sObj = typeof spec === "string" ? { name: spec, main_anim: spec } : spec;
+    const mName = sObj.main_anim || sObj.name;
+    const mAnim = mName ? this.skeletonData.findAnimation(mName) : null;
+    let maxDur = mAnim ? Math.max(0.05, mAnim.duration || 0.05) : 0.05;
+
+    this.activeCompanionId = null;
+    if (sObj.companion_id && sObj.companion_anim && this.companions[sObj.companion_id]) {
+      const comp = this.companions[sObj.companion_id];
+      const cAnim = comp.skeletonData.findAnimation(sObj.companion_anim);
+      if (cAnim) {
+        this.activeCompanionId = sObj.companion_id;
+        maxDur = Math.max(maxDur, cAnim.duration || 0.05);
+      }
+    }
+    this.curSpec = sObj;
+    this.curAnim = sObj.name || mName;
+    this.curDuration = Math.max(0.05, maxDur);
+    this._resetTracksForSpec();
+    this.recomputeBounds(false);
+    this._resetTracksForSpec();
     this.render();
   },
 
-  seekRatio(ratio) {
-    if (!this.state) return;
-    const tr = this.state.getCurrent(0);
-    if (!tr) return;
-    tr.trackTime = Math.max(0, Math.min(1, ratio)) * this.curDuration;
+  setAnim(name) {
+    this.setAnimSpec({ name, main_anim: name });
+  },
+
+  getCurTime() {
+    return this.curTime || 0;
+  },
+
+  update(dt) {
+    if (!this.curSpec || !this.skeleton || !this.state) return;
+    const dur = Math.max(0.05, this.curDuration || 1.0);
+    const nextT = (this.curTime || 0) + dt;
+    if (this.curSpec.main_after && nextT >= dur) {
+      // Loop cleanly back to 0 so main skeleton + companion stay in exact phase without per-frame GC!
+      this._resetTracksForSpec();
+      const rem = nextT % dur;
+      if (rem > 0.0001) {
+        this.curTime = rem;
+        this.state.update(rem);
+        this.state.apply(this.skeleton);
+        this.skeleton.updateWorldTransform();
+        const comp = this.activeCompanionId ? this.companions[this.activeCompanionId] : null;
+        if (comp) {
+          comp.state.update(rem);
+          comp.state.apply(comp.skeleton);
+          comp.skeleton.updateWorldTransform();
+        }
+      }
+      return;
+    }
+    this.curTime = nextT % dur;
+    // Fast zero-allocation incremental Spine update (60 FPS smooth!)
+    this.state.update(dt);
     this.state.apply(this.skeleton);
     this.skeleton.updateWorldTransform();
-    this.render();
+    const comp = this.activeCompanionId ? this.companions[this.activeCompanionId] : null;
+    if (comp) {
+      comp.state.update(dt);
+      comp.state.apply(comp.skeleton);
+      comp.skeleton.updateWorldTransform();
+    }
+  },
+
+  seekTime(t, doRender = true) {
+    this._applyAtTime(t);
+    if (doRender) this.render();
+  },
+
+  seekRatio(ratio) {
+    if (!this.curSpec) return;
+    const t = Math.max(0, Math.min(1, ratio)) * Math.max(0.05, this.curDuration || 1.0);
+    this.seekTime(t, true);
   },
 
   render() {
@@ -5491,6 +5834,9 @@ const PET_SPINE = {
     this.shader.setUniform4x4f(spine.Shader.MVP_MATRIX, this.mvp.values);
     this.batcher.begin(this.shader);
     this.renderer.draw(this.batcher, this.skeleton);
+    if (this.activeCompanionId && this.companions[this.activeCompanionId]?.skeleton) {
+      this.renderer.draw(this.batcher, this.companions[this.activeCompanionId].skeleton);
+    }
     this.batcher.end();
     this.shader.unbind();
   }
@@ -5549,6 +5895,30 @@ function onAnimQualityChange() {
 function exportCurrentPetGif() {
   if (!window.PetAnimHD) return toast("导出模块未就绪", true);
   return window.PetAnimHD.exportGif({
+    animState: ANIM_STATE,
+    petSpine: PET_SPINE,
+    ftGL: PET_FT_GL,
+    nameMap: NAME_MAP,
+    api,
+    toast,
+  });
+}
+
+function exportCurrentPetWebp() {
+  if (!window.PetAnimHD) return toast("导出模块未就绪", true);
+  return window.PetAnimHD.exportWebp({
+    animState: ANIM_STATE,
+    petSpine: PET_SPINE,
+    ftGL: PET_FT_GL,
+    nameMap: NAME_MAP,
+    api,
+    toast,
+  });
+}
+
+function exportCurrentPetPngZip() {
+  if (!window.PetAnimHD) return toast("导出模块未就绪", true);
+  return window.PetAnimHD.exportPngZip({
     animState: ANIM_STATE,
     petSpine: PET_SPINE,
     ftGL: PET_FT_GL,
@@ -5858,7 +6228,7 @@ function selectAnimSeq(idx) {
   const slider = document.getElementById("anim-frame-slider");
   if (ANIM_STATE.kind === "SPINE4") {
     const a = (ANIM_STATE.data.animations || [])[idx];
-    if (a) PET_SPINE.setAnim(a.name);
+    if (a) PET_SPINE.setAnimSpec(a);
     slider.max = 100;
     slider.value = 0;
     renderAnimSeqTabs();
@@ -5920,9 +6290,7 @@ function startAnimLoop() {
     ANIM_STATE.lastTs = ts;
     if (ANIM_STATE.data && ANIM_STATE.kind === "SPINE4" && PET_SPINE.state) {
       if (ANIM_STATE.playing) {
-        PET_SPINE.state.update(dt * ANIM_STATE.speed);
-        PET_SPINE.state.apply(PET_SPINE.skeleton);
-        PET_SPINE.skeleton.updateWorldTransform();
+        PET_SPINE.update(dt * ANIM_STATE.speed);
       }
       drawAnimFrame();
     } else if (ANIM_STATE.data && ANIM_STATE.atlasImg) {
@@ -5940,17 +6308,25 @@ function startAnimLoop() {
 function drawAnimFrame() {
   if (ANIM_STATE.kind === "SPINE4" && ANIM_STATE.data && PET_SPINE.skeleton) {
     PET_SPINE.render();
-    const tr = PET_SPINE.state && PET_SPINE.state.getCurrent(0);
     const dur = Math.max(0.05, PET_SPINE.curDuration || 1.0);
-    const curT = tr ? (tr.trackTime % dur) : 0;
+    const curT = PET_SPINE.getCurTime() % dur;
     const pct = Math.min(100, Math.round((curT / dur) * 100));
-    document.getElementById("anim-frame-slider").value = pct;
-    document.getElementById("anim-frame-label").textContent = `${curT.toFixed(2)}s / ${dur.toFixed(2)}s`;
+    const sl = document.getElementById("anim-frame-slider");
+    if (sl && Number(sl.value) !== pct) sl.value = pct;
+    const lblText = `${curT.toFixed(2)}s / ${dur.toFixed(2)}s`;
+    if (ANIM_STATE._lastFrameLabel !== lblText) {
+      ANIM_STATE._lastFrameLabel = lblText;
+      document.getElementById("anim-frame-label").textContent = lblText;
+    }
     const pname = NAME_MAP[ANIM_STATE.data.pid] || ("#" + ANIM_STATE.data.pid);
     const aObj = (ANIM_STATE.data.animations || [])[ANIM_STATE.seqIdx];
     const rScale = getAnimRenderScale();
-    document.getElementById("anim-hud").textContent =
-      `${pname} (#${ANIM_STATE.data.pid}) · Spine 4.0·Mipmap·${rScale.toFixed(1)}x · ${aObj ? aObj.label : PET_SPINE.curAnim} · 缩放 ${Math.round(ANIM_STATE.zoom * 100)}%`;
+    const compTag = PET_SPINE.activeCompanionId ? " · 双骨架合体" : "";
+    const hudText = `${pname} (#${ANIM_STATE.data.pid}) · Spine 4.0·Mipmap·${rScale.toFixed(1)}x${compTag} · ${aObj ? aObj.label : PET_SPINE.curAnim} · 缩放 ${Math.round(ANIM_STATE.zoom * 100)}%`;
+    if (ANIM_STATE._lastHudText !== hudText) {
+      ANIM_STATE._lastHudText = hudText;
+      document.getElementById("anim-hud").textContent = hudText;
+    }
     return;
   }
 
@@ -6322,8 +6698,8 @@ async function restorePetVideo(pid, fromPreview = false) {
       const data = await api("pet_anim_data", { pid: String(pid) });
       updateAnimVideoPanel(pid, data.video);
     } else {
-      const g = document.getElementById("pet-video-grid");
-      if (g && g.closest(".subpanel.active")) await loadPetVideos();
+      const pvPage = document.getElementById("page-petvideos");
+      if (pvPage && pvPage.classList.contains("active")) await loadPetVideos();
     }
   } catch (e) { toast(e.message, true); }
   pollLogs();
@@ -6438,9 +6814,14 @@ async function syncAllInactive(onlyInactive = true, isStartup = false) {
       toast(`检测到 ${r.inactive_found} 项换肤未生效，请关闭游戏后点「⚡ 一键重施全部」重载！`, true);
       return;
     }
-    const total = (r.reloaded_pets || 0) + (r.reloaded_extra || 0);
+    const extraUiTotal = (r.reloaded_skill_fx || 0) + (r.reloaded_media_ui || 0) + (r.reloaded_mintmarks || 0) + (r.reloaded_profile_art || 0) + (r.reloaded_battle_result || 0);
+    const total = (r.reloaded_pets || 0) + (r.reloaded_extra || 0) + extraUiTotal;
     if (total > 0) {
-      toast(`已自动重载 ${r.reloaded_pets || 0} 项精灵 + ${r.reloaded_extra || 0} 项苏摩/群星牌换肤，全部生效！`);
+      const parts = [];
+      if (r.reloaded_pets) parts.push(`${r.reloaded_pets} 项精灵`);
+      if (r.reloaded_extra) parts.push(`${r.reloaded_extra} 项苏摩/群星牌`);
+      if (extraUiTotal) parts.push(`${extraUiTotal} 项影音/界面/刻印/大招`);
+      toast(`已自动重载 ${parts.join(" + ")}，全部生效！`);
     } else if (!isStartup) {
       toast("检测完成：全部已生效换肤状态完好，无需重载！");
     }
@@ -6600,6 +6981,7 @@ async function loadBuiltinSkins() {
             <div style="font-size:12px;color:var(--text-sec);line-height:1.5">${esc(sk.desc)}</div>
             <div class="builtin-actions">
               <button class="btn btn-sm" style="justify-content:center" onclick="previewBuiltinSkinAnim('${esc(sk.pid)}','${esc(sk.id)}','${esc(sk.title)}')">🎬 试看动画</button>
+              <button class="btn btn-sm" style="justify-content:center" onclick="window.CompareSlider&&CompareSlider.openModal({title:'↔️ 作者自制皮对比 · ${esc(sk.title)}',beforeUrl:'/api/pet_thumb/${esc(sk.pid)}?orig=1&size=512',afterUrl:'/api/builtin_img/${encodeURIComponent(sk.id)}/preview.png',beforeLabel:'官方原版 #${esc(sk.pid)} ${esc(sk.pet_name)}',afterLabel:'${esc(sk.title)}'})" title="左右滑块对比官方原版与自制皮肤">↔️ 对比原版</button>
               <button class="btn btn-sm btn-primary" style="justify-content:center" id="btn-apply-builtin-${esc(sk.id)}" onclick="applyBuiltinSkin('${esc(sk.id)}','${esc(sk.title)}')">✨ 一键生效进游戏</button>
             </div>
           </div>
@@ -7651,7 +8033,14 @@ async function repairAllHeadBundles() {
   }
   // Auto-detect & silently reapply any inactive swaps (e.g. after game weekly update) when game is not running
   if (STATE && STATE.game_root_valid && STATE.auto_reapply_on_startup !== false) {
-    const hasTracked = (STATE.active_swaps || []).length > 0 || (STATE.extra_swaps || []).length > 0 || (STATE.swap_plan || []).length > 0;
+    const hasTracked =
+      (STATE.active_swaps || []).length > 0 ||
+      (STATE.extra_swaps || []).length > 0 ||
+      (STATE.swap_plan || []).length > 0 ||
+      (STATE.media_ui_entries || []).length > 0 ||
+      (STATE.skill_fx_entries || []).length > 0 ||
+      (STATE.mintmark_entries || []).length > 0 ||
+      (STATE.profile_art_entries || []).length > 0;
     if (hasTracked) {
       await syncAllInactive(true, true);
     }
@@ -8225,6 +8614,7 @@ async function repairAllHeadBundles() {
       });
     },
     async openDetail(key) {
+      this._activeDetailKey = key;
       const modal = document.getElementById("replay-detail-modal");
       const titleEl = document.getElementById("replay-detail-title");
       const subEl = document.getElementById("replay-detail-sub");
@@ -8585,7 +8975,7 @@ async function repairAllHeadBundles() {
         if (!confirm(summaryTxt)) return;
         if (st) st.textContent = `⏳ 正在批量应用主题包「${info.name}」...`;
         const res = await api("theme_pack_apply", { pack_path: picked.path });
-        if (res.state) applyState(res.state);
+        if (res.state) renderState(res.state);
         const msg = res.result?.message || "主题包已应用！";
         if (st) st.textContent = "✅ " + msg;
         toast(msg);
@@ -8606,5 +8996,7 @@ async function repairAllHeadBundles() {
 <script src="/static/tier2_studio.js"></script>
 <script src="/static/profile_radar_studio.js"></script>
 <script src="/static/battle_result_studio.js"></script>
+<script src="/static/compare_slider.js"></script>
+<script src="/static/v2_studios.js"></script>
 </body>
 </html>

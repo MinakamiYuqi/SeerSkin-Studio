@@ -252,8 +252,13 @@ def _load_combat_meta_db(game_root: str) -> Dict[str, Any]:
                         natures[int(nid)] = {"name": nname.strip(), "desc": des2.strip()}
             elif nm == "suit":
                 buf = _text_asset_payload(o)
-                if len(buf) > 6:
+                if len(buf) > 10:
                     sp = 2
+                    if buf[0] == 1 and buf[1] != 1:
+                        # Handle root u16-prefixed text added in 2026-12-31 suit.bytes
+                        rlen = struct.unpack_from("<H", buf, 1)[0]
+                        if 3 + rlen + 5 <= len(buf) and buf[3 + rlen] == 1:
+                            sp = 3 + rlen + 1
                     scnt = struct.unpack_from("<I", buf, sp)[0]
                     sp += 4
                     for _ in range(min(scnt, 5000)):

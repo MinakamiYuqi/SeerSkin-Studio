@@ -638,6 +638,13 @@ def parse_config_bundle_bytes(bundle_bytes: bytes, ver: str = "") -> Dict[str, A
     monsters = _safe(parse_monsters_stats, raws.get("monsters", b""), skill_types, default={})
     moves_raw = _safe(parse_moves_full, raws.get("moves", b""), default={})
 
+    # Count move references for each skill_effect id so blank/placeholder entries can be explained accurately
+    eff_ref_moves: Dict[int, List[Tuple[int, str]]] = {}
+    for mid, mv in moves_raw.items():
+        mname = str(mv.get("name") or "")
+        for eid in set((mv.get("se") or []) + (mv.get("fse") or [])):
+            eff_ref_moves.setdefault(int(eid), []).append((int(mid), mname))
+
     # Merge skill_effect + effectInfo into unified effect template dict
     merged_effects: Dict[str, Dict[str, Any]] = {}
     all_eids = sorted(set(skill_effects.keys()) | set(effect_infos.keys()))
@@ -647,6 +654,9 @@ def parse_config_bundle_bytes(bundle_bytes: bytes, ver: str = "") -> Dict[str, A
         rich = ei.get("rich") or ""
         plain_src = se.get("desc") or ei.get("plain") or ""
         plain_clean, html_clean = rich_to_plain_and_html(rich or plain_src)
+        refs = eff_ref_moves.get(int(eid)) or []
+        test_only = bool(refs) and all(("测试" in nm or mid >= 40000) for mid, nm in refs)
+        sample_ref = f"#{refs[0][0]} {refs[0][1]}" if refs else ""
         merged_effects[str(eid)] = {
             "id": int(eid),
             "tag": se.get("tag") or "",
@@ -655,6 +665,9 @@ def parse_config_bundle_bytes(bundle_bytes: bytes, ver: str = "") -> Dict[str, A
             "rich": rich,
             "html": html_clean,
             "param_arr": ei.get("param_arr") or [],
+            "ref_count": len(refs),
+            "test_only": test_only,
+            "sample_ref": sample_ref,
         }
 
     # Build moves with pre-rendered effects
@@ -843,6 +856,26 @@ def load_config_snapshot(game_root: str, data_root: str, ver: str) -> Dict[str, 
     if meta.get("gz_path") and os.path.isfile(meta["gz_path"]):
         with gzip.open(meta["gz_path"], "rt", encoding="utf-8") as f:
             snap = json.load(f)
+        # Backfill ref_count / test_only / sample_ref for older cached gz snapshots on the fly
+        se_map = snap.get("skill_effects") or {}
+        if se_map and "ref_count" not in next(iter(se_map.values())):
+            ref_moves: Dict[str, List[Tuple[int, str]]] = {}
+            for mv in (snap.get("moves") or {}).values():
+                mid = int(mv.get("id") or 0)
+                mname = str(mv.get("name") or "")
+                seen_e: set = set()
+                for eid in (mv.get("se") or []):
+                    seen_e.add(str(eid))
+                for ef in (mv.get("effects") or []):
+                    if ef.get("eid") is not None:
+                        seen_e.add(str(ef["eid"]))
+                for ek in seen_e:
+                    ref_moves.setdefault(ek, []).append((mid, mname))
+            for ek, item in se_map.items():
+                refs = ref_moves.get(str(ek)) or []
+                item["ref_count"] = len(refs)
+                item["test_only"] = bool(refs) and all(("测试" in nm or mid >= 40000) for mid, nm in refs)
+                item["sample_ref"] = f"#{refs[0][0]} {refs[0][1]}" if refs else ""
     elif meta.get("bundle_path") and os.path.isfile(meta["bundle_path"]):
         with open(meta["bundle_path"], "rb") as f:
             snap = parse_config_bundle_bytes(f.read(), ver=ver)

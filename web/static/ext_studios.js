@@ -747,42 +747,71 @@
     if (!vBox || !iBox) return;
     try {
       const data = await api("media_startup_overview", {});
-      vBox.innerHTML = (data.videos || [])
-        .map((v) => {
-          // Only pre-check the live weekly login cover (`welcome_loop`) by default so users never accidentally overwrite Peak Jihad or fallback slots!
-          const chk = v.id === "welcome_loop" ? "checked" : "";
-          return `
-          <div class="row" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:9px;background:var(--bg);border:1px solid var(--border);gap:10px;flex-wrap:nowrap">
+      const vids = data.videos || [];
+      const imgs = data.images || [];
+      const overwrittenVids = vids.filter((v) => v.modified && v.live === false);
+      const reloadableIds = overwrittenVids.filter((v) => v.can_reload).map((v) => v.entry_id);
+      const bannerHtml = overwrittenVids.length
+        ? `<div class="row" style="justify-content:space-between;align-items:center;padding:9px 12px;border-radius:10px;background:rgba(245,158,11,0.13);border:1px solid rgba(245,158,11,0.45);margin-bottom:8px;gap:10px">
+            <div style="font-size:12px;color:#fbbf24;line-height:1.5">
+              ⚠️ 检测到 <b>${overwrittenVids.length} 项</b> 启动视频已被官服更新覆盖（当前游戏内已恢复官版）。可一键重新应用你的原定视频，或点「清除记录」保留当前官版。
+            </div>
+            ${reloadableIds.length ? `<button class="btn btn-sm btn-primary" style="flex-shrink:0" onclick="extStudios.mediaReloadEntries(${esc(JSON.stringify(reloadableIds))}, this)">⚡ 一键重新生效 (${reloadableIds.length})</button>` : ""}
+          </div>`
+        : "";
+      vBox.innerHTML =
+        bannerHtml +
+        vids
+          .map((v) => {
+            // Only pre-check the live weekly login cover (`welcome_loop`) by default so users never accidentally overwrite Peak Jihad or fallback slots!
+            const chk = v.id === "welcome_loop" ? "checked" : "";
+            let statusHtml = "";
+            if (v.modified && v.live === false) {
+              statusHtml = `<div style="margin-top:3px;max-width:100%"><span class="tag" style="font-size:10px;display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;background:rgba(245,158,11,0.18);color:#fbbf24;border-color:rgba(245,158,11,0.45)" title="已被官服更新覆盖（未生效）· 原设: ${esc(v.mod_desc)}">⚠️ 已被官服覆盖（未生效）· 原设: ${esc(v.mod_desc)}</span></div>`;
+            } else if (v.modified) {
+              statusHtml = `<div style="margin-top:3px;max-width:100%"><span class="tag tag-teal" style="font-size:10px;display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle" title="已生效: ${esc(v.mod_desc)}">🟢 已生效: ${esc(v.mod_desc)}</span></div>`;
+            }
+            const eid = v.entry_id || `startup_vid_${v.id}`;
+            return `
+          <div class="row" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:9px;background:var(--bg);border:1px solid ${v.modified && v.live === false ? "rgba(245,158,11,0.45)" : "var(--border)"};gap:10px;flex-wrap:nowrap">
             <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;flex:1;min-width:0;overflow:hidden">
               <input type="checkbox" class="med-vid-slot-chk" value="${esc(v.id)}" style="margin-top:3px;flex-shrink:0" ${v.cached ? chk : "disabled"} />
               <div style="flex:1;min-width:0;overflow:hidden">
                 <div style="font-size:12.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v.label)}">${esc(v.label)}</div>
-                ${v.modified ? `<div style="margin-top:3px;max-width:100%"><span class="tag tag-teal" style="font-size:10px;display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle" title="已改: ${esc(v.mod_desc)}">已改: ${esc(v.mod_desc)}</span></div>` : ""}
+                ${statusHtml}
                 <div style="font-size:11px;color:var(--text-sec);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v.desc)}">${esc(v.desc)} · ${(v.fsize / 1048576).toFixed(2)} MB ${v.cached ? "" : "（未缓存）"}</div>
               </div>
             </label>
             <div class="row" style="gap:5px;flex-shrink:0">
               ${v.cached ? `<button class="btn btn-sm btn-teal" onclick="extStudios.mediaPreviewStartupVideo('${esc(v.id)}', '${esc(v.label)}')">▶️ 试看</button>` : ""}
-              ${v.modified ? `<button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('startup_vid_${esc(v.id)}', this)">↩️ 还原</button>` : ""}
+              ${v.modified && v.live === false && v.can_reload ? `<button class="btn btn-sm btn-primary" onclick="extStudios.mediaReloadEntries(['${esc(eid)}'], this)">🔄 重新生效</button>` : ""}
+              ${v.modified ? `<button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('${esc(eid)}', this)">${v.live === false ? "🗑️ 清除记录" : "↩️ 还原"}</button>` : ""}
             </div>
           </div>`;
-        })
-        .join("");
+          })
+          .join("");
 
-      iBox.innerHTML = (data.images || [])
+      iBox.innerHTML = imgs
         .map((im) => {
           const url = `/api/media/startup_image/${encodeURIComponent(im.id)}?v=${_verBump}`;
+          const eid = im.entry_id || `startup_img_${im.id}`;
+          const imBadge = im.modified
+            ? im.live === false
+              ? `<span class="tag" style="font-size:10px;background:rgba(245,158,11,0.18);color:#fbbf24;border-color:rgba(245,158,11,0.45)">⚠️ 已被覆盖</span>`
+              : `<span class="tag tag-teal" style="font-size:10px">🟢 已生效</span>`
+            : "";
           return `
           <div class="card" style="padding:12px;margin:0;background:var(--bg)">
             <div style="height:108px;border-radius:9px;background:rgba(15,23,42,0.55);display:grid;place-items:center;margin-bottom:8px;overflow:hidden;border:1px solid var(--border)">
               <img src="${url}" style="max-width:100%;max-height:104px;object-fit:contain" onerror="this.alt='暂未缓存'" />
             </div>
-            <div style="font-weight:700;font-size:13px">${esc(im.label)} ${im.modified ? `<span class="tag tag-teal" style="font-size:10px">已替换</span>` : ""}</div>
+            <div style="font-weight:700;font-size:13px">${esc(im.label)} ${imBadge}</div>
             <div style="font-size:11px;color:var(--text-sec);margin:3px 0 8px">${esc(im.desc)}</div>
             <div class="row" style="gap:6px">
               <button class="btn btn-sm btn-primary" style="flex:1;justify-content:center" onclick="extStudios.mediaReplaceStartupImg('${esc(im.id)}', this)">🖼️ 换图</button>
+              ${im.modified && im.live === false && im.can_reload ? `<button class="btn btn-sm btn-teal" onclick="extStudios.mediaReloadEntries(['${esc(eid)}'], this)">🔄 重生效</button>` : ""}
               <button class="btn btn-sm" onclick="extStudios.mediaExportStartupImg('${esc(im.id)}', this)">⬇️ 导出原图</button>
-              ${im.modified ? `<button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('startup_img_${esc(im.id)}', this)">↩️</button>` : ""}
+              ${im.modified ? `<button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('${esc(eid)}', this)">↩️</button>` : ""}
             </div>
           </div>`;
         })
@@ -1626,6 +1655,28 @@
     }
   }
 
+  async function mediaReloadEntries(entryIds, btn) {
+    try {
+      const ids = Array.isArray(entryIds) ? entryIds : entryIds ? [entryIds] : [];
+      await withBusy(btn, "正在重新生效...", async () => {
+        const r = await api("media_reload", { entry_ids: ids });
+        bumpVer();
+        if (r.state) renderState(r.state);
+        const res = r.result || {};
+        if ((res.failed || []).length) {
+          toast(`已重生效 ${res.reloaded || 0} 项，失败 ${res.failed.length} 项：${res.failed[0]}`, "err");
+        } else {
+          toast(`已重新生效 ${res.reloaded || 0} 项影音/界面定制！`, "ok");
+        }
+        if (document.getElementById("page-mediaui")?.classList.contains("active")) {
+          mediaSetSub(mediaState.sub);
+        }
+      });
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  }
+
   async function mediaRestoreOne(entryId, btn) {
     try {
       await withBusy(btn, entryId ? "正在精准还原该项定制..." : "正在还原全部影音与界面定制...", async () => {
@@ -1724,13 +1775,21 @@
         ui_sprite: uiPackBadge[e.pack_id] || "大厅/登录UI",
       };
       const badge = badgeMap[e.kind] || "界面定制";
+      const isOverwritten = e.live === false;
+      const liveTag = isOverwritten
+        ? `<span class="tag" style="font-size:10px;background:rgba(245,158,11,0.18);color:#fbbf24;border-color:rgba(245,158,11,0.45)">⚠️ 已被官服覆盖</span>`
+        : `<span class="tag tag-ok" style="font-size:10px">🟢 已生效</span>`;
       rows.push(`
-        <div class="row" style="justify-content:space-between;padding:7px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);margin-bottom:6px;gap:8px">
+        <div class="row" style="justify-content:space-between;padding:7px 10px;border-radius:8px;background:var(--bg);border:1px solid ${isOverwritten ? "rgba(245,158,11,0.45)" : "var(--border)"};margin-bottom:6px;gap:8px">
           <div class="row" style="gap:7px;flex-wrap:wrap;min-width:0">
             <span class="tag" style="font-size:10.5px">${badge}</span>
+            ${liveTag}
             <span style="font-size:12.5px;font-weight:600">${esc(e.label || e.id)} ← ${esc(e.source_desc || "")}</span>
           </div>
-          <button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('${esc(e.id)}', this)">↩️ 还原</button>
+          <div class="row" style="gap:5px;flex-shrink:0">
+            ${isOverwritten && e.can_reload ? `<button class="btn btn-sm btn-primary" onclick="extStudios.mediaReloadEntries(['${esc(e.id)}'], this)">🔄 重生效</button>` : ""}
+            <button class="btn btn-sm btn-danger" onclick="extStudios.mediaRestoreOne('${esc(e.id)}', this)">${isOverwritten ? "🗑️ 清除记录" : "↩️ 还原"}</button>
+          </div>
         </div>`);
     }
     const paBadgeMap = {
@@ -1832,6 +1891,7 @@
     setUiGroup,
     replaceUiItem,
     exportUiItem,
+    mediaReloadEntries,
     mediaRestoreOne,
   };
 

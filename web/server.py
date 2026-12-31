@@ -20,6 +20,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 from core import anim_preview as anim_p
 from core import app_updater as app_upd
 from core import atlas_parts as ap
+from core import avatar_dressup_studio as ads
+from core import batch_import as bi
 from core import battle_result_studio as brs
 from core import builtin_skins as bskins
 from core import community_swf as cswf
@@ -31,7 +33,9 @@ from core import mintmark_studio as mms
 from core import modes_catalog as mc
 from core import modes_engine as me
 from core import profile_and_art_studio as pas
+from core import profile_manager as prof_m
 from core import replay_manager as rpm
+from core import replay_posters as rpost
 from core import seerplan_videos as spv
 from core import skill_fx_studio as sfx
 from core import skin_engine as se
@@ -41,6 +45,7 @@ from core import theme_pack as tpk
 from core import tier2_studio as t2
 from core import ui_layout_composer as ulc
 from core import update_radar as ur
+from core import weekly_digest as wdig
 from core import yoo_manifest as ym
 
 
@@ -218,6 +223,25 @@ class StudioController:
             if not ent.get("live", True):
                 inactive_count += 1
 
+        mus_raw_entries = mus.load_media_ui_state(self.engine.data_root).get("entries") or []
+        mus_inactive_ids: set = set()
+        if valid and mus_raw_entries:
+            try:
+                mus_inactive_ids = set(
+                    mus.inspect_media_ui_live_status(self.game_root, self.engine.data_root).get("inactive_ids") or []
+                )
+            except Exception:
+                mus_inactive_ids = set()
+        media_ui_entries = []
+        for ent in mus_raw_entries:
+            ec = dict(ent)
+            is_live = str(ec.get("id") or "") not in mus_inactive_ids
+            ec["live"] = is_live
+            ec["can_reload"] = bool((not is_live) and os.path.isfile(str(ec.get("cache_path") or "")))
+            if not is_live:
+                inactive_count += 1
+            media_ui_entries.append(ec)
+
         return {
             "app_name": "SeerSkin Studio",
             "version": app_upd.APP_VERSION,
@@ -232,7 +256,7 @@ class StudioController:
             "extra_swaps": extra_swaps,
             "skill_fx_entries": skill_fx_entries,
             "mintmark_entries": mms.load_mintmark_state(self.engine.data_root).get("entries") or [],
-            "media_ui_entries": mus.load_media_ui_state(self.engine.data_root).get("entries") or [],
+            "media_ui_entries": media_ui_entries,
             "profile_art_entries": pas.list_active_profile_art(self.engine.data_root),
             "battle_result_active": brs.load_battle_result_state(self.engine.data_root),
             "battle_video_audio": vid_audio,
@@ -630,6 +654,18 @@ class StudioController:
         self.log(f"已选择游戏目录：{norm}")
         return {"cancelled": False, "state": self.get_state()}
 
+    def api_browse_folder(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Read-only folder chooser dialog (does NOT alter game_root)."""
+        title = str(payload.get("title") or "选择文件夹").strip()
+        init_d = str(payload.get("initial_dir") or self._config.get("last_batch_folder") or "").strip()
+        if init_d and not os.path.isdir(init_d):
+            init_d = ""
+        chosen = self._tk_dialog("dir", title=title, initial_dir=init_d)
+        if chosen and os.path.isdir(chosen):
+            self._config["last_batch_folder"] = chosen
+            self._save_config()
+        return {"cancelled": not bool(chosen), "path": chosen or ""}
+
     def api_browse_file(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         kind = str(payload.get("kind", "any"))
         hint_dir = str(payload.get("initial_dir", "")).strip()
@@ -869,6 +905,339 @@ class StudioController:
         self.log(f"[动画快照] 已导出 PNG：{res['filename']}（{res['width']}×{res['height']}）")
         return res
 
+    def api_pet_export_webp(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        frames = payload.get("frames") or []
+        fps = int(payload.get("fps", 24) or 24)
+        prefix = str(payload.get("filename_prefix", "pet")).strip() or "pet"
+        target_size = int(payload.get("target_size", 512) or 512)
+        bg_mode = str(payload.get("bg_mode", "transparent") or "transparent").strip()
+        auto_crop = bool(payload.get("auto_crop", True))
+        lossless = bool(payload.get("lossless", False))
+        quality = int(payload.get("quality", 92) or 92)
+        res = anim_p.export_pet_anim_webp(
+            self.engine.data_root,
+            frames,
+            fps=fps,
+            filename_prefix=prefix,
+            target_size=target_size,
+            bg_mode=bg_mode,
+            auto_crop=auto_crop,
+            lossless=lossless,
+            quality=quality,
+            out_subdir="pet_gifs",
+        )
+        self.log(
+            f"[透明WebP] 已导出：{res['filename']}（{res['width']}×{res['height']} / {res['frames']} 帧 / "
+            f"{res['fps']} FPS / {max(1, res['size_bytes'] // 1024)} KB）"
+        )
+        return res
+
+    def api_pet_export_png_zip(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        frames = payload.get("frames") or []
+        fps = int(payload.get("fps", 24) or 24)
+        prefix = str(payload.get("filename_prefix", "pet")).strip() or "pet"
+        target_size = int(payload.get("target_size", 512) or 512)
+        bg_mode = str(payload.get("bg_mode", "transparent") or "transparent").strip()
+        auto_crop = bool(payload.get("auto_crop", True))
+        res = anim_p.export_pet_anim_png_zip(
+            self.engine.data_root,
+            frames,
+            fps=fps,
+            filename_prefix=prefix,
+            target_size=target_size,
+            bg_mode=bg_mode,
+            auto_crop=auto_crop,
+            out_subdir="pet_gifs",
+        )
+        self.log(
+            f"[PNG序列ZIP] 已导出：{res['filename']}（{res['width']}×{res['height']} / {res['frames']} 帧 / "
+            f"{max(1, res['size_bytes'] // 1024)} KB）"
+        )
+        return res
+
+    def api_parts_reference_map(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pid", "")).strip()
+        return ap.generate_parts_reference_map(self.game_root, self.engine.data_root, pid)
+
+    def api_parts_dir_sig(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("pid", "")).strip()
+        return ap.get_parts_dir_signature(self.engine.data_root, pid)
+
+    # ---- v2.0 Local Multi-Profile Loadout Manager ----
+    def api_profiles_list(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return prof_m.list_profiles(self.engine.data_root)
+
+    def api_profile_save(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return prof_m.save_current_as_profile(
+            self.game_root,
+            self.engine.data_root,
+            name=str(payload.get("name") or ""),
+            note=str(payload.get("note") or ""),
+            icon=str(payload.get("icon") or "🎭"),
+            author=str(payload.get("author") or ""),
+            overwrite_id=str(payload.get("overwrite_id") or ""),
+        )
+
+    def api_profile_import(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return prof_m.import_seerskin_as_profile(
+            self.engine.data_root,
+            str(payload.get("path") or ""),
+            name=str(payload.get("name") or ""),
+            icon=str(payload.get("icon") or "📦"),
+        )
+
+    def api_profile_update(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return prof_m.update_profile_meta(
+            self.engine.data_root,
+            str(payload.get("profile_id") or ""),
+            name=payload.get("name"),
+            note=payload.get("note"),
+            icon=payload.get("icon"),
+        )
+
+    def api_profile_delete(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return prof_m.delete_profile(self.engine.data_root, str(payload.get("profile_id") or ""))
+
+    def api_profile_switch(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(payload.get("profile_id") or "").strip()
+        clean_first = bool(payload.get("clean_first", True))
+
+        def _do():
+            res = prof_m.switch_profile(
+                self.game_root,
+                self.engine.data_root,
+                pid,
+                clean_first=clean_first,
+                log=self.log,
+            )
+            res["state"] = self.get_state()
+            return res
+
+        return self._run_exclusive(_do)
+
+    # ---- v2.0 Batch Folder Image Replacement ----
+    def api_batch_import_preview(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return bi.preview_batch_folder(
+            self.game_root,
+            self.engine.data_root,
+            str(payload.get("target_kind") or "pet_type"),
+            folder_path=str(payload.get("folder_path") or ""),
+            file_paths=payload.get("file_paths"),
+            pack_id=str(payload.get("pack_id") or ""),
+        )
+
+    def api_batch_import_apply(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        def _do():
+            res = bi.apply_batch_folder(
+                self.game_root,
+                self.engine.data_root,
+                str(payload.get("target_kind") or "pet_type"),
+                folder_path=str(payload.get("folder_path") or ""),
+                file_paths=payload.get("file_paths"),
+                pack_id=str(payload.get("pack_id") or ""),
+                fit_mode=str(payload.get("fit_mode") or "contain"),
+                selected_targets=payload.get("selected_targets"),
+                log=self.log,
+            )
+            res["state"] = self.get_state()
+            return res
+
+        return self._run_exclusive(_do)
+
+    # ---- v2.0 Replay Analytics & Battle Report Poster ----
+    def api_replay_analytics(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        focus_uid = int(payload.get("focus_uid") or 0)
+        return rpost.compute_replay_analytics(self.game_root, self.engine.data_root, focus_uid=focus_uid)
+
+    def api_replay_export_poster(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        key = str(payload.get("key") or "").strip()
+        res = rpost.render_replay_poster_png(self.game_root, self.engine.data_root, key)
+        self.log(f"[战报海报] 已生成：{res['filename']}（{res['width']}×{res['height']}）")
+        return res
+
+    # ---- v2.0 Weekly Digest Poster & Preview Banners ----
+    def api_radar_preview_banners(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        lim = int(payload.get("limit") or 16)
+        items = wdig.list_weekly_preview_banners(self.game_root, self.engine.data_root, limit=lim)
+        return {"items": items, "count": len(items)}
+
+    def api_radar_export_digest_poster(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        res = wdig.render_weekly_digest_poster_png(
+            self.game_root,
+            self.engine.data_root,
+            title=str(payload.get("title") or ""),
+            include_diff_pkg=str(payload.get("include_diff_pkg") or ""),
+            old_ver=str(payload.get("old_ver") or ""),
+            new_ver=str(payload.get("new_ver") or ""),
+        )
+        self.log(f"[周更日报] 已出图：{res['filename']}（{res['width']}×{res['height']}）")
+        return res
+
+    # ---- v2.0 Seer Avatar Dressup / Suits / Wings / Mounts / Follow / NoNo ----
+    def api_avatar_state(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return ads.load_avatar_state(self.engine.data_root)
+
+    def api_avatar_list_suits(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return ads.list_suits(
+            self.game_root,
+            self.engine.data_root,
+            query=str(payload.get("query") or ""),
+            only_cached=bool(payload.get("only_cached", False)),
+            limit=int(payload.get("limit") or 80),
+            offset=int(payload.get("offset") or 0),
+        )
+
+    def api_avatar_list_cloths(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return ads.list_cloth_parts(
+            self.game_root,
+            self.engine.data_root,
+            query=str(payload.get("query") or ""),
+            part_filter=str(payload.get("part_filter") or ""),
+            only_cached=bool(payload.get("only_cached", False)),
+            limit=int(payload.get("limit") or 80),
+            offset=int(payload.get("offset") or 0),
+        )
+
+    def api_avatar_list_fly_mounts(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return ads.list_fly_mounts(
+            self.game_root,
+            self.engine.data_root,
+            query=str(payload.get("query") or ""),
+        )
+
+    def api_avatar_list_nono(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return ads.list_nono_targets(self.game_root, self.engine.data_root)
+
+    def api_avatar_swap_suit(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        def _do():
+            res = ads.swap_suit(
+                self.game_root,
+                self.engine.data_root,
+                int(payload.get("target_suit_id") or 0),
+                int(payload.get("source_suit_id") or 0),
+                log=self.log,
+            )
+            res["state"] = self.get_state()
+            return res
+
+        return self._run_exclusive(_do)
+
+    def api_avatar_swap_cloth(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        def _do():
+            res = ads.swap_cloth_part(
+                self.game_root,
+                self.engine.data_root,
+                int(payload.get("target_cloth_id") or 0),
+                int(payload.get("source_cloth_id") or 0),
+                log=self.log,
+            )
+            res["state"] = self.get_state()
+            return res
+
+        return self._run_exclusive(_do)
+
+    def api_avatar_replace_cloth_tex(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        def _do():
+            raw_id = payload.get("target_cloth_id")
+            tid = int(raw_id) if str(raw_id).isdigit() else str(raw_id or "")
+            res = ads.replace_cloth_texture(
+                self.game_root,
+                self.engine.data_root,
+                tid,
+                str(payload.get("image_path") or ""),
+                log=self.log,
+            )
+            res["state"] = self.get_state()
+            return res
+
+        return self._run_exclusive(_do)
+
+    def api_avatar_swap_fly(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        def _do():
+            res = ads.swap_fly_mount(
+                self.game_root,
+                self.engine.data_root,
+                str(payload.get("target_id") or ""),
+                str(payload.get("source_id") or ""),
+                log=self.log,
+            )
+            res["state"] = self.get_state()
+            return res
+
+        return self._run_exclusive(_do)
+
+    def api_avatar_replace_fly_tex(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        def _do():
+            res = ads.replace_fly_mount_texture(
+                self.game_root,
+                self.engine.data_root,
+                str(payload.get("target_id") or ""),
+                str(payload.get("image_path") or ""),
+                log=self.log,
+            )
+            res["state"] = self.get_state()
+            return res
+
+        return self._run_exclusive(_do)
+
+    def api_avatar_swap_follow(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        def _do():
+            res = ads.swap_follow_pet(
+                self.game_root,
+                self.engine.data_root,
+                str(payload.get("target_pid") or ""),
+                str(payload.get("source_pid") or ""),
+                log=self.log,
+            )
+            res["state"] = self.get_state()
+            return res
+
+        return self._run_exclusive(_do)
+
+    def api_avatar_replace_nono(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        def _do():
+            res = ads.replace_nono_texture(
+                self.game_root,
+                self.engine.data_root,
+                str(payload.get("target_key") or ""),
+                str(payload.get("image_path") or ""),
+                log=self.log,
+            )
+            res["state"] = self.get_state()
+            return res
+
+        return self._run_exclusive(_do)
+
+    def api_avatar_restore(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        def _do():
+            eid = payload.get("entry_id")
+            eid_norm = str(eid).strip() if eid else None
+            res = ads.restore_avatar_entry(
+                self.game_root,
+                self.engine.data_root,
+                entry_id=eid_norm,
+                log=self.log,
+            )
+            res["state"] = self.get_state()
+            return res
+
+        return self._run_exclusive(_do)
+
+    def api_avatar_export_tex(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        kind = str(payload.get("kind") or "cloth_tex").strip()
+        iid = str(payload.get("id") or "").strip()
+        label = str(payload.get("label") or "").strip()
+        open_dir = bool(payload.get("open_folder", True))
+        res = ads.export_preview_to_disk(self.game_root, self.engine.data_root, kind, iid, label=label)
+        self.log(f"[赛尔装扮] {res['message']} -> {res['out_dir']}")
+        if open_dir and os.path.isdir(res["out_dir"]):
+            try:
+                if os.name == "nt":
+                    os.startfile(res["out_dir"])  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        return res
+
     def api_pet_videos(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         if not ge.is_valid_game_root(self.game_root):
             return {"items": []}
@@ -1089,6 +1458,9 @@ class StudioController:
             r_brs = None
             if brs.load_battle_result_state(self.engine.data_root).get("active"):
                 r_brs = brs.restore_battle_result_layout(self.game_root, self.engine.data_root, log=self.log)
+            r_av = None
+            if ads.load_avatar_state(self.engine.data_root).get("entries"):
+                r_av = ads.restore_avatar_entry(self.game_root, self.engine.data_root, entry_id=None, log=self.log)
             r_pa = None
             if pas.load_profile_art_state(self.engine.data_root).get("entries"):
                 r_pa = pas.restore_all_profile_art(self.game_root, self.engine.data_root, log=self.log)
@@ -1114,6 +1486,8 @@ class StudioController:
                     "mintmark": r_mm,
                     "media_ui": r_media,
                     "profile_art": r_pa,
+                    "avatar_dressup": r_av,
+                    "battle_result": r_brs,
                 },
                 "state": self.get_state(),
             }
@@ -4011,6 +4385,25 @@ class StudioController:
             }
         )
 
+    def api_media_reload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        eids = payload.get("entry_ids")
+        if not eids and payload.get("entry_id"):
+            eids = [str(payload.get("entry_id")).strip()]
+        eids_clean = [str(x).strip() for x in (eids or []) if str(x).strip()] or None
+        force = bool(payload.get("force", False))
+        return self._run_exclusive(
+            lambda: {
+                "result": mus.reload_inactive_media_ui(
+                    self.game_root,
+                    self.engine.data_root,
+                    force=force,
+                    entry_ids=eids_clean,
+                    log=self.log,
+                ),
+                "state": self.get_state(),
+            }
+        )
+
     # ------------------------------------------------------------------
     # Profile (NameCards / Avatar Heads & Frames) & Pet Art (Half / Body)
     # ------------------------------------------------------------------
@@ -4650,6 +5043,8 @@ def start_local_server(
                 "/static/pet_picker.js",
                 "/static/avatar_cropper.js",
                 "/static/universal_upload_studio.js",
+                "/static/compare_slider.js",
+                "/static/v2_studios.js",
             ):
                 static_map = {
                     "/favicon.ico": ("icon.ico", "image/x-icon"),
@@ -4713,6 +5108,14 @@ def start_local_server(
                     ),
                     "/static/universal_upload_studio.js": (
                         "universal_upload_studio.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/compare_slider.js": (
+                        "compare_slider.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/v2_studios.js": (
+                        "v2_studios.js",
                         "application/javascript; charset=utf-8",
                     ),
                 }
@@ -4936,7 +5339,15 @@ def start_local_server(
             if path.startswith("/api/exported_media/"):
                 rest = unquote(path[len("/api/exported_media/") :]).strip("/")
                 segs = rest.split("/", 1)
-                if len(segs) != 2 or segs[0] not in ("pet_gifs", "sumo_gifs", "lh_gifs"):
+                import re as _re_em
+                valid_sub = (
+                    len(segs) == 2
+                    and (
+                        segs[0] in ("pet_gifs", "sumo_gifs", "lh_gifs", "replay_posters", "radar_posters")
+                        or bool(_re_em.fullmatch(r"pet_\d+_parts", segs[0]))
+                    )
+                )
+                if not valid_sub:
                     self.send_error(HTTPStatus.BAD_REQUEST, "Invalid media path")
                     return
                 subdir, fn = segs[0], os.path.basename(segs[1])
@@ -4949,7 +5360,14 @@ def start_local_server(
                 qs = parse_qs(urlparse(self.path).query)
                 is_dl = (qs.get("download") or ["0"])[0] in ("1", "true", "yes")
                 ext = os.path.splitext(fn)[1].lower()
-                ct_type = "image/gif" if ext == ".gif" else ("image/png" if ext == ".png" else "application/octet-stream")
+                ct_type = {
+                    ".gif": "image/gif",
+                    ".png": "image/png",
+                    ".webp": "image/webp",
+                    ".zip": "application/zip",
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                }.get(ext, "application/octet-stream")
                 with open(fp, "rb") as f:
                     data = f.read()
                 self.send_response(HTTPStatus.OK)
@@ -5206,6 +5624,51 @@ def start_local_server(
                 self.wfile.write(zbytes)
                 return
 
+            if path.startswith("/api/profile/download/"):
+                prof_id = os.path.basename(unquote(path[len("/api/profile/download/") :]).strip("/"))
+                plist = prof_m.list_profiles(ctrl.engine.data_root).get("profiles") or []
+                hit_p = next((p for p in plist if str(p.get("id")) == prof_id), None)
+                if not hit_p or not os.path.isfile(hit_p.get("pack_path", "")):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                with open(hit_p["pack_path"], "rb") as f:
+                    zbytes = f.read()
+                from urllib.parse import quote as _uquote
+                dl_name = f"{hit_p.get('name') or prof_id}.seerskin"
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f"attachment; filename=\"profile.seerskin\"; filename*=UTF-8''{_uquote(dl_name)}")
+                self.send_header("Content-Length", str(len(zbytes)))
+                self.end_headers()
+                self.wfile.write(zbytes)
+                return
+
+            if path == "/api/avatar_dressup/preview":
+                qs = parse_qs(urlparse(self.path).query)
+                kind = (qs.get("kind") or [""])[0]
+                iid = (qs.get("id") or [""])[0]
+                as_dl = (qs.get("download") or ["0"])[0] == "1"
+                try:
+                    png_b = ads.extract_preview_png(ctrl.game_root, ctrl.engine.data_root, kind, iid)
+                except Exception:
+                    png_b = None
+                if not png_b:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                if as_dl:
+                    self.send_header("Content-Disposition", f'attachment; filename="{kind}_{iid}.png"')
+                self.send_header("Content-Length", str(len(png_b)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(png_b)
+                return
+
             if path == "/api/theme_pack/export":
                 qs = parse_qs(urlparse(self.path).query)
                 tname = (qs.get("name") or ["SeerSkin_Theme"])[0]
@@ -5353,9 +5816,15 @@ def start_local_server(
                 if len(segs) != 2:
                     self.send_error(HTTPStatus.BAD_REQUEST, "Invalid any_ui_sprite path")
                     return
+                qs = parse_qs(urlparse(self.path).query)
+                prefer_orig = (qs.get("orig") or ["0"])[0] == "1"
                 try:
                     png_b = ulc.extract_any_ui_sprite_png(
-                        ctrl.game_root, segs[0], segs[1], data_root=ctrl.engine.data_root
+                        ctrl.game_root,
+                        segs[0],
+                        segs[1],
+                        data_root=ctrl.engine.data_root,
+                        prefer_original=prefer_orig,
                     )
                 except Exception:
                     self.send_response(HTTPStatus.NOT_FOUND)
@@ -5365,7 +5834,7 @@ def start_local_server(
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(png_b)))
-                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Cache-Control", "no-store" if prefer_orig else "public, max-age=86400")
                 self.end_headers()
                 self.wfile.write(png_b)
                 return
@@ -5911,9 +6380,15 @@ def start_local_server(
                     return
                 qs = parse_qs(urlparse(self.path).query)
                 mode = (qs.get("mode") or ["live"])[0]
+                bundle_ov = (qs.get("bundle") or [""])[0]
                 try:
                     png = anim_p.render_pet_spine_tex_png(
-                        ctrl.game_root, ctrl.engine.data_root, segs[0], segs[1], mode=mode
+                        ctrl.game_root,
+                        ctrl.engine.data_root,
+                        segs[0],
+                        segs[1],
+                        mode=mode,
+                        bundle_override=bundle_ov,
                     )
                 except Exception:
                     png = None
@@ -6111,8 +6586,21 @@ def start_local_server(
                 if not pid.isdigit():
                     self.send_error(HTTPStatus.BAD_REQUEST, "Invalid pid")
                     return
-                prefer_live = "live=1" in self.path
-                png = ctrl.engine.get_pet_thumb_png(ctrl.game_root, pid, prefer_live=prefer_live)
+                qs = parse_qs(urlparse(self.path).query)
+                prefer_live = (qs.get("live") or ["0"])[0] == "1"
+                prefer_orig = (qs.get("orig") or ["0"])[0] == "1"
+                try:
+                    req_size = int((qs.get("size") or ["200"])[0])
+                except ValueError:
+                    req_size = 200
+                req_size = max(128, min(768, req_size))
+                png = ctrl.engine.get_pet_thumb_png(
+                    ctrl.game_root,
+                    pid,
+                    prefer_live=prefer_live,
+                    prefer_orig=prefer_orig,
+                    size=req_size,
+                )
                 if not png:
                     self.send_response(HTTPStatus.NOT_FOUND)
                     self.send_header("Content-Length", "0")
@@ -6121,7 +6609,7 @@ def start_local_server(
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(png)))
-                self.send_header("Cache-Control", "no-store" if prefer_live else "public, max-age=3600")
+                self.send_header("Cache-Control", "no-store" if (prefer_live or prefer_orig) else "public, max-age=3600")
                 self.end_headers()
                 self.wfile.write(png)
                 return
@@ -6243,6 +6731,9 @@ def start_local_server(
                 mus.MediaUiError,
                 pas.ProfileArtError,
                 brs.BattleResultStudioError,
+                prof_m.ProfileManagerError,
+                bi.BatchImportError,
+                ads.AvatarDressupError,
             ) as e:
                 ctrl.log(f"[错误] {e}")
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": str(e)})

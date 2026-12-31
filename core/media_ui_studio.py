@@ -436,14 +436,22 @@ def get_startup_overview(game_root: str, data_root: str) -> Dict[str, Any]:
         pm = manifests.get(sl["pkg"])
         b = pm.bundle_by_name.get(sl["bundle"]) if pm else None
         cached = bool(b and os.path.isfile(ym.bundle_cache_paths(cdirs[sl["pkg"]], b.fhash)[1]))
+        me = mod_by_slot.get(sl["id"])
+        is_mod = me is not None
+        nfh = str((me or {}).get("new_fhash") or "")
+        is_live = bool(is_mod and b and cached and nfh and b.fhash == nfh)
         videos.append(
             {
                 **sl,
+                "entry_id": str((me or {}).get("id") or f"startup_vid_{sl['id']}"),
                 "exists": b is not None,
                 "cached": cached,
                 "fsize": int(b.fsize) if b else 0,
-                "modified": sl["id"] in mod_by_slot,
-                "mod_desc": (mod_by_slot.get(sl["id"]) or {}).get("source_desc", ""),
+                "modified": is_mod,
+                "live": is_live if is_mod else True,
+                "overwritten": bool(is_mod and not is_live),
+                "can_reload": bool(is_mod and not is_live and os.path.isfile(str((me or {}).get("cache_path") or ""))),
+                "mod_desc": (me or {}).get("source_desc", ""),
             }
         )
 
@@ -452,13 +460,21 @@ def get_startup_overview(game_root: str, data_root: str) -> Dict[str, Any]:
         pm = manifests.get(sl["pkg"])
         b = pm.bundle_by_name.get(sl["bundle"]) if pm else None
         cached = bool(b and os.path.isfile(ym.bundle_cache_paths(cdirs[sl["pkg"]], b.fhash)[1]))
+        me = mod_by_slot.get(sl["id"])
+        is_mod = me is not None
+        nfh = str((me or {}).get("new_fhash") or "")
+        is_live = bool(is_mod and b and cached and nfh and b.fhash == nfh)
         images.append(
             {
                 **sl,
+                "entry_id": str((me or {}).get("id") or f"startup_img_{sl['id']}"),
                 "exists": b is not None,
                 "cached": cached,
-                "modified": sl["id"] in mod_by_slot,
-                "mod_desc": (mod_by_slot.get(sl["id"]) or {}).get("source_desc", ""),
+                "modified": is_mod,
+                "live": is_live if is_mod else True,
+                "overwritten": bool(is_mod and not is_live),
+                "can_reload": bool(is_mod and not is_live and os.path.isfile(str((me or {}).get("cache_path") or ""))),
+                "mod_desc": (me or {}).get("source_desc", ""),
             }
         )
 
@@ -593,6 +609,7 @@ def replace_startup_video(
     mp4_path: str,
     *,
     enable_audio: bool = True,
+    source_desc_override: str = "",
     log: LogFn = print,
 ) -> Dict[str, Any]:
     """Replace one or more startup/login loop MP4 videos with a user-selected MP4."""
@@ -616,7 +633,7 @@ def replace_startup_video(
             by_pkg.setdefault(sl["pkg"], []).append(sl)
 
         applied: List[str] = []
-        mp4_name = os.path.basename(mp4_path)
+        mp4_name = str(source_desc_override or "").strip() or os.path.basename(mp4_path)
         for pkg, slist in by_pkg.items():
             ver, mp, hp, raw_m, pm = ym.load_package_manifest(norm, pkg)
             _, pc = ym.package_dirs(norm, pkg)
@@ -627,8 +644,21 @@ def replace_startup_video(
                     continue
                 _, dp, _ = ym.bundle_cache_paths(pc, b.fhash)
                 if not os.path.isfile(dp):
-                    continue
+                    try:
+                        dp = sfx._ensure_cached_bundle_path(norm, pkg, b.name, log=log)
+                    except Exception:
+                        continue
                 ge.preserve_original_bundle(data_root, pkg, b.fhash, dp)
+                # Refresh orig_bundles if official weekly update replaced this bundle with a fresh official hash!
+                known_new_for_b = {
+                    str(e.get("new_fhash") or "")
+                    for e in (st.get("entries") or [])
+                    if e.get("pkg") == pkg and e.get("bundle_name") == b.name
+                }
+                ob_key = f"{pkg}:{b.name}"
+                cur_ob = (st.get("orig_bundles") or {}).get(ob_key)
+                if isinstance(cur_ob, dict) and cur_ob.get("orig_fhash") != b.fhash and b.fhash not in known_new_for_b:
+                    st["orig_bundles"].pop(ob_key, None)
                 orig_rec = _record_orig_bundle(st, pkg, b.name, b.fhash, b.fcrc, b.fsize)
 
                 with open(dp, "rb") as f:
@@ -3263,8 +3293,16 @@ def restore_media_ui_entry(
                 if not orig_info:
                     continue
                 if (pkg, bn) not in keep_pkg_bundles:
-                    # Full byte-exact restore of this bundle
+                    # Guard: if an official weekly update already replaced this bundle with a newer official hash
+                    # (neither matching our patched new_fhash nor our old orig_fhash), DO NOT roll the live game
+                    # back to an outdated previous-week official bundle — just drop the stale record cleanly!
                     ofh, ofc, ofs = orig_info["orig_fhash"], orig_info["orig_fcrc"], int(orig_info["orig_fsize"])
+                    known_patched = {str(e.get("new_fhash") or "") for e in blist if e.get("new_fhash")}
+                    if cur_b.fhash not in known_patched and cur_b.fhash != ofh:
+                        orig_map.pop(f"{pkg}:{bn}", None)
+                        log(f"[影音与界面定制] {bn} 已被官服最新更新覆盖，已保留当前最新官版并清理旧记录")
+                        continue
+                    # Full byte-exact restore of this bundle
                     bak = ge.original_bundle_backup_path(data_root, pkg, ofh)
                     if os.path.isfile(bak):
                         bdir, dp, ip = ym.bundle_cache_paths(pc, ofh)
@@ -3395,6 +3433,7 @@ def reload_inactive_media_ui(
     data_root: str,
     *,
     force: bool = False,
+    entry_ids: Optional[Sequence[str]] = None,
     log: LogFn = print,
 ) -> Dict[str, Any]:
     """Auto-reapply inactive media/BGM/lobby/UI edits after a weekly game update."""
@@ -3402,9 +3441,13 @@ def reload_inactive_media_ui(
     entries = list(st.get("entries") or [])
     if not entries:
         return {"reloaded": 0, "failed": []}
-    live_info = inspect_media_ui_live_status(game_root, data_root)
-    inactive_set = set(live_info.get("inactive_ids") or [])
-    targets = entries if force else [e for e in entries if str(e.get("id") or "") in inactive_set]
+    if entry_ids:
+        want_ids = {str(x).strip() for x in entry_ids if str(x).strip()}
+        targets = [e for e in entries if str(e.get("id") or "") in want_ids]
+    else:
+        live_info = inspect_media_ui_live_status(game_root, data_root)
+        inactive_set = set(live_info.get("inactive_ids") or [])
+        targets = entries if force else [e for e in entries if str(e.get("id") or "") in inactive_set]
     if not targets:
         return {"reloaded": 0, "failed": []}
 
@@ -3515,7 +3558,15 @@ def reload_inactive_media_ui(
                     failed.append(f"{e.get('label', eid)}: 缺少缓存图片，请重新替换一次")
             elif k == "startup_video" and e.get("slot_id"):
                 if cp and os.path.isfile(cp):
-                    replace_startup_video(norm, data_root, cp, slot_ids=[str(e["slot_id"])], log=log)
+                    replace_startup_video(
+                        norm,
+                        data_root,
+                        cp,
+                        slot_ids=[str(e["slot_id"])],
+                        enable_audio=False,
+                        source_desc_override=str(e.get("source_desc") or ""),
+                        log=log,
+                    )
                     reloaded += 1
                 else:
                     failed.append(f"{e.get('label', eid)}: 缺少缓存视频，请重新替换一次")

@@ -1453,7 +1453,10 @@
     document.querySelectorAll(".radar-subpanel").forEach((p) => (p.style.display = p.id === "radar-sub-" + sub ? "block" : "none"));
     if (sub === "config") radarInitConfigTab();
     else if (sub === "diff") radarLoadSnapshots();
-    else radarLoadLatest();
+    else {
+      radarLoadLatest();
+      if (window.V2Studio) window.V2Studio.loadWeeklyPreviewBanners();
+    }
   }
 
   async function radarInitConfigTab() {
@@ -1597,9 +1600,15 @@
   function _renderCfgItemCard(cat, item, badgeHtml) {
     if (cat === "skill_effects") {
       const stripped = String(item.desc || "").replace(/\[(?:命中|固有|先手|Boss有效)\]/g, "").trim();
+      let emptyHint = `🔒 官方未启用空白占坑词条（官方原文留空 · 含 ${item.arg_cnt || 0} 个参数）`;
+      if (item.test_only && item.sample_ref) {
+        emptyHint = `🧪 官方内部测试空壳词条（仅绑定 ${esc(item.sample_ref)}，官方原文留空 · 含 ${item.arg_cnt || 0} 个参数）`;
+      } else if (item.ref_count === 0) {
+        emptyHint = `🔒 官方预留未启用空词条（当前 0 技能引用，官方原文留空 · 含 ${item.arg_cnt || 0} 个参数）`;
+      }
       const bodyHtml = stripped
         ? (item.html || esc(item.desc || ""))
-        : `${item.html || ""} <span style="color:var(--text-muted);font-style:italic">🔒 官方预留空白占坑词条（含 ${item.arg_cnt || 0} 个参数，待后续热更填充文案）</span>`;
+        : `${item.html || ""} <span style="color:var(--text-muted);font-style:italic">${emptyHint}</span>`;
       return `
         <div class="row" style="gap:10px;padding:9px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);align-items:flex-start">
           <div style="flex-shrink:0;display:flex;align-items:center;gap:6px;min-width:92px">

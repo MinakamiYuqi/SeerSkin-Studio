@@ -462,15 +462,20 @@
 
   function computeFullSpineBounds(petSpine, duration) {
     if (!petSpine || !petSpine.skeleton || !petSpine.state) return null;
-    const tr = petSpine.state.getCurrent(0);
-    const savedT = tr ? tr.trackTime : 0;
+    const savedT = typeof petSpine.getCurTime === "function" ? petSpine.getCurTime() : ((petSpine.state.getCurrent(0) || {}).trackTime || 0);
     const steps = 16;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (let i = 0; i <= steps; i++) {
-      if (tr) tr.trackTime = (i / steps) * duration;
-      petSpine.state.apply(petSpine.skeleton);
-      petSpine.skeleton.updateWorldTransform();
-      petSpine.recomputeBounds();
+      const t = (i / steps) * duration;
+      if (typeof petSpine.seekTime === "function") {
+        petSpine.seekTime(t, false);
+      } else {
+        const tr = petSpine.state.getCurrent(0);
+        if (tr) tr.trackTime = t;
+        petSpine.state.apply(petSpine.skeleton);
+        petSpine.skeleton.updateWorldTransform();
+      }
+      petSpine.recomputeBounds(true);
       const b = petSpine.bounds;
       if (b && b.w > 0 && b.h > 0) {
         minX = Math.min(minX, b.x - b.w * 0.5);
@@ -479,10 +484,15 @@
         maxY = Math.max(maxY, b.y + b.h * 0.5);
       }
     }
-    if (tr) {
-      tr.trackTime = savedT;
-      petSpine.state.apply(petSpine.skeleton);
-      petSpine.skeleton.updateWorldTransform();
+    if (typeof petSpine.seekTime === "function") {
+      petSpine.seekTime(savedT, false);
+    } else {
+      const tr = petSpine.state.getCurrent(0);
+      if (tr) {
+        tr.trackTime = savedT;
+        petSpine.state.apply(petSpine.skeleton);
+        petSpine.skeleton.updateWorldTransform();
+      }
     }
     if (isFinite(minX) && maxX > minX + 1 && maxY > minY + 1) {
       return {
@@ -549,14 +559,16 @@
     const bar = document.getElementById("anim-export-result");
     if (!bar) return;
     const kb = Math.max(1, Math.round((res.size_bytes || 0) / 1024));
-    const meta = kindLabel === "GIF"
+    const isSeq = kindLabel === "GIF" || kindLabel === "透明 WebP" || kindLabel === "PNG 序列 ZIP";
+    const meta = isSeq
       ? `${res.width}×${res.height} · ${res.frames} 帧 · ${res.fps} FPS · ${kb} KB`
       : `${res.width}×${res.height} · ${kb} KB`;
     const dlUrl = res.url ? `${res.url}?download=1&t=${Date.now()}` : "";
-    const previewUrl = res.url ? `${res.url}?t=${Date.now()}` : "";
+    const isImg = kindLabel !== "PNG 序列 ZIP";
+    const previewUrl = (res.url && isImg) ? `${res.url}?t=${Date.now()}` : "";
     bar.style.display = "flex";
     bar.innerHTML = `
-      ${previewUrl ? `<img src="${previewUrl}" alt="preview" style="width:46px;height:46px;object-fit:contain;border-radius:8px;background:rgba(15,23,42,0.55);border:1px solid var(--border);flex-shrink:0" />` : ""}
+      ${previewUrl ? `<img src="${previewUrl}" alt="preview" style="width:46px;height:46px;object-fit:contain;border-radius:8px;background:rgba(15,23,42,0.55);border:1px solid var(--border);flex-shrink:0" />` : `<div style="width:46px;height:46px;border-radius:8px;background:rgba(37,99,235,0.2);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0">📦</div>`}
       <div style="flex:1;min-width:160px">
         <div style="font-size:12.5px;font-weight:700;color:var(--text)">✅ ${kindLabel} 导出完成：<code>${window.esc ? window.esc(res.filename) : res.filename}</code></div>
         <div style="font-size:11.5px;color:var(--text-sec);margin-top:2px">${meta} · 已保存至 <code>userdata/exports/pet_gifs/</code></div>
@@ -577,11 +589,37 @@
     }
   }
 
-  async function exportGif({ animState, petSpine, ftGL, nameMap, api, toast }) {
+  async function _exportSequence({ animState, petSpine, ftGL, nameMap, api, toast, format = "gif" }) {
+    const cfg = {
+      gif: {
+        btnId: "btn-anim-export-gif",
+        idleText: "🎞️ 导出当前动作 GIF",
+        apiName: "pet_export_gif",
+        kindLabel: "GIF",
+      },
+      webp: {
+        btnId: "btn-anim-export-webp",
+        idleText: "✨ 透明 WebP 动图",
+        apiName: "pet_export_webp",
+        kindLabel: "透明 WebP",
+      },
+      png_zip: {
+        btnId: "btn-anim-export-pngzip",
+        idleText: "📦 PNG 透明序列 .zip",
+        apiName: "pet_export_png_zip",
+        kindLabel: "PNG 序列 ZIP",
+      },
+    }[format] || {
+      btnId: "btn-anim-export-gif",
+      idleText: "🎞️ 导出当前动作 GIF",
+      apiName: "pet_export_gif",
+      kindLabel: "GIF",
+    };
+
     if (!animState || !animState.data) {
-      return toast("请先加载一只精灵的动画后再导出 GIF", true);
+      return toast(`请先加载一只精灵的动画后再导出 ${cfg.kindLabel}`, true);
     }
-    const btn = document.getElementById("btn-anim-export-gif");
+    const btn = document.getElementById(cfg.btnId);
     const sizeSel = document.getElementById("anim-gif-size");
     const fpsSel = document.getElementById("anim-gif-fps");
     const bgSel = document.getElementById("anim-gif-bg");
@@ -602,7 +640,6 @@
     }
 
     try {
-      // Supersampled offscreen render dimension so backend LANCZOS downscale produces razor-sharp edges
       const renderDim = Math.max(targetSize, Math.min(960, Math.round(targetSize * 1.4)));
       const frames = [];
       let actualFps = reqFps;
@@ -616,7 +653,7 @@
         const prevZoom = animState.zoom, prevPanX = animState.panX, prevPanY = animState.panY;
         const prevBounds = { ...petSpine.bounds };
         const tr0 = petSpine.state.getCurrent(0);
-        const savedTrackTime = tr0 ? tr0.trackTime : 0;
+        const savedTrackTime = typeof petSpine.getCurTime === "function" ? petSpine.getCurTime() : ((tr0 && tr0.trackTime) || 0);
 
         try {
           const dur = Math.max(0.1, petSpine.curDuration || 1.0);
@@ -633,9 +670,14 @@
 
           const tr = petSpine.state.getCurrent(0);
           for (let i = 0; i < totalFrames; i++) {
-            if (tr) tr.trackTime = (i / totalFrames) * dur;
-            petSpine.state.apply(petSpine.skeleton);
-            petSpine.skeleton.updateWorldTransform();
+            const t = (i / totalFrames) * dur;
+            if (typeof petSpine.seekTime === "function") {
+              petSpine.seekTime(t, false);
+            } else {
+              if (tr) tr.trackTime = t;
+              petSpine.state.apply(petSpine.skeleton);
+              petSpine.skeleton.updateWorldTransform();
+            }
             petSpine.render();
             frames.push(canvas.toDataURL("image/png"));
             if (btn && (i % 4 === 0 || i === totalFrames - 1)) {
@@ -650,16 +692,19 @@
           animState.panX = prevPanX;
           animState.panY = prevPanY;
           petSpine.bounds = prevBounds;
-          const tr = petSpine.state.getCurrent(0);
-          if (tr) {
-            tr.trackTime = savedTrackTime;
-            petSpine.state.apply(petSpine.skeleton);
-            petSpine.skeleton.updateWorldTransform();
+          if (typeof petSpine.seekTime === "function") {
+            petSpine.seekTime(savedTrackTime, false);
+          } else {
+            const tr = petSpine.state.getCurrent(0);
+            if (tr) {
+              tr.trackTime = savedTrackTime;
+              petSpine.state.apply(petSpine.skeleton);
+              petSpine.skeleton.updateWorldTransform();
+            }
           }
           petSpine.render();
         }
       } else {
-        // FTRuntime SwfClipAsset path
         const seq = data.sequences && data.sequences[animState.seqIdx];
         if (!seq || !seq.frames || !seq.frames.length) {
           throw new Error("当前动作没有可导出的动画帧");
@@ -669,7 +714,6 @@
         const fc = seq.frames.length;
         const dur = fc / nativeFps;
 
-        // Pick deterministic frame indices
         const maxFrames = 140;
         let sampleIndices = [];
         if (fc === 1) {
@@ -711,8 +755,8 @@
         }
       }
 
-      if (btn) btn.textContent = `🎞️ 正在合成 GIF（${frames.length} 帧）...`;
-      const res = await api("pet_export_gif", {
+      if (btn) btn.textContent = `⏳ 正在封装 ${cfg.kindLabel}（${frames.length} 帧）...`;
+      const res = await api(cfg.apiName, {
         frames,
         fps: actualFps,
         filename_prefix: `${filePrefix}_${seqLabel}`,
@@ -720,19 +764,31 @@
         bg_mode: bgMode,
         auto_crop: true,
       });
-      showExportResult(res, "GIF");
-      toast(`高清 GIF 导出成功：${res.filename}（${res.width}×${res.height} · ${res.frames}帧 · ${Math.max(1, Math.round(res.size_bytes / 1024))} KB）`);
+      showExportResult(res, cfg.kindLabel);
+      toast(`${cfg.kindLabel} 导出成功：${res.filename}（${res.width}×${res.height} · ${res.frames}帧 · ${Math.max(1, Math.round(res.size_bytes / 1024))} KB）`);
     } catch (e) {
-      toast("导出 GIF 失败：" + e.message, true);
+      toast(`导出 ${cfg.kindLabel} 失败：` + e.message, true);
     } finally {
       animState.playing = wasPlaying;
       if (btn) {
         btn.disabled = false;
-        btn.textContent = "🎞️ 导出当前动作 GIF";
+        btn.textContent = cfg.idleText;
       }
       if (typeof window.drawAnimFrame === "function") window.drawAnimFrame();
       if (typeof window.pollLogs === "function") window.pollLogs();
     }
+  }
+
+  async function exportGif(opts) {
+    return _exportSequence({ ...opts, format: "gif" });
+  }
+
+  async function exportWebp(opts) {
+    return _exportSequence({ ...opts, format: "webp" });
+  }
+
+  async function exportPngZip(opts) {
+    return _exportSequence({ ...opts, format: "png_zip" });
   }
 
   async function exportPng({ animState, petSpine, ftGL, nameMap, api, toast }) {
@@ -823,6 +879,8 @@
     getRenderScale,
     boostSpineTexture,
     exportGif,
+    exportWebp,
+    exportPngZip,
     exportPng,
     openExportFolder,
   };

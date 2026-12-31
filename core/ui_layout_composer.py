@@ -429,12 +429,13 @@ def is_allowed_ui_bundle(bundle_name: str) -> bool:
         low.startswith("game_ui_")
         or low.startswith("art_ui_")
         or low.startswith("game_bg_static_")
+        or low.startswith("game_spinedata_")
+        or low.startswith("game_spine_")
         or low.startswith("defaultpackage_share_assets_game_ui_")
         or low.startswith("defaultpackage_assets_art_ui_")
         or low.startswith("defaultpackage_share_assets_game_spine_")
         or low.startswith("startuppackage_")
         or low == "game_prefabs_sceneobjects"
-        or low == "game_spine_mainpanel"
     )
 
 
@@ -845,37 +846,49 @@ def extract_ui_scene_layout(
                 if rec.bundle_id == b.index and pf_low in rec.asset_path.lower():
                     prefab_deps = [dm.bundles[d].name for d in rec.depend_ids if 0 <= d < len(dm.bundles)]
                     break
-            # 1) Static backdrop: prefer PeakjihadSportsMode's direct game_bg_static_* dep, else latest yearvip(\d{4})
-            det_bg = next((d for d in prefab_deps if d.lower().startswith("game_bg_static_")), "")
+            # 1) Static backdrop: prefer latest yearvip(\d{4}) static bg (so stale 2026 dep left on Prefab never overrides 2027+)
+            det_bg = ""
+            cands_bg = []
+            for b_it in dm.bundles:
+                m_yr = re.match(r"^game_bg_static_yearvip(\d{4})$", b_it.name.lower())
+                if m_yr:
+                    cands_bg.append((int(m_yr.group(1)), b_it.name))
+            if cands_bg:
+                cands_bg.sort(reverse=True)
+                det_bg = cands_bg[0][1]
             if not det_bg:
-                cands_bg = []
-                for b_it in dm.bundles:
-                    m_yr = re.match(r"^game_bg_static_yearvip(\d{4})$", b_it.name.lower())
-                    if m_yr:
-                        cands_bg.append((int(m_yr.group(1)), b_it.name))
-                if cands_bg:
-                    cands_bg.sort(reverse=True)
-                    det_bg = cands_bg[0][1]
+                det_bg = next((d for d in prefab_deps if d.lower().startswith("game_bg_static_")), "")
             if det_bg and eff_backdrop:
                 m_yr = re.search(r"(\d{4})", det_bg)
                 yr_tag = f"{m_yr.group(1)} 年费" if m_yr else "当期年费"
                 eff_backdrop["bundle"] = det_bg
+                # Prefer yearvipXXXX_bg if present inside the bundle (avoid picking reward popup bg!)
+                if m_yr:
+                    eff_backdrop["item"] = f"yearvip{m_yr.group(1)}_bg"
                 eff_backdrop["label"] = f"巅峰竞技模式 · {yr_tag}大背景 ({det_bg})"
 
-            # 2) Dynamic Spine overlay: prefer prefab's direct share spine dep, else latest yearvip(\d{4}) spine bundle
+            # 2) Dynamic Spine overlay: prefer prefab's direct yearvip/yearsbg spine dep, else latest yearvip(\d{4}) spine bundle
             det_sp = next(
                 (
                     d for d in prefab_deps
-                    if d.lower().startswith("defaultpackage_share_assets_game_spine_")
-                    or d.lower().startswith("game_spinedata_")
+                    if d.lower().startswith("game_spinedata_") and ("year" in d.lower() or "vip" in d.lower())
                 ),
                 "",
             )
             if not det_sp:
+                det_sp = next(
+                    (
+                        d for d in prefab_deps
+                        if d.lower().startswith("defaultpackage_share_assets_game_spine_")
+                        or d.lower().startswith("game_spinedata_")
+                    ),
+                    "",
+                )
+            if not det_sp:
                 cands_sp = []
                 for b_it in dm.bundles:
-                    m_yr = re.search(r"game_spine_yearvip(\d{4})", b_it.name.lower())
-                    if m_yr and b_it.name.lower().startswith("defaultpackage_share_assets_game_spine_"):
+                    m_yr = re.search(r"(?:game_spine_yearvip|game_spinedata_)(\d{4})", b_it.name.lower())
+                    if m_yr:
                         cands_sp.append((int(m_yr.group(1)), b_it.name))
                 if cands_sp:
                     cands_sp.sort(reverse=True)
@@ -883,7 +896,13 @@ def extract_ui_scene_layout(
             if det_sp and eff_spine:
                 eff_spine["bundle"] = det_sp
                 m_yr = re.search(r"(\d{4})", det_sp)
-                yr_tag = f"{m_yr.group(1)} 年费" if m_yr else "当期年费"
+                yr_num = int(m_yr.group(1)) if m_yr else 0
+                yr_tag = f"{yr_num} 年费" if yr_num else "当期年费"
+                # 2027+ yearsbg Spine is a full-screen animated background (with `bg` region + floating fish/particles)
+                if yr_num >= 2027 or "yearsbg" in det_sp.lower():
+                    eff_spine["coverMode"] = True
+                    eff_spine["x_ratio"] = 0.5
+                    eff_spine["y_ratio"] = 0.5
                 # Auto-detect primary Texture2D name inside the spine bundle (e.g. 2026yearsbg / 2027yearsbg)
                 b_sp_rec = dm.bundle_by_name.get(det_sp)
                 if b_sp_rec:
@@ -1791,6 +1810,7 @@ def extract_any_ui_sprite_png(
     item_name: str,
     *,
     data_root: Optional[str] = None,
+    prefer_original: bool = False,
 ) -> bytes:
     """Fast 3-layer cached PNG extraction for any allowed UI bundle & sprite/texture name."""
     from . import media_ui_studio as mus
@@ -1810,12 +1830,28 @@ def extract_any_ui_sprite_png(
     b = dm.bundle_by_name.get(bn)
     if not b:
         raise mus.MediaUiError(f"未找到资源包 {bn}")
-    _, dp, _ = ym.bundle_cache_paths(dc, b.fhash)
-    if not os.path.isfile(dp):
-        dp = sfx._ensure_cached_bundle_path(norm, pkg, b.name)
+
+    use_dp = ""
+    use_hash = b.fhash
+    if prefer_original and data_root:
+        try:
+            st = mus.load_media_ui_state(data_root)
+            ob = (st.get("orig_bundles") or {}).get(f"{pkg}:{b.name}")
+            if isinstance(ob, dict) and ob.get("orig_fhash"):
+                bk = ge.original_bundle_backup_path(data_root, pkg, str(ob["orig_fhash"]))
+                if os.path.isfile(bk):
+                    use_dp = bk
+                    use_hash = str(ob["orig_fhash"])
+        except Exception:
+            pass
+
+    if not use_dp:
+        _, use_dp, _ = ym.bundle_cache_paths(dc, b.fhash)
+        if not os.path.isfile(use_dp):
+            use_dp = sfx._ensure_cached_bundle_path(norm, pkg, b.name)
     return uap.extract_sprite_or_texture_png_cached(
-        dp,
-        b.fhash,
+        use_dp,
+        use_hash,
         it,
         data_root=data_root,
         bundle_tag=f"{pkg}:{b.name}",

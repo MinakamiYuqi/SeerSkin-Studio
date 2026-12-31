@@ -25,6 +25,8 @@ window.battleSimPreview = (function () {
     lastTs: 0,
 
     // Playback state machine: 'idle' | 'playing_seq' | 'playing_video' | 'post_video_seq' | 'voice_hold'
+    isSpine: false,
+    spineHitFired: false,
     phase: "idle",
     activeSeq: null,
     activeFrames: [], // array of { frameIdxInSeq, hit, end, videoEvent }
@@ -148,6 +150,359 @@ window.battleSimPreview = (function () {
     return "";
   }
 
+  // Dedicated Spine 4.0 + Dual-Companion WebGL Renderer for Battle Simulator Stage (e.g. #1400901 Shenliu, #1400871, #4000)
+  const simSpine = {
+    gl: null,
+    canvas: null,
+    shader: null,
+    batcher: null,
+    mvp: null,
+    renderer: null,
+    placeholderTex: null,
+    atlas: null,
+    skeletonData: null,
+    skeleton: null,
+    state: null,
+    companions: {},
+    activeCompanionId: null,
+    curSpec: null,
+    curTime: 0,
+    curDuration: 1.0,
+    bounds: { x: 0, y: 180, w: 420, h: 420 },
+    loadSeq: 0,
+
+    initGL() {
+      if (this.gl) return true;
+      const canvas = el("sfx-sim-spine-canvas");
+      if (!canvas || !window.spine) return false;
+      this.canvas = canvas;
+      const gl =
+        canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: true }) ||
+        canvas.getContext("experimental-webgl", { alpha: true, premultipliedAlpha: true, antialias: true });
+      if (!gl) return false;
+      this.gl = gl;
+      this.shader = spine.Shader.newTwoColoredTextured(gl);
+      this.batcher = new spine.PolygonBatcher(gl);
+      this.mvp = new spine.Matrix4();
+      this.renderer = new spine.SkeletonRenderer(gl);
+      this.renderer.premultipliedAlpha = true;
+      spine.GLTexture.DISABLE_UNPACK_PREMULTIPLIED_ALPHA_WEBGL = true;
+      const tiny = document.createElement("canvas");
+      tiny.width = 2;
+      tiny.height = 2;
+      this.placeholderTex = new spine.GLTexture(gl, tiny, false);
+      return true;
+    },
+
+    _makePlaceholder(page) {
+      const base = this.placeholderTex;
+      const w = page.width || 256, h = page.height || 256;
+      return {
+        getImage: () => ({ width: w, height: h }),
+        setFilters: () => {},
+        setWraps: () => {},
+        bind: (u) => base.bind(u),
+        unbind: () => base.unbind(),
+        dispose: () => {},
+        __isPlaceholder: true,
+      };
+    },
+
+    _disposeOneAtlas(atlas) {
+      if (!atlas) return;
+      for (const p of atlas.pages) {
+        if (p.texture && p.texture !== this.placeholderTex && !p.texture.__isPlaceholder) {
+          try { p.texture.dispose(); } catch (_) {}
+        }
+      }
+    },
+
+    dispose() {
+      this._disposeOneAtlas(this.atlas);
+      this.atlas = null;
+      this.skeletonData = null;
+      this.skeleton = null;
+      this.state = null;
+      for (const k of Object.keys(this.companions || {})) {
+        this._disposeOneAtlas(this.companions[k]?.atlas);
+      }
+      this.companions = {};
+      this.activeCompanionId = null;
+      this.curSpec = null;
+    },
+
+    _buildInst(skelB64, atlasText) {
+      const rawStr = atob(skelB64);
+      const bytes = new Uint8Array(rawStr.length);
+      for (let i = 0; i < rawStr.length; i++) bytes[i] = rawStr.charCodeAt(i);
+      const atlas = new spine.TextureAtlas(atlasText);
+      for (const reg of atlas.regions) {
+        if (reg.degrees === 270 && reg.page && reg.page.width > 0 && reg.page.height > 0) {
+          reg.u2 = (reg.x + reg.height) / reg.page.width;
+          reg.v2 = (reg.y + reg.width) / reg.page.height;
+        }
+      }
+      for (const page of atlas.pages) page.setTexture(this._makePlaceholder(page));
+      const bin = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(atlas));
+      const skData = bin.readSkeletonData(bytes);
+      const skeleton = new spine.Skeleton(skData);
+      const sd = new spine.AnimationStateData(skData);
+      sd.defaultMix = 0.08;
+      const state = new spine.AnimationState(sd);
+      return { atlas, skeletonData: skData, skeleton, state };
+    },
+
+    _refreshMeshUVs(skData, pageName) {
+      if (!skData) return;
+      for (const skin of skData.skins) {
+        for (const entry of skin.getAttachments()) {
+          const att = entry.attachment;
+          if (att && att instanceof spine.MeshAttachment && att.region && att.region.page && att.region.page.name === pageName) {
+            att.updateUVs();
+          }
+        }
+      }
+    },
+
+    async _loadPages(inst, pid, pages, bundleName, seq, bust) {
+      await Promise.all(
+        (pages || []).map(
+          (pn) =>
+            new Promise((resolve) => {
+              const img = new Image();
+              img.crossOrigin = "anonymous";
+              img.onload = () => {
+                if (seq !== this.loadSeq) return resolve();
+                try {
+                  const page = inst.atlas && inst.atlas.pages.find((p) => p.name === pn);
+                  if (page) {
+                    const canMip = (img.naturalWidth & (img.naturalWidth - 1)) === 0 && (img.naturalHeight & (img.naturalHeight - 1)) === 0;
+                    const tex = new spine.GLTexture(this.gl, img, canMip);
+                    if (page.width > 0 && page.height > 0) {
+                      const pw = page.width, ph = page.height;
+                      tex.getImage = () => ({ width: pw, height: ph });
+                    }
+                    page.setTexture(tex);
+                    if (window.PetAnimHD && window.PetAnimHD.boostSpineTexture) {
+                      window.PetAnimHD.boostSpineTexture(this.gl, tex, img);
+                    }
+                    this._refreshMeshUVs(inst.skeletonData, pn);
+                  }
+                } catch (_) {}
+                resolve();
+              };
+              img.onerror = () => resolve();
+              const bq = bundleName ? `&bundle=${encodeURIComponent(bundleName)}` : "";
+              img.src = `/api/pet_spine_tex/${encodeURIComponent(pid)}/${encodeURIComponent(pn)}?mode=live${bq}&v=${bust}`;
+            })
+        )
+      );
+    },
+
+    _measureOne(sk, acc) {
+      if (!sk) return;
+      const tmp = new Float32Array(2048);
+      for (const slot of sk.drawOrder) {
+        if (!slot.bone.active || slot.color.a <= 0.01) continue;
+        const att = slot.getAttachment();
+        if (!att) continue;
+        if (att instanceof spine.RegionAttachment) {
+          att.computeWorldVertices(slot.bone, tmp, 0, 2);
+          for (let i = 0; i < 8; i += 2) {
+            const x = tmp[i], y = tmp[i + 1];
+            if (x < acc.minX) acc.minX = x;
+            if (x > acc.maxX) acc.maxX = x;
+            if (y < acc.minY) acc.minY = y;
+            if (y > acc.maxY) acc.maxY = y;
+          }
+        } else if (att instanceof spine.MeshAttachment) {
+          const need = att.worldVerticesLength;
+          const buf = need > tmp.length ? new Float32Array(need) : tmp;
+          att.computeWorldVertices(slot, 0, need, buf, 0, 2);
+          for (let i = 0; i < need; i += 2) {
+            const x = buf[i], y = buf[i + 1];
+            if (x < acc.minX) acc.minX = x;
+            if (x > acc.maxX) acc.maxX = x;
+            if (y < acc.minY) acc.minY = y;
+            if (y > acc.maxY) acc.maxY = y;
+          }
+        }
+      }
+    },
+
+    _sampleBounds() {
+      if (!this.skeleton || !this.curSpec) return;
+      const acc = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+      const comp = this.activeCompanionId ? this.companions[this.activeCompanionId] : null;
+      if (!comp) {
+        this._measureOne(this.skeleton, acc);
+      } else {
+        const dur = Math.max(0.1, this.curDuration || 1.0);
+        const steps = 8;
+        for (let i = 0; i <= steps; i++) {
+          const tt = (i / steps) * dur;
+          this.skeleton.setToSetupPose();
+          const mName = this.curSpec.main_anim || this.curSpec.name;
+          if (mName && this.skeletonData.findAnimation(mName)) {
+            const tr = this.state.setAnimation(0, mName, false);
+            tr.mixDuration = 0;
+            tr.trackTime = tt;
+            this.state.apply(this.skeleton);
+            this.skeleton.updateWorldTransform();
+          }
+          comp.skeleton.setToSetupPose();
+          if (this.curSpec.companion_anim && comp.skeletonData.findAnimation(this.curSpec.companion_anim)) {
+            const ctr = comp.state.setAnimation(0, this.curSpec.companion_anim, false);
+            ctr.mixDuration = 0;
+            ctr.trackTime = tt;
+            comp.state.apply(comp.skeleton);
+            comp.skeleton.updateWorldTransform();
+          }
+          this._measureOne(this.skeleton, acc);
+          this._measureOne(comp.skeleton, acc);
+        }
+      }
+      if (isFinite(acc.minX) && acc.maxX > acc.minX + 1 && acc.maxY > acc.minY + 1) {
+        this.bounds = {
+          x: (acc.minX + acc.maxX) * 0.5,
+          y: (acc.minY + acc.maxY) * 0.5,
+          w: Math.max(acc.maxX - acc.minX, 80),
+          h: Math.max(acc.maxY - acc.minY, 80),
+        };
+      }
+    },
+
+    async load(data) {
+      if (!this.initGL()) return false;
+      const seq = ++this.loadSeq;
+      this.dispose();
+      const main = this._buildInst(data.skel_b64, data.atlas_text);
+      this.atlas = main.atlas;
+      this.skeletonData = main.skeletonData;
+      this.skeleton = main.skeleton;
+      this.state = main.state;
+      const compList = data.companion_spines || [];
+      for (const c of compList) {
+        try {
+          const ci = this._buildInst(c.skel_b64, c.atlas_text);
+          ci.bundleName = c.bundle_name;
+          ci.pages = c.pages || ci.atlas.pages.map((p) => p.name);
+          this.companions[c.id] = ci;
+        } catch (_) {}
+      }
+      const bust = Date.now();
+      const pages = data.pages || this.atlas.pages.map((p) => p.name);
+      const tasks = [this._loadPages(main, data.pid, pages, "", seq, bust)];
+      for (const c of compList) {
+        const ci = this.companions[c.id];
+        if (ci) tasks.push(this._loadPages(ci, data.pid, ci.pages, c.bundle_name, seq, bust));
+      }
+      await Promise.all(tasks);
+      return seq === this.loadSeq;
+    },
+
+    playSpec(spec, loop = false) {
+      if (!this.skeleton || !this.state || !spec) return;
+      const sObj = typeof spec === "string" ? { name: spec, main_anim: spec } : spec;
+      const mName = sObj.main_anim || sObj.name;
+      const mAnim = mName ? this.skeletonData.findAnimation(mName) : null;
+      let dur = mAnim ? Math.max(0.1, mAnim.duration || 0.5) : 0.5;
+      this.activeCompanionId = null;
+      if (sObj.companion_id && sObj.companion_anim && this.companions[sObj.companion_id]) {
+        const comp = this.companions[sObj.companion_id];
+        const cAnim = comp.skeletonData.findAnimation(sObj.companion_anim);
+        if (cAnim) {
+          this.activeCompanionId = sObj.companion_id;
+          dur = Math.max(dur, cAnim.duration || 0.5);
+        }
+      }
+      this.curSpec = sObj;
+      this.curDuration = dur;
+      this.curTime = 0;
+      this._sampleBounds();
+
+      // Set up zero-allocation incremental playback tracks
+      this.skeleton.setToSetupPose();
+      this.state.clearTracks();
+      if (mAnim) {
+        const tr = this.state.setAnimation(0, mName, loop && !sObj.main_after);
+        tr.mixDuration = 0;
+        if (sObj.main_after && this.skeletonData.findAnimation(sObj.main_after)) {
+          const tr2 = this.state.addAnimation(0, sObj.main_after, true, 0);
+          tr2.mixDuration = 0.08;
+        }
+      }
+      this.state.apply(this.skeleton);
+      this.skeleton.updateWorldTransform();
+      if (this.activeCompanionId) {
+        const comp = this.companions[this.activeCompanionId];
+        comp.skeleton.setToSetupPose();
+        comp.state.clearTracks();
+        const ctr = comp.state.setAnimation(0, sObj.companion_anim, loop);
+        ctr.mixDuration = 0;
+        comp.state.apply(comp.skeleton);
+        comp.skeleton.updateWorldTransform();
+      }
+      this.render();
+    },
+
+    update(dt) {
+      if (!this.skeleton || !this.state || !this.curSpec) return false;
+      this.curTime += dt;
+      this.state.update(dt);
+      this.state.apply(this.skeleton);
+      this.skeleton.updateWorldTransform();
+      const comp = this.activeCompanionId ? this.companions[this.activeCompanionId] : null;
+      if (comp) {
+        comp.state.update(dt);
+        comp.state.apply(comp.skeleton);
+        comp.skeleton.updateWorldTransform();
+      }
+      this.render();
+      return this.curTime >= this.curDuration;
+    },
+
+    render() {
+      if (!this.gl || !this.canvas || !this.skeleton) return;
+      const gl = this.gl;
+      const W = this.canvas.width, H = this.canvas.height;
+      gl.viewport(0, 0, W, H);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const { x, y, w, h } = this.bounds;
+      const aspect = W / Math.max(1, H);
+      const pad = 1.24;
+      const viewH = Math.max(h * pad, (w * pad) / aspect);
+      const viewW = viewH * aspect;
+      this.mvp.ortho2d(x - viewW * 0.5, y - viewH * 0.5, viewW, viewH);
+      this.shader.bind();
+      this.shader.setUniformi(spine.Shader.SAMPLER, 0);
+      this.shader.setUniform4x4f(spine.Shader.MVP_MATRIX, this.mvp.values);
+      this.batcher.begin(this.shader);
+      this.renderer.draw(this.batcher, this.skeleton);
+      const comp = this.activeCompanionId ? this.companions[this.activeCompanionId] : null;
+      if (comp && comp.skeleton) this.renderer.draw(this.batcher, comp.skeleton);
+      this.batcher.end();
+      this.shader.unbind();
+    },
+  };
+
+  function findSpineSpec(kind) {
+    const anims = (sim.animData && sim.animData.animations) || [];
+    if (!anims.length) return null;
+    const k = String(kind || "").toLowerCase();
+    if (k === "idle" || k === "standby" || k === "await") {
+      return anims.find((a) => ["await", "standby", "idle"].includes(String(a.name || "").toLowerCase())) || anims[0];
+    }
+    if (k === "appear") {
+      return anims.find((a) => String(a.name || "").toLowerCase() === "appear") || findSpineSpec("idle");
+    }
+    // Prefer companion combo animation when matching skill category (attack -> attack1, sa -> sa1, cp -> cp1)
+    const comboHit = anims.find((a) => a.companion_anim && String(a.companion_anim).toLowerCase().startsWith(k));
+    if (comboHit) return comboHit;
+    return anims.find((a) => String(a.name || "").toLowerCase() === k || String(a.main_anim || "").toLowerCase() === k) || anims[0];
+  }
+
   function findSeq(name) {
     const seqs = (sim.animData && sim.animData.sequences) || [];
     return seqs.find((s) => s.name === name) || null;
@@ -156,6 +511,13 @@ window.battleSimPreview = (function () {
   function enterStandby() {
     sim.phase = "idle";
     sim.pendingAfterVideo = null;
+    sim.spineHitFired = false;
+    if (sim.isSpine) {
+      const idleSpec = findSpineSpec("idle");
+      if (idleSpec) simSpine.playSpec(idleSpec, true);
+      setStatus("Spine 4.0 待机中 · 点击下方技能体验实机演出");
+      return;
+    }
     const sb = findSeq("standby") || findSeq("idle") || ((sim.animData && sim.animData.sequences) || [])[0];
     sim.activeSeq = sb;
     sim.activeFrames = sb ? sb.frames.map((_, i) => ({ idx: i, hit: false, end: false, vid: null })) : [];
@@ -301,7 +663,6 @@ window.battleSimPreview = (function () {
   function triggerAppear() {
     if (!sim.animData) return;
     stopAllMedia();
-    const seq = findSeq("appear") || findSeq("standby") || ((sim.animData.sequences || [])[0]);
     const appearPath =
       (sim.draft && sim.draft.appearVoicePath) ||
       (sim.profile && sim.profile.installed_voices && sim.profile.installed_voices.appear) ||
@@ -309,6 +670,15 @@ window.battleSimPreview = (function () {
     if (!sim.officialMode && appearPath) {
       playVoiceUrl(audioUrlForLocalPath(appearPath), `登场语音：${voiceDisplayLabel(appearPath, "已生效登场语音")}`);
     }
+    if (sim.isSpine) {
+      const sp = findSpineSpec("appear");
+      sim.phase = "playing_seq";
+      sim.spineHitFired = true;
+      if (sp) simSpine.playSpec(sp, false);
+      setStatus(`🌟 Spine 4.0 登场演出${!sim.officialMode && appearPath ? " + 播放登场语音" : ""}`, "video");
+      return;
+    }
+    const seq = findSeq("appear") || findSeq("standby") || ((sim.animData.sequences || [])[0]);
     sim.phase = "playing_seq";
     sim.activeSeq = seq;
     sim.activeFrames = buildSeqFramePlan(seq, { mode: "full", skipVideo: sim.officialMode });
@@ -339,6 +709,36 @@ window.battleSimPreview = (function () {
     } else if (sim.profile && sim.profile.installed_voices) {
       const iv = sim.profile.installed_voices;
       voicePath = (iv.by_skill && iv.by_skill[sidStr]) || (iv.by_action && iv.by_action[catSeqName]) || "";
+    }
+
+    // Spine 4.0 + Dual-Companion SkillTimeline path!
+    if (sim.isSpine) {
+      if (!sim.officialMode && voicePath) {
+        playVoiceUrl(audioUrlForLocalPath(voicePath), `技能语音：${voiceDisplayLabel(voicePath, skill.name)}`);
+      }
+      if (draftMatchesVideo) {
+        startVideoOverlay(d.videoSpec, null, [], 0);
+        return;
+      }
+      if (skill.is_fifth && sim.animData.video && sim.animData.video.cached) {
+        startVideoOverlay(
+          {
+            url: `/api/pet_video/${encodeURIComponent(sim.petId)}`,
+            speed: Number(sim.animData.video.speed || 1.0),
+            label: "专属 1080p 大招视频",
+          },
+          null,
+          [],
+          0
+        );
+        return;
+      }
+      const sp = findSpineSpec(catSeqName) || findSpineSpec("attack");
+      sim.phase = "playing_seq";
+      sim.spineHitFired = false;
+      if (sp) simSpine.playSpec(sp, false);
+      setStatus(`⚔️ 施放「${skill.name}」(${sp ? sp.label || sp.name : ""})`, "video");
+      return;
     }
 
     if (draftMatchesVideo) {
@@ -395,6 +795,17 @@ window.battleSimPreview = (function () {
   }
 
   function triggerRawSeq(seqName) {
+    if (sim.isSpine) {
+      const anims = (sim.animData && sim.animData.animations) || [];
+      const sp = anims.find((a) => a.name === seqName);
+      if (!sp) return;
+      stopAllMedia();
+      sim.phase = "playing_seq";
+      sim.spineHitFired = false;
+      simSpine.playSpec(sp, false);
+      setStatus(`🎞️ Spine 4.0 动作：${sp.label || sp.name}`);
+      return;
+    }
     const seq = findSeq(seqName);
     if (!seq) return;
     stopAllMedia();
@@ -453,7 +864,24 @@ window.battleSimPreview = (function () {
     sim.lastTs = ts;
 
     if (sim.phase === "playing_video") return;
-    if (!sim.animData || !sim.activeFrames.length) return;
+    if (!sim.animData) return;
+    if (sim.isSpine) {
+      const spd = sim.phase === "idle" ? 1 : sim.battleSpeed;
+      const finished = simSpine.update(dt * spd);
+      if (sim.phase === "playing_seq") {
+        if (!sim.spineHitFired && simSpine.curTime >= simSpine.curDuration * 0.52) {
+          sim.spineHitFired = true;
+          showDamagePopup();
+          setStatus(`💥 命中触发伤害！`, "hit");
+        }
+        if (finished) {
+          setStatus(`✅ Spine 4.0 演出完成 · 回归待机`, "done");
+          enterStandby();
+        }
+      }
+      return;
+    }
+    if (!sim.activeFrames.length) return;
 
     const baseFps = Number(sim.animData.fps || 24);
     const spd = sim.phase === "idle" ? 1 : sim.battleSpeed;
@@ -525,7 +953,10 @@ window.battleSimPreview = (function () {
       const hasDraftVid =
         d.videoSpec && (!d.videoSkillId || Number(d.videoSkillId) === sid || (Number(d.videoSkillId) === 0 && s.is_fifth));
       const liveSeq = findSeq(`moves_${sid}`);
-      const hasLiveVid = Boolean(liveSeq && liveSeq.video_events && liveSeq.video_events.length);
+      const hasLiveVid = Boolean(
+        (liveSeq && liveSeq.video_events && liveSeq.video_events.length) ||
+          (sim.isSpine && s.is_fifth && sim.animData && sim.animData.video && sim.animData.video.cached)
+      );
       const hasVoice = Boolean(
         (d.slotPaths && ((s.is_fifth && d.slotPaths.fifth) || d.slotPaths[catKey])) ||
           (sim.profile.installed_voices &&
@@ -575,7 +1006,16 @@ window.battleSimPreview = (function () {
     }
     bar.innerHTML = html;
 
-    if (seqStrip && sim.animData && sim.animData.sequences) {
+    if (seqStrip && sim.isSpine && sim.animData && sim.animData.animations) {
+      seqStrip.innerHTML =
+        `<span style="font-size:11px;color:var(--text-sec)">Spine 4.0 全动作（含伴生合体）：</span>` +
+        sim.animData.animations
+          .map(
+            (a) =>
+              `<button type="button" class="btn btn-sm" style="padding:2px 8px;font-size:11px" onclick="battleSimPreview.triggerRawSeq('${esc(a.name)}')">${esc(a.label || a.name)}</button>`
+          )
+          .join("");
+    } else if (seqStrip && sim.animData && sim.animData.sequences) {
       const stripLabel = sim.officialMode ? "官方原版动作（未改）：" : "当前包内纯动作（不播视频）：";
       seqStrip.innerHTML =
         `<span style="font-size:11px;color:var(--text-sec)">${stripLabel}</span>` +
@@ -775,8 +1215,44 @@ window.battleSimPreview = (function () {
         el("sfx-sim-title").textContent = `⚔️ 实机技能演出预览台 · #${pid} ${sim.petName}`;
       }
 
+      sim.isSpine = false;
+      const ftCanvas = el("sfx-sim-canvas");
+      const spCanvas = el("sfx-sim-spine-canvas");
+
+      if (animData && animData.supported && animData.kind === "SPINE4") {
+        sim.animData = animData;
+        sim.isSpine = true;
+        if (ftCanvas) ftCanvas.style.display = "none";
+        if (spCanvas) {
+          spCanvas.style.display = "block";
+          const rect = spCanvas.getBoundingClientRect();
+          const dpr = Math.min(1.5, Math.max(1, window.devicePixelRatio || 1));
+          spCanvas.width = Math.max(760, Math.round((rect.width || 820) * dpr));
+          spCanvas.height = Math.max(420, Math.round((rect.height || 450) * dpr));
+        }
+        const okSp = await simSpine.load(animData);
+        if (!okSp || !sim.open || myGen !== sim.loadGen) return;
+        renderSkillBar();
+        enterStandby();
+        cancelAnimationFrame(sim.rafId);
+        sim.lastTs = 0;
+        sim.rafId = requestAnimationFrame(tick);
+        if (opts.autoTriggerSkillId !== undefined && opts.autoTriggerSkillId !== null) {
+          const targetSid = Number(opts.autoTriggerSkillId || 0);
+          const sk =
+            (targetSid > 0 && (profile.skills || []).find((s) => Number(s.id) === targetSid)) ||
+            (profile.skills || []).find((s) => s.is_fifth) ||
+            (profile.skills || [])[0];
+          if (sk) setTimeout(() => { if (sim.open) triggerSkill(sk); }, 260);
+        }
+        return;
+      }
+
+      if (spCanvas) spCanvas.style.display = "none";
+      if (ftCanvas) ftCanvas.style.display = "block";
+
       if (!animData || !animData.supported || animData.kind !== "FTRUNTIME") {
-        setStatus("当前精灵非传统 FTRuntime 模型（仅支持大招视频与语音试播）");
+        setStatus("当前精灵暂不支持本地模型渲染（仅支持大招视频与语音试播）");
         renderSkillBar();
         if (opts.autoTriggerSkillId) {
           const sk = (profile.skills || []).find((s) => Number(s.id) === Number(opts.autoTriggerSkillId)) || (profile.skills || [])[0];

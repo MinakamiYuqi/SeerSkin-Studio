@@ -6,9 +6,11 @@ import base64
 from collections import OrderedDict
 from datetime import datetime
 import io
+import json
 import math
 import os
 import re
+import zipfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageChops
@@ -406,9 +408,120 @@ def extract_pet_animation_data(
                 anim_names = lhs.list_spine4_animations(skel_raw)
             except Exception:
                 anim_names = []
-            anims_out = [
-                {"name": a, "label": SEQ_LABELS.get(a.lower(), a)} for a in anim_names
-            ]
+
+            # Auto-discover companion Spine bundles (e.g. `pskilltimeline_spines_1400901_base` for Shenliu's 3-starter summons!)
+            companions: List[Dict[str, Any]] = []
+            comp_prefix = f"{bundle.name}_"
+            for cb in sorted(pet_m.bundles, key=lambda x: x.name):
+                if not cb.name.startswith(comp_prefix):
+                    continue
+                _, cdp, _ = ym.bundle_cache_paths(pet_cdir, cb.fhash)
+                if not os.path.isfile(cdp):
+                    continue
+                try:
+                    with open(cdp, "rb") as cf:
+                        cenv = UnityPy.load(cf.read())
+                    c_skel: Optional[bytes] = None
+                    c_atlas = ""
+                    for co in cenv.objects:
+                        if co.type.name == "TextAsset":
+                            from . import sumo_studio as _ss
+                            try:
+                                cnm, craw = _ss.extract_textasset_raw_bytes(co)
+                            except Exception:
+                                continue
+                            cnml = str(cnm).lower()
+                            if (cnml.endswith(".skel") or "skel" in cnml) and c_skel is None:
+                                c_skel = craw
+                            elif (cnml.endswith(".atlas") or "atlas" in cnml) and not c_atlas:
+                                c_atlas = craw.decode("utf-8", errors="replace")
+                    if c_skel and c_atlas:
+                        cpages, _ = lhs.parse_spine_atlas_regions(c_atlas)
+                        try:
+                            canims = lhs.list_spine4_animations(c_skel)
+                        except Exception:
+                            canims = []
+                        cid = cb.name[len(comp_prefix) :]
+                        companions.append(
+                            {
+                                "id": cid,
+                                "bundle_name": cb.name,
+                                "fhash": cb.fhash,
+                                "skel_b64": base64.b64encode(c_skel).decode("ascii"),
+                                "atlas_text": c_atlas,
+                                "pages": [p["name"] for p in cpages],
+                                "animations": canims,
+                            }
+                        )
+                except Exception:
+                    pass
+
+            # Build unified animation list: combine main skeleton animations with companion summon combos!
+            main_set = set(anim_names)
+            idle_fallback = (
+                "await" if "await" in main_set else ("standby" if "standby" in main_set else ("idle" if "idle" in main_set else ""))
+            )
+            attack_main = "attack" if "attack" in main_set else (anim_names[0] if anim_names else "")
+
+            anims_out: List[Dict[str, Any]] = []
+            handled_main: set = set()
+
+            # 1) Put idle & appear first
+            for a in ("await", "standby", "idle", "appear"):
+                if a in main_set and a not in handled_main:
+                    anims_out.append({"name": a, "main_anim": a, "label": SEQ_LABELS.get(a.lower(), a)})
+                    handled_main.add(a)
+
+            # 2) Companion combo skills (e.g. Shenliu 1400901_base: attack1=烈焰猩猩, sa1=鲁斯王, cp1=布布花)
+            combo_entries: List[Dict[str, Any]] = []
+            for comp in companions:
+                cid = comp["id"]
+                atlas_up = comp["atlas_text"]
+                has_starters = ("BBH_" in atlas_up) and ("LS_" in atlas_up) and ("XX_" in atlas_up)
+                for ca in comp["animations"]:
+                    cal = ca.lower()
+                    if cal.startswith("attack"):
+                        lbl = "物攻 · 召唤鲁斯王" if has_starters else f"物攻 · 伴生演出 ({ca})"
+                        m_anim = attack_main
+                        order = 10
+                    elif cal.startswith("sa"):
+                        lbl = "特攻 · 召唤魔焰猩猩" if has_starters else f"特攻 · 伴生演出 ({ca})"
+                        m_anim = "sa" if "sa" in main_set else attack_main
+                        order = 20
+                    elif cal.startswith("cp"):
+                        lbl = "属性 · 召唤丽莎布布" if has_starters else f"属性 · 伴生演出 ({ca})"
+                        m_anim = "cp" if "cp" in main_set else attack_main
+                        order = 30
+                    else:
+                        lbl = f"{SEQ_LABELS.get(cal, ca)} · 伴生 ({cid})"
+                        m_anim = idle_fallback or attack_main
+                        order = 40
+                    combo_entries.append(
+                        {
+                            "_order": order,
+                            "name": f"{m_anim}+{ca}" if m_anim else ca,
+                            "main_anim": m_anim,
+                            "main_after": idle_fallback if (idle_fallback and m_anim != idle_fallback) else "",
+                            "companion_id": cid,
+                            "companion_anim": ca,
+                            "label": lbl,
+                        }
+                    )
+            combo_entries.sort(key=lambda x: x["_order"])
+            for ce in combo_entries:
+                ce.pop("_order", None)
+                anims_out.append(ce)
+
+            # 3) Remaining main-skeleton-only animations
+            for a in anim_names:
+                if a in handled_main:
+                    continue
+                lbl = SEQ_LABELS.get(a.lower(), a)
+                if combo_entries and a.lower() == "attack":
+                    lbl = "物攻 (仅本体)"
+                anims_out.append({"name": a, "main_anim": a, "label": lbl})
+                handled_main.add(a)
+
             return {
                 "pid": pid_s,
                 "kind": "SPINE4",
@@ -420,6 +533,7 @@ def extract_pet_animation_data(
                 "atlas_text": atlas_text,
                 "pages": [p["name"] for p in pages],
                 "animations": anims_out,
+                "companion_spines": companions,
                 "video": video_info,
             }
         if has_spine:
@@ -485,7 +599,13 @@ def _build_ft_animation_payload(
 
     for seq in clip_tree.get("Sequences") or []:
         sname = str(seq.get("Name") or "anim")
-        label = SEQ_LABELS.get(sname.lower(), sname)
+        sl = sname.lower()
+        if sl in SEQ_LABELS:
+            label = SEQ_LABELS[sl]
+        elif sl.startswith("moves_"):
+            label = f"第五/专属技 ({sname})"
+        else:
+            label = sname
         is_standby = sname.lower() in ("standby", "idle")
         seq_bounds = [1e9, 1e9, -1e9, -1e9]
         frames_out: List[List[List[Any]]] = []
@@ -765,14 +885,16 @@ def render_pet_spine_tex_png(
     pid: str,
     page_name: str,
     mode: str = "live",
+    bundle_override: str = "",
 ) -> Optional[bytes]:
-    """Return PNG bytes for a specific Spine atlas page (with optional in-memory parts override)."""
+    """Return PNG bytes for a specific Spine atlas page (supports companion Spine bundles & in-memory parts override)."""
     pid_s = str(int(str(pid).strip()))
     target_stem = os.path.splitext(os.path.basename(page_name))[0].lower()
     atlas_im: Optional[Image.Image] = None
     matched_tex_name = ""
+    b_ov = str(bundle_override or "").strip()
 
-    if mode == "parts" and data_root:
+    if not b_ov and mode == "parts" and data_root:
         meta = ap.load_pet_parts_status(data_root, pid_s)
         if meta and meta.get("base_atlases"):
             for tn, bp in meta["base_atlases"].items():
@@ -785,7 +907,20 @@ def render_pet_spine_tex_png(
                     break
 
     if atlas_im is None:
-        dp, _, _, _ = _locate_pet_bundle(game_root, pid_s)
+        if b_ov:
+            norm = ge.normalize_game_root(game_root)
+            if not norm or not b_ov.startswith(f"pskilltimeline_spines_{pid_s}_"):
+                return None
+            _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
+            _, pet_cdir = ym.package_dirs(norm, PET_PKG)
+            cb = pet_m.bundle_by_name.get(b_ov)
+            if not cb:
+                return None
+            _, dp, _ = ym.bundle_cache_paths(pet_cdir, cb.fhash)
+            if not os.path.isfile(dp):
+                return None
+        else:
+            dp, _, _, _ = _locate_pet_bundle(game_root, pid_s)
         with open(dp, "rb") as f:
             env = UnityPy.load(f.read())
         for obj in env.objects:
@@ -1041,11 +1176,17 @@ def _composite_additive(
 
 
 def render_pet_thumbnail_png(
-    game_root: str, pid: str, size: int = 200
+    game_root: str,
+    pid: str,
+    size: int = 200,
+    *,
+    bundle_path_override: Optional[str] = None,
 ) -> Optional[bytes]:
     """Render a crisp single-frame (standby frame 0) thumbnail directly from a cached FTRuntime bundle.
 
     Only parses the single chosen frame rather than the entire clip so even large 8K atlases stay fast.
+    When `bundle_path_override` is given (e.g. a pristine official backup bundle), renders from that file
+    instead of the live PetAnimPackage cache so Before/After comparisons show the true pre-swap sprite.
     Returns None when uncached, unsupported (non-FTRuntime), or empty.
     """
     norm = ge.normalize_game_root(game_root)
@@ -1053,7 +1194,12 @@ def render_pet_thumbnail_png(
         return None
     try:
         pid_s = str(int(str(pid).strip()))
-        dp, _, pet_m, pet_cdir = _locate_pet_bundle(norm, pid_s)
+        if bundle_path_override and os.path.isfile(bundle_path_override):
+            _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
+            _, pet_cdir = ym.package_dirs(norm, PET_PKG)
+            dp = bundle_path_override
+        else:
+            dp, _, pet_m, pet_cdir = _locate_pet_bundle(norm, pid_s)
     except Exception:
         return None
 
@@ -1512,3 +1658,162 @@ def export_pet_anim_png(
             "width": im.width,
             "height": im.height,
         }
+
+
+def export_pet_anim_webp(
+    data_root: str,
+    frames_b64: Sequence[str],
+    *,
+    fps: int = 24,
+    filename_prefix: str = "pet",
+    target_size: int = 512,
+    bg_mode: str = "transparent",
+    auto_crop: bool = True,
+    lossless: bool = False,
+    quality: int = 92,
+    out_subdir: str = "pet_gifs",
+) -> Dict[str, Any]:
+    """Encode rendered pet animation RGBA frames into a full-alpha animated WebP (no 256-color GIF banding)."""
+    if not frames_b64:
+        raise RuntimeError("没有收到任何动画帧数据")
+    fps_clamped = max(5, min(60, int(fps or 24)))
+    duration_ms = max(16, int(round(1000.0 / fps_clamped)))
+    bg_norm = bg_mode if bg_mode in ("transparent", "dark", "light") else "transparent"
+    solid = _BG_SOLID_COLORS.get(bg_norm)
+
+    rgba_frames: List[Image.Image] = []
+    for raw_b64 in frames_b64:
+        raw = _decode_png_data_url(raw_b64)
+        with Image.open(io.BytesIO(raw)) as im0:
+            rgba_frames.append(im0.convert("RGBA"))
+
+    prepared = _prepare_pet_export_frames(
+        rgba_frames,
+        target_size=int(target_size or 512),
+        auto_crop=bool(auto_crop),
+    )
+    out_frames: List[Image.Image] = []
+    for im in prepared:
+        if solid is not None:
+            bg = Image.new("RGBA", im.size, solid)
+            out_frames.append(Image.alpha_composite(bg, im).convert("RGBA"))
+        else:
+            out_frames.append(im.convert("RGBA"))
+
+    subdir = out_subdir or "pet_gifs"
+    out_dir = os.path.join(os.path.abspath(data_root), "exports", subdir)
+    os.makedirs(out_dir, exist_ok=True)
+    safe_prefix = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]+", "_", filename_prefix or "pet").strip("_") or "pet"
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = f"{safe_prefix}_{ts}.webp"
+    out_path = os.path.join(out_dir, fname)
+
+    buf = io.BytesIO()
+    out_frames[0].save(
+        buf,
+        format="WEBP",
+        save_all=True,
+        append_images=out_frames[1:],
+        duration=duration_ms,
+        loop=0,
+        lossless=bool(lossless),
+        quality=max(60, min(100, int(quality or 92))),
+        method=4,
+        background=(0, 0, 0, 0),
+    )
+    webp_bytes = buf.getvalue()
+    ge.atomic_write_bytes(out_path, webp_bytes)
+
+    return {
+        "file": out_path,
+        "filename": fname,
+        "out_dir": out_dir,
+        "url": f"/api/exported_media/{subdir}/{fname}",
+        "format": "webp",
+        "frames": len(out_frames),
+        "fps": fps_clamped,
+        "duration_ms": duration_ms,
+        "bg_mode": bg_norm,
+        "lossless": bool(lossless),
+        "size_bytes": len(webp_bytes),
+        "width": out_frames[0].width,
+        "height": out_frames[0].height,
+    }
+
+
+def export_pet_anim_png_zip(
+    data_root: str,
+    frames_b64: Sequence[str],
+    *,
+    fps: int = 24,
+    filename_prefix: str = "pet",
+    target_size: int = 512,
+    bg_mode: str = "transparent",
+    auto_crop: bool = True,
+    out_subdir: str = "pet_gifs",
+) -> Dict[str, Any]:
+    """Export every animation frame as a lossless transparent RGBA PNG sequence packed into a `.zip`."""
+    if not frames_b64:
+        raise RuntimeError("没有收到任何动画帧数据")
+    fps_clamped = max(5, min(60, int(fps or 24)))
+    bg_norm = bg_mode if bg_mode in ("transparent", "dark", "light") else "transparent"
+    solid = _BG_SOLID_COLORS.get(bg_norm)
+
+    rgba_frames: List[Image.Image] = []
+    for raw_b64 in frames_b64:
+        raw = _decode_png_data_url(raw_b64)
+        with Image.open(io.BytesIO(raw)) as im0:
+            rgba_frames.append(im0.convert("RGBA"))
+
+    prepared = _prepare_pet_export_frames(
+        rgba_frames,
+        target_size=int(target_size or 512),
+        auto_crop=bool(auto_crop),
+    )
+
+    subdir = out_subdir or "pet_gifs"
+    out_dir = os.path.join(os.path.abspath(data_root), "exports", subdir)
+    os.makedirs(out_dir, exist_ok=True)
+    safe_prefix = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]+", "_", filename_prefix or "pet").strip("_") or "pet"
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = f"{safe_prefix}_frames_{ts}.zip"
+    out_path = os.path.join(out_dir, fname)
+
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for idx, im in enumerate(prepared, start=1):
+            frame_im = im
+            if solid is not None:
+                bg = Image.new("RGBA", im.size, solid)
+                frame_im = Image.alpha_composite(bg, im)
+            pbuf = io.BytesIO()
+            frame_im.save(pbuf, format="PNG")
+            zf.writestr(f"frame_{idx:04d}.png", pbuf.getvalue())
+        meta = {
+            "prefix": safe_prefix,
+            "frames": len(prepared),
+            "fps": fps_clamped,
+            "width": prepared[0].width,
+            "height": prepared[0].height,
+            "bg_mode": bg_norm,
+            "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "generator": "SeerSkin Studio v2.0 (Minakami佑栖 & 哈基米)",
+        }
+        zf.writestr("meta.json", json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
+
+    zip_bytes = zbuf.getvalue()
+    ge.atomic_write_bytes(out_path, zip_bytes)
+
+    return {
+        "file": out_path,
+        "filename": fname,
+        "out_dir": out_dir,
+        "url": f"/api/exported_media/{subdir}/{fname}",
+        "format": "png_zip",
+        "frames": len(prepared),
+        "fps": fps_clamped,
+        "bg_mode": bg_norm,
+        "size_bytes": len(zip_bytes),
+        "width": prepared[0].width,
+        "height": prepared[0].height,
+    }

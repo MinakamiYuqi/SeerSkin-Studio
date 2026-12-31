@@ -196,18 +196,63 @@
       const stateData = new spine.AnimationStateData(skelData);
       const animState = new spine.AnimationState(stateData);
       const anims = (skelData.animations || []).map((a) => a.name);
-      if (anims.length) animState.setAnimation(0, anims[0], true);
+      if (anims.length) {
+        const prefAnim = anims.find((n) => n.toLowerCase() === "await") || anims[0];
+        animState.setAnimation(0, prefAnim, true);
+      }
       animState.apply(skel);
       skel.updateWorldTransform();
 
       const offset = new spine.Vector2();
       const size = new spine.Vector2();
       skel.getBounds(offset, size, []);
-      const cx = offset.x + size.x * 0.5;
-      const cy = offset.y + size.y * 0.5;
+      let cx = offset.x + size.x * 0.5;
+      let cy = offset.y + size.y * 0.5;
       let fitScale = cfg.scale || 0.45;
       if (cfg.coverMode && size.x > 10 && size.y > 10) {
-        fitScale = Math.max(inst.scene.canvas_w / size.x, inst.scene.canvas_h / size.y);
+        // For full-screen animated backgrounds (e.g. 2027yearsbg), particles/fish often fly outside the
+        // actual backdrop rect; prefer the `bg` attachment's exact world bounds when present!
+        let bgW = 0, bgH = 0, bgCx = cx, bgCy = cy;
+        try {
+          const verts = new Float32Array(256);
+          for (const slot of skel.drawOrder || []) {
+            const att = slot && slot.getAttachment && slot.getAttachment();
+            if (!att) continue;
+            const nm = String((slot.data && slot.data.name) || att.name || "").toLowerCase();
+            if (nm === "bg" || nm === "beijing" || nm.endsWith("_bg")) {
+              let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+              if (att instanceof spine.RegionAttachment) {
+                att.computeWorldVertices(slot, verts, 0, 2);
+                for (let k = 0; k < 8; k += 2) {
+                  minX = Math.min(minX, verts[k]); maxX = Math.max(maxX, verts[k]);
+                  minY = Math.min(minY, verts[k + 1]); maxY = Math.max(maxY, verts[k + 1]);
+                }
+              } else if (att instanceof spine.MeshAttachment) {
+                const nLen = att.worldVerticesLength || 0;
+                const mv = nLen > verts.length ? new Float32Array(nLen) : verts;
+                att.computeWorldVertices(slot, 0, nLen, mv, 0, 2);
+                for (let k = 0; k < nLen; k += 2) {
+                  minX = Math.min(minX, mv[k]); maxX = Math.max(maxX, mv[k]);
+                  minY = Math.min(minY, mv[k + 1]); maxY = Math.max(maxY, mv[k + 1]);
+                }
+              }
+              if (Number.isFinite(minX) && (maxX - minX) > 200 && (maxY - minY) > 120) {
+                bgW = maxX - minX;
+                bgH = maxY - minY;
+                bgCx = (minX + maxX) * 0.5;
+                bgCy = (minY + maxY) * 0.5;
+                break;
+              }
+            }
+          }
+        } catch (_e) {}
+        if (bgW > 200 && bgH > 120) {
+          cx = bgCx;
+          cy = bgCy;
+          fitScale = Math.max(inst.scene.canvas_w / bgW, inst.scene.canvas_h / bgH);
+        } else {
+          fitScale = Math.max(inst.scene.canvas_w / size.x, inst.scene.canvas_h / size.y);
+        }
       } else if (size.y > 10) {
         fitScale = (inst.scene.canvas_h * 1.15) / size.y;
       }
@@ -1816,6 +1861,7 @@
                           onclick="uiVisualComposer.replaceLayerDirect('${esc(inst.containerId)}','${esc(h.bundle)}','${esc(h.item)}','${esc(h.label)}',${h.src_w || 512},${h.src_h || 512},'${fitDefault}',${!!h.is_backdrop},this)">🖼️ 裁剪换图</button>
                   <button class="btn btn-sm" style="padding:2px 7px;font-size:11.5px"
                           onclick="uiVisualComposer.exportLayer('${esc(h.bundle)}','${esc(h.item)}',this)" title="导出原图">⬇️</button>
+                  ${h.modified ? `<button class="btn btn-sm btn-teal" style="padding:2px 7px;font-size:11.5px" onclick="window.CompareSlider&&CompareSlider.openModal({title:'↔️ UI 贴图对比 · ${esc(h.label)}',beforeUrl:'/api/media/any_ui_sprite/${encodeURIComponent(h.bundle)}/${encodeURIComponent(h.item)}?orig=1',afterUrl:'/api/media/any_ui_sprite/${encodeURIComponent(h.bundle)}/${encodeURIComponent(h.item)}?v=${_ver}',beforeLabel:'官方原图',afterLabel:'当前魔改图'})" title="滑块对比官方原图与当前魔改图">↔️</button>` : ""}
                   ${h.modified && h.entry_id ? `<button class="btn btn-sm btn-danger" style="padding:2px 7px;font-size:11.5px" onclick="uiVisualComposer.restoreLayer('${esc(inst.containerId)}','${esc(h.entry_id)}',this)" title="还原官方原图">↩️</button>` : ""}
                 </div>
               </div>

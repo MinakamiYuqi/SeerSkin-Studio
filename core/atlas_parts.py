@@ -9,7 +9,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 import UnityPy
 
 from . import game_env as ge
@@ -463,10 +463,294 @@ def split_pet_atlas_parts(
 
     body_cnt = sum(1 for p in exported_parts if p["group"] == "body")
     fx_cnt = len(exported_parts) - body_cnt
+    # Auto-generate numbered parts reference map (_parts_reference_map.png)
+    try:
+        ref_info = generate_parts_reference_map(norm, data_root, pid_s, meta=meta)
+        meta["reference_map"] = ref_info.get("file", "")
+        meta["reference_map_url"] = ref_info.get("url", "")
+        ge.atomic_write_json(os.path.join(out_dir, "parts_meta.json"), meta)
+    except Exception as _re:
+        log(f"[参考图跳过] 编号参考图生成失败（不影响部件拆解）：{_re}")
+
     log(
         f"[部件拆解] 精灵 #{pid_s} ({method}) 拆出 {len(exported_parts)} 个独立部件（本体核心 {body_cnt} + 特效 {fx_cnt}）-> {parts_subdir}"
     )
     return meta
+
+
+def _load_cn_font(size: int) -> ImageFont.ImageFont:
+    for fp in (
+        r"C:\Windows\Fonts\msyhbd.ttc",
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\arialbd.ttf",
+    ):
+        if os.path.isfile(fp):
+            try:
+                return ImageFont.truetype(fp, size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def _estimate_ft_part_orientations(game_root: str, pid_s: str, parts: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Use anim_preview affine matrices (if FTRuntime) to tag each part's real in-game rotation/mirror."""
+    if not game_root:
+        return {}
+    try:
+        from . import anim_preview as anp
+        import math
+
+        adata = anp.extract_pet_animation_data(game_root, pid_s)
+        if not adata or adata.get("kind") != "FTRUNTIME":
+            return {}
+        # Collect first-seen affine matrix per UV box center
+        quad_orients: List[Tuple[float, float, int, bool]] = []
+        seqs = adata.get("sequences") or []
+        # Prioritize standby/idle sequence
+        seqs_sorted = sorted(seqs, key=lambda s: 0 if str(s.get("name", "")).lower() in ("standby", "idle", "await") else 1)
+        for seq in seqs_sorted[:3]:
+            frames = seq.get("frames") or []
+            for fr in frames[:3]:
+                for q in fr:
+                    if len(q) < 10:
+                        continue
+                    v0x, v0y, v1x, v1y, v3x, v3y, sx, sy, sw, sh = q[:10]
+                    if abs(sw) < 1e-4 or abs(sh) < 1e-4:
+                        continue
+                    a = (v1x - v0x) / sw
+                    b = -(v1y - v0y) / sw
+                    c = (v0x - v3x) / sh
+                    d = -(v0y - v3y) / sh
+                    det = a * d - b * c
+                    mirrored = det < 0
+                    cw_deg = int(round(math.degrees(math.atan2(b, a)) % 360))
+                    # Snap near 0/90/180/270
+                    for snap in (0, 90, 180, 270, 360):
+                        if abs(cw_deg - snap) <= 15:
+                            cw_deg = snap % 360
+                            break
+                    cx = sx + sw * 0.5
+                    cy = sy + sh * 0.5
+                    quad_orients.append((cx, cy, cw_deg, mirrored))
+        if not quad_orients:
+            return {}
+
+        out: Dict[str, str] = {}
+        for p in parts:
+            x0, y0, x1, y1 = p.get("rect") or [0, 0, 0, 0]
+            best = None
+            for cx, cy, deg, mir in quad_orients:
+                if x0 - 4 <= cx <= x1 + 4 and y0 - 4 <= cy <= y1 + 4:
+                    best = (deg, mir)
+                    break
+            if best:
+                deg, mir = best
+                tags = []
+                if deg not in (0, 360):
+                    tags.append(f"转{deg}°")
+                if mir:
+                    tags.append("镜像")
+                if tags:
+                    out[str(p.get("id") or "")] = " ".join(tags)
+        return out
+    except Exception:
+        return {}
+
+
+def generate_parts_reference_map(
+    game_root: str,
+    data_root: str,
+    pid: str,
+    *,
+    meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Generate a high-clarity numbered visual reference sheet (`_parts_reference_map.png`) for artists."""
+    pid_s = str(int(str(pid).strip()))
+    if meta is None:
+        meta = load_pet_parts_status(data_root, pid_s)
+    if not meta:
+        raise RuntimeError(f"未找到精灵 #{pid_s} 的部件拆解记录，请先拆解部件")
+
+    out_dir = meta["out_dir"]
+    parts = meta.get("parts") or []
+    base_atlases = meta.get("base_atlases") or {}
+    if not base_atlases:
+        raise RuntimeError("未找到原始底图")
+
+    # Pick primary atlas (with the most body parts)
+    tex_counts: Dict[str, int] = {}
+    for p in parts:
+        tn = p.get("tex_name", "")
+        tex_counts[tn] = tex_counts.get(tn, 0) + (3 if p.get("group") == "body" else 1)
+    primary_tex = max(base_atlases.keys(), key=lambda k: tex_counts.get(k, 0))
+    base_path = base_atlases[primary_tex]
+    if not os.path.isfile(base_path):
+        raise RuntimeError(f"底图文件缺失：{base_path}")
+
+    orient_tags = _estimate_ft_part_orientations(game_root, pid_s, parts) if meta.get("method") == "ftruntime_uv" else {}
+
+    with Image.open(base_path) as im0:
+        atlas_im = im0.convert("RGBA")
+
+    aw, ah = atlas_im.size
+    # Scale atlas nicely to max 1024px side so labels are super legible
+    target_atlas_max = 1024
+    scale = min(1.0, target_atlas_max / float(max(aw, ah, 1)))
+    if max(aw, ah) < 640:
+        scale = min(2.0, 760.0 / float(max(aw, ah, 1)))
+    dw = max(240, int(round(aw * scale)))
+    dh = max(240, int(round(ah * scale)))
+    atlas_scaled = atlas_im.resize((dw, dh), Image.Resampling.LANCZOS)
+
+    # Checkerboard dark backdrop under atlas
+    header_h = 74
+    pad = 24
+    legend_w = 420
+    primary_parts = [p for p in parts if p.get("tex_name") == primary_tex]
+    row_h = 26
+    legend_h_needed = max(dh, 44 + min(len(primary_parts), 65) * row_h + 24)
+    canvas_w = pad + dw + pad + legend_w + pad
+    canvas_h = header_h + pad + legend_h_needed + pad
+
+    canvas = Image.new("RGBA", (canvas_w, canvas_h), (14, 19, 32, 255))
+    draw = ImageDraw.Draw(canvas)
+
+    # Header bar
+    draw.rectangle([0, 0, canvas_w, header_h], fill=(20, 29, 48, 255))
+    draw.line([0, header_h - 1, canvas_w, header_h - 1], fill=(54, 78, 120, 255), width=2)
+
+    f_title = _load_cn_font(22)
+    f_sub = _load_cn_font(13)
+    f_badge = _load_cn_font(13)
+    f_row = _load_cn_font(13)
+
+    body_cnt = sum(1 for p in parts if p.get("group") == "body")
+    fx_cnt = len(parts) - body_cnt
+    draw.text((pad, 14), f"精灵 #{pid_s} 部件编号参考图（{meta.get('method', '')}）", fill=(238, 244, 255, 255), font=f_title)
+    draw.text(
+        (pad, 46),
+        f"共 {len(parts)} 个部件（绿色=本体核心 {body_cnt} / 紫色=特效 {fx_cnt}）· 图集 {primary_tex} ({aw}×{ah}) · 对照右侧文件名修改保存即可热重载预览",
+        fill=(152, 174, 212, 255),
+        font=f_sub,
+    )
+
+    # Draw dark checkerboard behind atlas
+    ax0, ay0 = pad, header_h + pad
+    tile = 20
+    for yy in range(0, dh, tile):
+        for xx in range(0, dw, tile):
+            c = (28, 36, 54, 255) if ((xx // tile + yy // tile) % 2 == 0) else (22, 29, 44, 255)
+            draw.rectangle([ax0 + xx, ay0 + yy, min(ax0 + dw, ax0 + xx + tile), min(ay0 + dh, ay0 + yy + tile)], fill=c)
+    canvas.alpha_composite(atlas_scaled, (ax0, ay0))
+    draw.rectangle([ax0 - 1, ay0 - 1, ax0 + dw, ay0 + dh], outline=(68, 96, 144, 255), width=2)
+
+    # Draw numbered bounding boxes on atlas
+    for idx, p in enumerate(primary_parts, start=1):
+        rx0, ry0, rx1, ry1 = p["rect"]
+        bx0 = ax0 + int(round(rx0 * scale))
+        by0 = ay0 + int(round(ry0 * scale))
+        bx1 = ax0 + int(round(rx1 * scale))
+        by1 = ay0 + int(round(ry1 * scale))
+        is_body = (p.get("group") == "body")
+        col = (46, 224, 152, 255) if is_body else (178, 120, 255, 255)
+        bg_col = (16, 118, 76, 235) if is_body else (96, 52, 158, 235)
+        draw.rectangle([bx0, by0, bx1, by1], outline=col, width=2)
+
+        num_txt = f"{idx:02d}"
+        tb = draw.textbbox((0, 0), num_txt, font=f_badge)
+        tw_t = tb[2] - tb[0] + 8
+        th_t = tb[3] - tb[1] + 4
+        lx = max(ax0, min(ax0 + dw - tw_t, bx0))
+        ly = max(ay0, min(ay0 + dh - th_t, by0))
+        draw.rectangle([lx, ly, lx + tw_t, ly + th_t], fill=bg_col, outline=col, width=1)
+        draw.text((lx + 4, ly + 1), num_txt, fill=(255, 255, 255, 255), font=f_badge)
+
+    # Right-hand legend panel
+    lx0 = ax0 + dw + pad
+    ly0 = ay0
+    draw.rounded_rectangle(
+        [lx0, ly0, lx0 + legend_w, ly0 + legend_h_needed],
+        radius=12,
+        fill=(21, 30, 49, 255),
+        outline=(48, 68, 104, 255),
+        width=1,
+    )
+    draw.text((lx0 + 14, ly0 + 12), "编号 → 部件文件名与方向提示", fill=(230, 238, 255, 255), font=f_badge)
+    draw.line([lx0 + 12, ly0 + 34, lx0 + legend_w - 12, ly0 + 34], fill=(48, 68, 104, 255), width=1)
+
+    max_rows = 65
+    for idx, p in enumerate(primary_parts[:max_rows], start=1):
+        ry = ly0 + 42 + (idx - 1) * row_h
+        is_body = (p.get("group") == "body")
+        pill_col = (24, 134, 88, 255) if is_body else (108, 60, 174, 255)
+        draw.rounded_rectangle([lx0 + 12, ry, lx0 + 40, ry + 20], radius=5, fill=pill_col)
+        draw.text((lx0 + 17, ry + 2), f"{idx:02d}", fill=(255, 255, 255, 255), font=f_row)
+
+        fn = str(p.get("filename") or p.get("id") or "")
+        otag = orient_tags.get(str(p.get("id") or ""), "")
+        rot_sp = int(p.get("rotate", 0))
+        if not otag and rot_sp:
+            otag = f"Spine {rot_sp}°"
+        label_str = f"{fn}" + (f"  [{otag}]" if otag else "")
+        if len(label_str) > 38:
+            label_str = label_str[:36] + "…"
+        txt_col = (232, 240, 255, 255) if is_body else (202, 184, 240, 255)
+        draw.text((lx0 + 48, ry + 2), label_str, fill=txt_col, font=f_row)
+
+    if len(primary_parts) > max_rows:
+        draw.text(
+            (lx0 + 14, ly0 + 42 + max_rows * row_h),
+            f"… 其余 {len(primary_parts) - max_rows} 个部件请见 parts/ 目录",
+            fill=(140, 160, 196, 255),
+            font=f_row,
+        )
+
+    out_path = os.path.join(out_dir, "_parts_reference_map.png")
+    canvas.save(out_path, format="PNG")
+    return {
+        "pid": pid_s,
+        "file": out_path,
+        "filename": "_parts_reference_map.png",
+        "url": f"/api/exported_media/pet_{pid_s}_parts/_parts_reference_map.png",
+        "width": canvas_w,
+        "height": canvas_h,
+        "parts_count": len(parts),
+        "orientations": orient_tags,
+    }
+
+
+def get_parts_dir_signature(data_root: str, pid: str) -> Dict[str, Any]:
+    """Ultra-lightweight mtime+size signature of `pet_<pid>_parts/parts/` for PS Ctrl+S hot-reload."""
+    pid_s = str(int(str(pid).strip()))
+    parts_dir = os.path.join(data_root, "exports", f"pet_{pid_s}_parts", "parts")
+    if not os.path.isdir(parts_dir):
+        return {"pid": pid_s, "exists": False, "sig": "", "count": 0, "latest_mtime": 0.0, "latest_file": ""}
+    h = hashlib.md5()
+    cnt = 0
+    latest_mt = 0.0
+    latest_fn = ""
+    try:
+        entries = sorted(os.scandir(parts_dir), key=lambda e: e.name)
+        for ent in entries:
+            if not ent.is_file() or not ent.name.lower().endswith(".png"):
+                continue
+            st = ent.stat()
+            cnt += 1
+            h.update(f"{ent.name}:{st.st_mtime_ns}:{st.st_size}|".encode("utf-8"))
+            if st.st_mtime > latest_mt:
+                latest_mt = st.st_mtime
+                latest_fn = ent.name
+    except OSError:
+        pass
+    return {
+        "pid": pid_s,
+        "exists": True,
+        "sig": h.hexdigest(),
+        "count": cnt,
+        "latest_mtime": latest_mt,
+        "latest_file": latest_fn,
+    }
 
 
 def load_pet_parts_status(data_root: str, pid: str) -> Optional[Dict[str, Any]]:

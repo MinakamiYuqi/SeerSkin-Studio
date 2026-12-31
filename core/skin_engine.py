@@ -1087,30 +1087,70 @@ class SkinEngine:
         return idx.get(str(pid).strip())
 
     def get_pet_thumb_png(
-        self, game_root: str, pid: str, prefer_live: bool = False
+        self,
+        game_root: str,
+        pid: str,
+        prefer_live: bool = False,
+        prefer_orig: bool = False,
+        size: int = 200,
     ) -> Optional[bytes]:
-        """Render & disk-cache a real-model standby frame-0 PNG thumbnail from local PetAnimPackage."""
+        """Render & disk-cache a real-model standby frame-0 PNG thumbnail from local PetAnimPackage.
+
+        When `prefer_orig=True`, checks `active_swaps` for the pet's original official backup bundle
+        so Before/After comparison always renders the true pre-swap sprite even while swapped.
+        """
         pid_s = str(pid).strip()
         if not pid_s.isdigit():
             return None
         norm = ge.normalize_game_root(game_root)
         if not norm:
             return None
-        try:
-            _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
-            _, pet_cdir = ym.package_dirs(norm, PET_PKG)
-            p_hit = pet_m.find_asset(PET_PREFAB_FMT % pid_s)
-            if not p_hit:
+        sz = max(128, min(768, int(size or 200)))
+
+        bundle_override: Optional[str] = None
+        use_hash = ""
+        if prefer_orig:
+            try:
+                for rec in self.load_active_swaps():
+                    if str(rec.get("target_pid", "")) == pid_s and rec.get("package") == PET_PKG:
+                        ofh = str(rec.get("orig_fhash") or "").strip()
+                        cands = []
+                        if ofh:
+                            cands.append(ge.original_bundle_backup_path(self.data_root, PET_PKG, ofh))
+                        ob_rel = str(rec.get("orig_bundle") or "").strip()
+                        if ob_rel:
+                            cands.append(
+                                ob_rel if os.path.isabs(ob_rel) else os.path.join(self.data_root, "backup", ob_rel)
+                            )
+                        for cp in cands:
+                            if cp and os.path.isfile(cp):
+                                bundle_override = cp
+                                use_hash = ofh or "orig"
+                                break
+                        if bundle_override:
+                            break
+            except Exception:
+                bundle_override = None
+
+        if not bundle_override:
+            try:
+                _, _, _, _, pet_m = ym.load_package_manifest(norm, PET_PKG)
+                _, pet_cdir = ym.package_dirs(norm, PET_PKG)
+                p_hit = pet_m.find_asset(PET_PREFAB_FMT % pid_s)
+                if not p_hit:
+                    return None
+                _, pb = p_hit
+                _, pdp, _ = ym.bundle_cache_paths(pet_cdir, pb.fhash)
+                if not os.path.isfile(pdp):
+                    return None
+                use_hash = pb.fhash
+            except Exception:
                 return None
-            _, pb = p_hit
-            _, pdp, _ = ym.bundle_cache_paths(pet_cdir, pb.fhash)
-            if not os.path.isfile(pdp):
-                return None
-        except Exception:
-            return None
 
         os.makedirs(self.head_cache_dir, exist_ok=True)
-        cache_path = os.path.join(self.head_cache_dir, f"model_{pid_s}_{pb.fhash[:8]}.png")
+        size_tag = "" if sz == 200 else f"_s{sz}"
+        orig_tag = "_orig" if bundle_override else ""
+        cache_path = os.path.join(self.head_cache_dir, f"model_{pid_s}_{use_hash[:8]}{orig_tag}{size_tag}.png")
         if not prefer_live and os.path.isfile(cache_path):
             with open(cache_path, "rb") as f:
                 return f.read()
@@ -1123,7 +1163,9 @@ class SkinEngine:
             from . import anim_preview as ap_mod
 
             with _THUMB_RENDER_SEM:
-                png = ap_mod.render_pet_thumbnail_png(norm, pid_s, size=200)
+                png = ap_mod.render_pet_thumbnail_png(
+                    norm, pid_s, size=sz, bundle_path_override=bundle_override
+                )
             if png and not prefer_live:
                 try:
                     ge.atomic_write_bytes(cache_path, png)
