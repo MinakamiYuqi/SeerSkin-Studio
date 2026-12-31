@@ -47,7 +47,10 @@ fun StyleStudioSubTab(vm: StudioViewModel) {
         if (vm.gameValid) vm.loadStyleStudio()
     }
 
-    var section by remember { mutableIntStateOf(0) }
+    var section by remember { mutableIntStateOf(vm.selectedStyleSection) }
+    LaunchedEffect(vm.selectedStyleSection) {
+        if (section != vm.selectedStyleSection) section = vm.selectedStyleSection
+    }
     val snap = vm.styleSnapshot
 
     // Shared touch crop state
@@ -112,11 +115,12 @@ fun StyleStudioSubTab(vm: StudioViewModel) {
                 5 to "🏟️ 实机对战背景",
                 6 to "🎵 主页背景&视频BGM",
                 7 to "🔭 周更透视镜",
+                8 to "👔 赛尔装扮&坐骑",
             )
             items(pills) { (idx, label) ->
                 FilterChip(
                     selected = section == idx,
-                    onClick = { section = idx },
+                    onClick = { section = idx; vm.selectedStyleSection = idx },
                     label = { Text(label, fontSize = 12.5.sp, fontWeight = if (section == idx) FontWeight.Bold else FontWeight.Normal) },
                 )
             }
@@ -149,7 +153,14 @@ fun StyleStudioSubTab(vm: StudioViewModel) {
             4 -> VoiceAndSignboardSection(vm)
             5 -> BattleSceneBgSection(vm, snap, ::launchCroppedPick)
             6 -> LobbyAndBgmSection(vm, snap, ::launchCroppedPick)
-            else -> UpdateRadarSection(vm)
+            7 -> UpdateRadarSection(vm)
+            else -> AvatarDressupSection(
+                engine = vm.avatarDressupEngine,
+                onLog = { vm.appendLog(it) },
+                onToast = { msg, _ -> vm.showSnack(msg) },
+                initialSubTab = vm.pendingAvatarDressupSubTab,
+                initialHighlightFlyId = vm.pendingAvatarFlyId,
+            )
         }
     }
 }
@@ -308,6 +319,21 @@ private fun ProfileAndEmojiSection(
                         fontSize = 11.5.sp,
                         color = TextSec,
                     )
+                    FilledTonalButton(
+                        onClick = {
+                            val bCat = when (cat) {
+                                "emoji" -> com.minakami.seerskin.core.BatchImportEngine.CAT_EMOTICON
+                                "avatar_frame" -> com.minakami.seerskin.core.BatchImportEngine.CAT_HEADFRAME
+                                else -> com.minakami.seerskin.core.BatchImportEngine.CAT_PET_TYPE
+                            }
+                            vm.openBatchImport(bCat)
+                        },
+                        enabled = !vm.isBusy,
+                        modifier = Modifier.fillMaxWidth().height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) {
+                        Text("📂 按文件名批量替换散装图包（属性 / 表情 / 头像框 / 刻印）", fontSize = 11.5.sp)
+                    }
                     if (cat == "avatar_head") {
                         Surface(
                             color = AccentTeal.copy(alpha = 0.12f),
@@ -1069,20 +1095,44 @@ private fun LobbyAndBgmSection(
                 for ((bn, title, desc) in videoSlots) {
                     val rec = activeVideoMap[bn]
                     val isMod = rec != null
+                    val isLive = rec == null || vm.modeLiveStatusMap[rec.id] != false
+                    val isOverwritten = isMod && !isLive
                     Card(
                         colors = CardDefaults.cardColors(containerColor = BgCard),
-                        border = BorderStroke(1.dp, if (isMod) AccentTeal else BorderBlue),
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                isOverwritten -> Color(0xFFF59E0B)
+                                isMod -> AccentTeal
+                                else -> BorderBlue
+                            },
+                        ),
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(title, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                             Text(
-                                if (isMod) rec!!.detail else desc,
+                                when {
+                                    isOverwritten -> "⚠️ 已被官服周更覆盖（当前游戏为官版）· 原设：${rec!!.detail}"
+                                    isMod -> "🟢 已生效：${rec!!.detail}"
+                                    else -> desc
+                                },
                                 fontSize = 11.5.sp,
-                                color = if (isMod) AccentTeal else TextSec,
+                                color = when {
+                                    isOverwritten -> Color(0xFFFBBF24)
+                                    isMod -> AccentTeal
+                                    else -> TextSec
+                                },
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (bn == "game_videos_login_loop_2") {
+                                if (isOverwritten) {
+                                    Button(
+                                        onClick = { vm.reloadModeRecord(rec!!.id) },
+                                        enabled = !vm.isBusy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                        modifier = Modifier.weight(1f).height(32.dp),
+                                    ) { Text("🔄 重新生效", fontSize = 11.5.sp) }
+                                } else if (bn == "game_videos_login_loop_2") {
                                     Button(
                                         onClick = { vm.applyTakeoffFastSkip() },
                                         enabled = !vm.isBusy,
@@ -1105,7 +1155,7 @@ private fun LobbyAndBgmSection(
                                         enabled = !vm.isBusy,
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                         modifier = Modifier.height(32.dp),
-                                    ) { Text("还原", fontSize = 11.5.sp, color = Color(0xFFF87171)) }
+                                    ) { Text(if (isOverwritten) "清除记录" else "还原", fontSize = 11.5.sp, color = Color(0xFFF87171)) }
                                 }
                             }
                         }
@@ -1247,6 +1297,16 @@ private fun UpdateRadarSection(vm: StudioViewModel) {
                             "💡 已自动存档当前官方清单快照！等下次游戏周更后再点这里，即可 1 秒透视新增精灵、皮肤、立绘与活动素材。",
                             fontSize = 11.5.sp,
                             color = AccentTeal,
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { vm.generateAndShareWeeklyPoster() },
+                        enabled = !vm.posterGenerating && !vm.radarLoading,
+                        modifier = Modifier.fillMaxWidth().height(36.dp),
+                    ) {
+                        Text(
+                            if (vm.posterGenerating) "⏳ 正在渲染 1080px 杂志风长图..." else "📰 一键生成 1080px 周更图鉴日报长图并分享",
+                            fontSize = 12.sp,
                         )
                     }
                 }

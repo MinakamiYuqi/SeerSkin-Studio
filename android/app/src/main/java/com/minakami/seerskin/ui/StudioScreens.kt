@@ -365,6 +365,31 @@ fun StudioMainScreen(vm: StudioViewModel) {
             onSavedToGallery = { msg -> vm.showSnack(msg) },
         )
     }
+
+    vm.activeCompare?.let { cmp ->
+        CompareSliderDialog(
+            title = cmp.title,
+            beforeBitmap = cmp.beforeBitmap,
+            afterBitmap = cmp.afterBitmap,
+            beforeLabel = cmp.beforeLabel,
+            afterLabel = cmp.afterLabel,
+            loading = cmp.loading,
+            onDismiss = { vm.dismissCompare() },
+        )
+    }
+
+    if (vm.showBatchImportDialog) {
+        BatchImportDialog(
+            engine = vm.batchImportEngine,
+            initialCategory = vm.batchImportCategory,
+            onDismiss = { vm.showBatchImportDialog = false },
+            onApplied = { res ->
+                vm.showBatchImportDialog = false
+                vm.showSnack("批量导入完成：成功 ${res.appliedCount} 项，跳过 ${res.skippedCount} 项")
+                vm.loadStyleStudio(force = true)
+            },
+        )
+    }
 }
 
 @Composable
@@ -755,6 +780,33 @@ private fun SwapCatalogTab(vm: StudioViewModel) {
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // v2.0.0 Quick shortcuts bar: Skill Videos & Speed / Avatar Dressup / Batch Import
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    AssistChip(
+                        onClick = {
+                            vm.selectedWorkshopSubTab = 4
+                            vm.selectedMainTab = 3
+                        },
+                        label = { Text("🎞️ 技能视频 & 倍速", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { vm.jumpToAvatarDressup(0) },
+                        label = { Text("👔 赛尔套装 & 坐骑", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { vm.openBatchImport(com.minakami.seerskin.core.BatchImportEngine.CAT_PET_TYPE) },
+                        label = { Text("📂 批量换散装图包", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                    )
+                }
+            }
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = BgCard),
@@ -2892,14 +2944,23 @@ private fun BuiltinAuthorSkinsSubTab(vm: StudioViewModel) {
                         }
                         Text(sk.desc, fontSize = 12.5.sp, color = TextSec, lineHeight = 18.sp)
                         Spacer(Modifier.height(4.dp))
-                        Button(
-                            onClick = { vm.applyBuiltinSkin(sk.id, sk.title, syncHead) },
-                            enabled = vm.gameValid && !vm.isBusy,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Default.AutoFixHigh, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("✨ 一键生效进游戏")
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { vm.openBuiltinSkinCompare(sk) },
+                                enabled = vm.gameValid && !vm.isBusy,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text("↔️ 对比原版", fontSize = 12.sp)
+                            }
+                            Button(
+                                onClick = { vm.applyBuiltinSkin(sk.id, sk.title, syncHead) },
+                                enabled = vm.gameValid && !vm.isBusy,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Default.AutoFixHigh, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("✨ 一键生效进游戏")
+                            }
                         }
                     }
                 }
@@ -2921,11 +2982,29 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
     var editAvatarPid by remember { mutableStateOf<String?>(null) }
     var rescueHeadPid by remember { mutableStateOf("") }
 
+    LaunchedEffect(Unit) {
+        vm.refreshProfiles()
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // v2.0.0 Multi-profile one-tap loadout switcher (with built-in Clean Official slot)
+        item {
+            com.minakami.seerskin.core.ProfileSwitcherCard(
+                profiles = vm.profileSlots,
+                busy = vm.isBusy || !vm.gameValid,
+                activeProfileId = vm.activeProfileId,
+                onSaveCurrent = { name, note, overwriteId -> vm.saveCurrentProfile(name, note, overwriteId) },
+                onSwitch = { slot -> vm.switchProfile(slot.id) },
+                onRename = { id, newName -> vm.renameProfile(id, newName) },
+                onShare = { slot -> vm.shareProfile(slot.id) },
+                onDelete = { slot -> vm.deleteProfile(slot.id) },
+            )
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = BgCard),
@@ -3157,6 +3236,20 @@ private fun ActiveSwapsTab(vm: StudioViewModel) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (!isVideo && !isBattleAudio) {
+                                OutlinedButton(
+                                    onClick = {
+                                        vm.openPetSwapCompare(
+                                            targetPid = pid,
+                                            targetName = vm.engine.getPetName(pid),
+                                            skinLabel = first.skinLabel,
+                                        )
+                                    },
+                                    enabled = vm.gameValid && !vm.isBusy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text("↔️ 对比", fontSize = 11.5.sp)
+                                }
+                                Spacer(Modifier.width(6.dp))
                                 FilledTonalButton(
                                     onClick = { editAvatarPid = pid },
                                     enabled = vm.gameValid && !vm.isBusy,

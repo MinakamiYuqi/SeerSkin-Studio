@@ -1,14 +1,14 @@
 {
   "pc_version": "2.0.0",
-  "android_version": "1.9.0",
+  "android_version": "2.0.0",
   "tag": "v2.0.0",
   "released_at": "2026-12-31",
   "pc_exe_name": "SeerSkinStudio.exe",
   "pc_exe_size": 23769793,
   "pc_exe_sha256": "92277dbe0fb2a224562035d7cd56aa2d327dcac0ccb3885d3670ae30f8d1f440",
-  "android_apk_name": "SeerSkinStudio-Android-v1.9.0.apk",
-  "android_apk_size": 28711698,
-  "android_apk_sha256": "af1f908622564904d588fa042526e4579a0643dd70aefcb441daa928e46aaae4",
+  "android_apk_name": "SeerSkinStudio-Android-v2.0.0.apk",
+  "android_apk_size": 29008874,
+  "android_apk_sha256": "16edb9076430c7ab45d3720a193de89bb07680312efbabcc5624c9069cbbfd77",
   "release_url": "https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/tag/v2.0.0",
   "highlights": [
     "🎛️ 新增「本地多套整装方案」一键秒切：支持保存任意数量的整装方案（整活奶龙套/P5R巅峰套等）并内置「🧼 纯净官版（一键清空）」槽位，一键自动清空并整套切换，支持改名、覆盖更新与导入/导出 .seerskin",
@@ -20,9 +20,9 @@
     "↔️ 全站新增「换前 / 换后」512px 真原图高清对比滑块，同步升级 2027 年费神流双 Spine 伴生三主宠（鲁斯王/魔焰猩猩/丽莎布布）60FPS 同屏合体演出、技能实机预览台 Spine 4.0 全面适配、「🎞️ 技能视频 & 倍速」独立侧栏与启动视频周更覆盖实时检测防回滚"
   ],
   "android_highlights": [
-    "⚡ 安卓 8K SWF 原生编译零 OOM 架构重写（C++ JNI AndroidBitmap_lockPixels 直读硬件位图 + 嵌入式位图 LRU 20 按需解码 + 流式 SWF 解析）：彻底根治 512 MB ART 堆设备编译超大 SWF 崩溃问题，39.78 MB / 211 位图《神眷·风息》满血 8192px ASTC_5x5 仅 26.31 秒零 OOM 编完",
-    "🖼️ 云端 SWF 封面自动拉取（三级缓存 + 6 路国内免梯镜像）与长设定自动折叠：同步云端新投稿后立刻显示高清封面，再也不会空白黑框",
-    "📦 跨平台「.seerskin 整套主题分享包」：在「管理 → 已生效」支持一键导出调用系统分享发群，并支持导入 PC 或好友分享的 .seerskin 整套应用",
-    "🔭 新增手机端「周更透视镜（100% 只读快照）」、🎬 登录封面/巅峰动态视频替换与飞船起飞 10x 极速跳过，以及首页/玩家头像页一键直达「🖼️ 精灵头像/图集」新手导流"
+    "🐉 2027 年费神流 #1400901 双 Spine 伴生三主宠（物攻·召唤鲁斯王 / 特攻·召唤魔焰猩猩 / 属性·召唤丽莎布布）零 GC 60FPS 同屏合体预览 + 透明 PNG 序列 .zip 导出",
+    "🎛️ 本地多套「整装方案」一键秒切（含内置 🧼 纯净官版 槽位与改名/覆盖/系统分享）+ ↔️ 512px 真原图手势拖拽对比滑块",
+    "👔 新增「赛尔本体装扮 · 482 套装整套互换 / 36 飞行坐骑 / 5,841 跟随精灵 / 93 NoNo」全系换肤工坊（兼容 2026-12-31 新版 suit.bytes，ASTC 硬件改贴图与 100% 字节级还原）",
+    "📰 周更透视镜新增「1080px 杂志风周更图鉴日报长图一键生成并分享」+ 📂 按文件名批量导入散装图包（属性/表情/头像框/刻印）+ ⚠️ 启动视频周更覆盖实时检测与防回滚保护 + 精灵页快捷直达「🎞️ 技能视频 & 倍速」"
   ]
 }

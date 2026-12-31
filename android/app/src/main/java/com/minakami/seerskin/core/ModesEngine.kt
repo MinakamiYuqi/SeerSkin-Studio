@@ -2983,6 +2983,15 @@ class ModesEngine(
                 val bUpds = LinkedHashMap<String, Triple<String, String, Long>>()
                 for (b in target.bundles) {
                     if (b.pkg == ModesTables.DEFAULT_PKG && b.origFhash.isNotEmpty()) {
+                        val cur = lm.parsed.bundleByName[b.bundleName]
+                        // Guard: if an official weekly update already replaced this bundle with a newer official hash
+                        // (neither matching our patched newFhash nor our old origFhash), keep the newer official bundle!
+                        if (cur != null && !cur.fhash.equals(b.newFhash, ignoreCase = true) &&
+                            !cur.fhash.equals(b.origFhash, ignoreCase = true)
+                        ) {
+                            log("[安全保护] ${b.bundleName} 已被官服最新更新覆盖，已保留当前最新官版并清理旧记录")
+                            continue
+                        }
                         bUpds[b.bundleName] = Triple(b.origFhash, b.origFcrc, b.origFsize)
                     }
                 }

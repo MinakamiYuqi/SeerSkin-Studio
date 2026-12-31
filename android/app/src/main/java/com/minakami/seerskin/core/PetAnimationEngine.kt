@@ -1,5 +1,6 @@
 package com.minakami.seerskin.core
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
@@ -8,6 +9,17 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -40,13 +52,43 @@ object PetAnimationEngine {
         "appear" to "登场",
     )
 
-    fun mapSequenceLabel(name: String): String =
-        SEQ_LABELS[name.lowercase()] ?: name
+    fun mapSequenceLabel(name: String): String {
+        val low = name.lowercase()
+        SEQ_LABELS[low]?.let { return it }
+        if (low.startsWith("moves_")) return "第五/专属技 ($name)"
+        return name
+    }
 
     data class FormSwitchItem(
         val pid: String,
         val label: String,
         val name: String,
+    )
+
+    data class CompanionSpineData(
+        val id: String,
+        val bundleName: String,
+        val skelBytes: ByteArray,
+        val atlasText: String,
+        val pagePngs: Map<String, ByteArray>,
+        val animations: List<String>,
+    )
+
+    data class SpineAnimSpec(
+        val name: String,
+        val label: String,
+        val mainAnim: String,
+        val mainAfter: String = "",
+        val companionId: String = "",
+        val companionAnim: String = "",
+    )
+
+    data class PngZipExportResult(
+        val zipFile: File,
+        val shareFile: File,
+        val frameCount: Int,
+        val sizeBytes: Long,
+        val relativeLabel: String,
     )
 
     data class AnimSequenceData(
@@ -92,6 +134,8 @@ object PetAnimationEngine {
             val atlasText: String,
             val pagePngs: Map<String, ByteArray>,
             val note: String = "",
+            val animations: List<SpineAnimSpec> = emptyList(),
+            val companions: List<CompanionSpineData> = emptyList(),
         ) : LoadedPetAnimation()
 
         data class Uncached(
@@ -360,6 +404,286 @@ object PetAnimationEngine {
             }
         }
         return pages
+    }
+
+    /**
+     * Build unified Spine 4.0 animation specs combining main skeleton clips with
+     * companion summon combos (e.g. #1400901 Shenliu + 3-starter summons:
+     * attack1 -> 鲁斯王, sa1 -> 魔焰猩猩, cp1 -> 丽莎布布).
+     */
+    fun buildSpineAnimSpecs(
+        mainAnims: List<String>,
+        companions: List<CompanionSpineData>,
+    ): List<SpineAnimSpec> {
+        val mainSet = mainAnims.toSet()
+        val idleFallback = when {
+            "await" in mainSet -> "await"
+            "standby" in mainSet -> "standby"
+            "idle" in mainSet -> "idle"
+            else -> ""
+        }
+        val attackMain = when {
+            "attack" in mainSet -> "attack"
+            mainAnims.isNotEmpty() -> mainAnims.first()
+            else -> ""
+        }
+
+        val out = ArrayList<SpineAnimSpec>()
+        val handledMain = HashSet<String>()
+
+        // 1) Idle & appear first
+        for (a in listOf("await", "standby", "idle", "appear")) {
+            if (a in mainSet && handledMain.add(a)) {
+                out.add(SpineAnimSpec(name = a, label = mapSequenceLabel(a), mainAnim = a))
+            }
+        }
+
+        // 2) Companion combo skills
+        val comboEntries = ArrayList<Pair<Int, SpineAnimSpec>>()
+        for (comp in companions) {
+            val atlas = comp.atlasText
+            val hasStarters = ("BBH_" in atlas) && ("LS_" in atlas) && ("XX_" in atlas)
+            for (ca in comp.animations) {
+                val cal = ca.lowercase()
+                val (order, lbl, mAnim) = when {
+                    cal.startsWith("attack") -> Triple(
+                        10,
+                        if (hasStarters) "物攻 · 召唤鲁斯王" else "物攻 · 伴生演出 ($ca)",
+                        attackMain,
+                    )
+                    cal.startsWith("sa") -> Triple(
+                        20,
+                        if (hasStarters) "特攻 · 召唤魔焰猩猩" else "特攻 · 伴生演出 ($ca)",
+                        if ("sa" in mainSet) "sa" else attackMain,
+                    )
+                    cal.startsWith("cp") -> Triple(
+                        30,
+                        if (hasStarters) "属性 · 召唤丽莎布布" else "属性 · 伴生演出 ($ca)",
+                        if ("cp" in mainSet) "cp" else attackMain,
+                    )
+                    else -> Triple(
+                        40,
+                        "${mapSequenceLabel(ca)} · 伴生 (${comp.id})",
+                        idleFallback.ifEmpty { attackMain },
+                    )
+                }
+                val after = if (idleFallback.isNotEmpty() && mAnim != idleFallback) idleFallback else ""
+                val specName = if (mAnim.isNotEmpty()) "$mAnim+$ca" else ca
+                comboEntries.add(
+                    order to SpineAnimSpec(
+                        name = specName,
+                        label = lbl,
+                        mainAnim = mAnim,
+                        mainAfter = after,
+                        companionId = comp.id,
+                        companionAnim = ca,
+                    )
+                )
+            }
+        }
+        comboEntries.sortBy { it.first }
+        for ((_, spec) in comboEntries) {
+            out.add(spec)
+        }
+
+        // 3) Remaining main-skeleton-only animations
+        for (a in mainAnims) {
+            if (!handledMain.add(a)) continue
+            val lbl = if (comboEntries.isNotEmpty() && a.lowercase() == "attack") {
+                "物攻 (仅本体)"
+            } else {
+                mapSequenceLabel(a)
+            }
+            out.add(SpineAnimSpec(name = a, label = lbl, mainAnim = a))
+        }
+
+        return out
+    }
+
+    /**
+     * Auto-discover & unpack companion Spine bundles in PetAnimPackage whose names start with
+     * `${mainBundleName}_` (e.g. `pskilltimeline_spines_1400901_base` for Shenliu's 3-starter summons).
+     */
+    fun loadCompanionsForSpine(
+        skinEngine: AndroidSkinEngine,
+        pid: String,
+        mainBundleName: String,
+    ): List<CompanionSpineData> {
+        val cleanBase = mainBundleName.trim().removeSuffix(".bundle").ifEmpty {
+            "pskilltimeline_spines_${pid.trim()}"
+        }
+        val compPrefix = "${cleanBase}_"
+        val petLm = runCatching { skinEngine.loadManifest(AndroidSkinEngine.PET_PKG) }.getOrNull()
+            ?: return emptyList()
+
+        val candidates = petLm.parsed.bundles
+            .filter { it.name.startsWith(compPrefix) }
+            .sortedBy { it.name }
+        if (candidates.isEmpty()) return emptyList()
+
+        val out = ArrayList<CompanionSpineData>(candidates.size)
+        for (cb in candidates) {
+            try {
+                val cBytes = skinEngine.readBundleBytesOrApk(AndroidSkinEngine.PET_PKG, cb.fhash)
+                    ?: runCatching {
+                        skinEngine.downloadOfficialBundleFromCdn(AndroidSkinEngine.PET_PKG, cb)
+                    }.getOrNull()
+                    ?: continue
+
+                val cBundle = UnityFsBundle.unpack(cBytes)
+                val sfRaw = cBundle.mainSerializedNode().data
+                val sf = UnityFsBundle.parseSerializedFile(sfRaw)
+                val texList = UnityFsBundle.listTexture2Ds(sf)
+
+                var cSkel: ByteArray? = null
+                var cAtlas = ""
+                for (obj in sf.objects) {
+                    if (obj.classId != 49) continue // TextAsset
+                    val ob = sf.objectBytes(obj)
+                    val (tName, apos) = UnityFsBundle.readAlignedString(ob, 0)
+                    if (apos + 4 > ob.size) continue
+                    val len = ByteBuffer.wrap(ob).order(ByteOrder.LITTLE_ENDIAN).getInt(apos)
+                    if (len <= 0 || apos + 4 + len > ob.size) continue
+                    val raw = ob.copyOfRange(apos + 4, apos + 4 + len)
+                    val low = tName.lowercase()
+                    when {
+                        low.endsWith(".skel") || "skel" in low -> if (cSkel == null) cSkel = raw
+                        low.endsWith(".atlas") || "atlas" in low -> if (cAtlas.isEmpty()) cAtlas = raw.toString(Charsets.UTF_8)
+                    }
+                }
+                if (cSkel == null || cAtlas.isEmpty()) continue
+
+                val pageNames = parseSpineAtlasPageNames(cAtlas)
+                val pagePngs = LinkedHashMap<String, ByteArray>(pageNames.size)
+                for (pn in pageNames) {
+                    val stem = pn.substringAfterLast('/').substringBeforeLast('.').lowercase()
+                    val matchTex = texList.firstOrNull { it.name.lowercase() == stem } ?: continue
+                    val bmp = UnityFsBundle.decodeTexture2D(cBundle, matchTex, premultiplyAlpha = false, maxDim = 2048)
+                    val pngBytes = try {
+                        ByteArrayOutputStream().use { bos ->
+                            bmp.compress(Bitmap.CompressFormat.PNG, 95, bos)
+                            bos.toByteArray()
+                        }
+                    } finally {
+                        bmp.recycle()
+                    }
+                    pagePngs[pn] = pngBytes
+                }
+
+                val cAnims = runCatching {
+                    ModesTables.Spine4BinaryTool.listSpine4Animations(cSkel)
+                }.getOrDefault(emptyList())
+
+                val cid = cb.name.removePrefix(compPrefix).removeSuffix(".bundle").ifEmpty { "comp" }
+                out.add(
+                    CompanionSpineData(
+                        id = cid,
+                        bundleName = cb.name,
+                        skelBytes = cSkel,
+                        atlasText = cAtlas,
+                        pagePngs = pagePngs,
+                        animations = cAnims,
+                    )
+                )
+            } catch (_: Throwable) {
+                // Skip broken or unreadable companion bundle gracefully
+            }
+        }
+        return out
+    }
+
+    /**
+     * Export a single FTRuntime animation sequence as transparent PNG frames + meta.json into a .zip file
+     * under `context.filesDir/exports/pet_png_zips/`, plus a FileProvider-shareable copy in cache.
+     */
+    fun exportFTRuntimeSequencePngZip(
+        context: Context,
+        anim: LoadedPetAnimation.FTRuntime,
+        seq: AnimSequenceData,
+        canvasSizePx: Int = 512,
+        onProgress: ((Int, Int) -> Unit)? = null,
+    ): PngZipExportResult {
+        val frames = seq.frames
+        require(frames.isNotEmpty()) { "当前动作没有任何可导出的帧" }
+        val size = canvasSizePx.coerceIn(128, 1024)
+
+        val exportDir = File(context.filesDir, "exports/pet_png_zips").apply { mkdirs() }
+        val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(Date())
+        val safeSeq = seq.name.replace(Regex("[^A-Za-z0-9_\\-]+"), "_").take(28).ifBlank { "seq" }
+        val zipName = "pet_${anim.pid}_${safeSeq}_${ts}.zip"
+        val zipFile = File(exportDir, zipName)
+
+        // Use the sequence's own tight union bounds so wide attack/skill swings are never clipped
+        val exportClip = anim.clip.copy(
+            minX = min(anim.clip.minX, seq.minX),
+            minY = min(anim.clip.minY, seq.minY),
+            maxX = max(anim.clip.maxX, seq.maxX),
+            maxY = max(anim.clip.maxY, seq.maxY),
+        )
+
+        val frameBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val frameCanvas = Canvas(frameBmp)
+        val scratch = FrameRenderScratch()
+        val pngBuf = ByteArrayOutputStream(64 * 1024)
+
+        try {
+            ZipOutputStream(FileOutputStream(zipFile).buffered()).use { zos ->
+                val meta = JSONObject().apply {
+                    put("pid", anim.pid)
+                    put("name", anim.name)
+                    put("sequence", seq.name)
+                    put("label", seq.label)
+                    put("fps", anim.clip.fps.toDouble())
+                    put("frameCount", frames.size)
+                    put("width", size)
+                    put("height", size)
+                    put("exportedAt", SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date()))
+                    put("generator", "SeerSkin Studio Android")
+                }
+                zos.putNextEntry(ZipEntry("meta.json"))
+                zos.write(meta.toString(2).toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                val total = frames.size
+                for (i in 0 until total) {
+                    frameBmp.eraseColor(0)
+                    drawFrameToCanvas(
+                        canvas = frameCanvas,
+                        canvasW = size.toFloat(),
+                        canvasH = size.toFloat(),
+                        atlas = anim.atlasBitmap,
+                        clip = exportClip,
+                        quads = frames[i],
+                        zoom = 1.0f,
+                        panX = 0f,
+                        panY = 0f,
+                        scratch = scratch,
+                    )
+                    pngBuf.reset()
+                    frameBmp.compress(Bitmap.CompressFormat.PNG, 100, pngBuf)
+                    val entryName = String.format(Locale.US, "frame_%04d.png", i + 1)
+                    zos.putNextEntry(ZipEntry(entryName))
+                    zos.write(pngBuf.toByteArray())
+                    zos.closeEntry()
+                    onProgress?.invoke(i + 1, total)
+                }
+            }
+        } finally {
+            if (!frameBmp.isRecycled) frameBmp.recycle()
+        }
+
+        // Copy to cache/shared_stickers for FileProvider Intent.ACTION_SEND compatibility
+        val shareDir = File(context.cacheDir, "shared_stickers").apply { mkdirs() }
+        val shareFile = File(shareDir, zipName)
+        zipFile.copyTo(shareFile, overwrite = true)
+
+        return PngZipExportResult(
+            zipFile = zipFile,
+            shareFile = shareFile,
+            frameCount = frames.size,
+            sizeBytes = zipFile.length(),
+            relativeLabel = "exports/pet_png_zips/$zipName",
+        )
     }
 
     /**

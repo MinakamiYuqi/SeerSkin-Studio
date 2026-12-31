@@ -3,7 +3,7 @@
 ![SeerSkin Studio Banner](web/static/notice_banner.jpg)
 
 > 联合制作：**Minakami佑栖** × **哈基米（Gemini）** ｜ 开源协议：MIT  
-> 当前版本：**PC `v2.0.0`** ｜ **Android `v1.9.0`**  
+> 当前版本：**PC `v2.0.0`** ｜ **Android `v2.0.0`**  
 > 成品下载：**[前往 Releases 下载 PC 单文件 EXE 与 Android 原生 APK](https://github.com/MinakamiYuqi/SeerSkin-Studio/releases/latest)**  
 > 水友交流 QQ 群：**`815984663`**（欢迎交流换肤搭配、分享自制素材与反馈建议）
 

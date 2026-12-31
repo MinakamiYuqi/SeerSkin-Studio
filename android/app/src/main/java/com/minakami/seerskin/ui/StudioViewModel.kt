@@ -15,15 +15,19 @@ import androidx.lifecycle.viewModelScope
 import com.minakami.seerskin.BuildConfig
 import com.minakami.seerskin.core.AndroidSkinEngine
 import com.minakami.seerskin.core.AppUpdater
+import com.minakami.seerskin.core.AvatarDressupEngine
+import com.minakami.seerskin.core.BatchImportEngine
 import com.minakami.seerskin.core.CommunitySwfRepository
 import com.minakami.seerskin.core.ModesEngine
 import com.minakami.seerskin.core.ModesTables
 import com.minakami.seerskin.core.PetAnimationEngine
+import com.minakami.seerskin.core.ProfileManager
 import com.minakami.seerskin.core.SeerPlanRepository
 import com.minakami.seerskin.core.SwfBundleCompiler
 import com.minakami.seerskin.core.SwfParser
 import com.minakami.seerskin.core.ThemePackEngine
 import com.minakami.seerskin.core.UpdateRadarEngine
+import com.minakami.seerskin.core.WeeklyDigestPoster
 import com.minakami.seerskin.storage.StorageBridge
 import com.minakami.seerskin.storage.WirelessPairingService
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +49,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     val modesEngine = ModesEngine(app.applicationContext, bridge, engine)
     val radarEngine = UpdateRadarEngine(app.applicationContext, engine)
     val themePackEngine = ThemePackEngine(app.applicationContext, engine, modesEngine)
+    val profileManager = ProfileManager(app.applicationContext, themePackEngine, engine, modesEngine)
+    val avatarDressupEngine = AvatarDressupEngine(app.applicationContext, engine)
+    val weeklyDigestPoster = WeeklyDigestPoster(app.applicationContext, engine)
+    val batchImportEngine = BatchImportEngine(app.applicationContext, engine, modesEngine)
     private val prefs = app.getSharedPreferences("seerskin_prefs", Context.MODE_PRIVATE)
 
     var storageMode by mutableStateOf(StorageBridge.Mode.NONE)
@@ -107,10 +115,33 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     var selectedMainTab by mutableIntStateOf(0)
     var selectedWorkshopSubTab by mutableIntStateOf(0)
+    var selectedStyleSection by mutableIntStateOf(0)
+    var pendingAvatarDressupSubTab by mutableIntStateOf(0)
+    var pendingAvatarFlyId by mutableStateOf<String?>(null)
     var selectedSumoSubTab by mutableIntStateOf(0)
     var selectedAutocardSubTab by mutableIntStateOf(0)
     var selectedManageSubTab by mutableIntStateOf(0)
     var pendingCatalogSearch by mutableStateOf<String?>(null)
+
+    // v2.0.0 Profiles, Compare Slider, Batch Import & Weekly Digest Poster
+    data class CompareDialogState(
+        val title: String,
+        val beforeLabel: String,
+        val afterLabel: String,
+        val beforeBitmap: Bitmap? = null,
+        val afterBitmap: Bitmap? = null,
+        val loading: Boolean = true,
+    )
+    var profileSlots by mutableStateOf<List<ProfileManager.ProfileSlot>>(emptyList())
+        private set
+    var activeProfileId by mutableStateOf<String?>(null)
+        private set
+    var activeCompare by mutableStateOf<CompareDialogState?>(null)
+        private set
+    var showBatchImportDialog by mutableStateOf(false)
+    var batchImportCategory by mutableStateOf(BatchImportEngine.CAT_PET_TYPE)
+    var posterGenerating by mutableStateOf(false)
+        private set
 
     // Somua / AutoCard / LittleHero states
     var sumoCatalog by mutableStateOf<List<ModesEngine.SumoCatalogItem>>(emptyList())
@@ -901,6 +932,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreAll() {
         runTask("正在一键逐字节还原全部官方原包...") {
             val msg = engine.restore(onlyPid = null) { appendLog(it) }
+            runCatching { avatarDressupEngine.restoreAll { appendLog(it) } }
             refreshLiveStateLocked()
             msg
         }
@@ -2265,6 +2297,149 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 snackMessage = "对比失败：${e.message}"
             } finally {
                 radarLoading = false
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // v2.0.0 Profiles, Compare Slider, Batch Import, Avatar Dressup & Weekly Poster
+    // ------------------------------------------------------------------
+    fun refreshProfiles() {
+        viewModelScope.launch {
+            profileSlots = withContext(Dispatchers.IO) {
+                runCatching { profileManager.listProfiles() }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    fun saveCurrentProfile(name: String, note: String = "", overwriteId: String? = null) =
+        runTask("正在保存整装方案「$name」...") {
+            val slot = profileManager.saveCurrentAsProfile(name, note, overwriteId)
+            activeProfileId = slot.id
+            profileSlots = profileManager.listProfiles()
+            "✅ 已保存整装方案「${slot.name}」"
+        }
+
+    fun switchProfile(id: String) =
+        runTask("正在切换整装方案...") {
+            val msg = profileManager.switchToProfile(id) { step ->
+                appendLog("[整装方案] $step")
+            }
+            activeProfileId = id
+            runCatching { avatarDressupEngine.restoreAll { appendLog(it) } }
+            refreshStyleAndModesAfterWrite()
+            profileSlots = profileManager.listProfiles()
+            msg
+        }
+
+    fun renameProfile(id: String, newName: String) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { profileManager.renameProfile(id, newName) }
+            profileSlots = withContext(Dispatchers.IO) { profileManager.listProfiles() }
+            if (ok) snackMessage = "已重命名为「$newName」"
+        }
+    }
+
+    fun deleteProfile(id: String) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { profileManager.deleteProfile(id) }
+            profileSlots = withContext(Dispatchers.IO) { profileManager.listProfiles() }
+            if (ok) snackMessage = "已删除该整装方案"
+        }
+    }
+
+    fun shareProfile(id: String) {
+        val ctx = getApplication<Application>()
+        val slot = profileSlots.firstOrNull { it.id == id }
+        val file = profileManager.getProfileFile(id)
+        if (file == null || !file.isFile) {
+            snackMessage = "未找到方案文件"
+            return
+        }
+        val ok = ProfileManager.shareProfileFile(ctx, file, "${slot?.name ?: id}.seerskin")
+        if (!ok) snackMessage = "调起系统分享失败"
+    }
+
+    fun openBatchImport(category: String = BatchImportEngine.CAT_PET_TYPE) {
+        batchImportCategory = category
+        showBatchImportDialog = true
+    }
+
+    fun jumpToAvatarDressup(subTab: Int = 0, flyId: String? = null) {
+        pendingAvatarDressupSubTab = subTab
+        pendingAvatarFlyId = flyId
+        selectedStyleSection = 8
+        selectedWorkshopSubTab = 0
+        selectedMainTab = 3
+    }
+
+    fun openPetSwapCompare(targetPid: String, targetName: String, skinLabel: String, fallbackSkinPid: String = "") {
+        activeCompare = CompareDialogState(
+            title = "↔️ 换肤效果对比 · #$targetPid $targetName",
+            beforeLabel = "官方原版 #$targetPid",
+            afterLabel = "当前外观 · $skinLabel",
+            loading = true,
+        )
+        viewModelScope.launch {
+            val (beforeBmp, afterBmp) = withContext(Dispatchers.IO) {
+                engine.renderPetBeforeAfterBitmaps(targetPid, fallbackAfterPid = fallbackSkinPid, size = 512)
+            }
+            activeCompare = activeCompare?.copy(
+                beforeBitmap = beforeBmp,
+                afterBitmap = afterBmp,
+                loading = false,
+            )
+        }
+    }
+
+    fun openBuiltinSkinCompare(sk: AndroidSkinEngine.BuiltinSkinItem) {
+        activeCompare = CompareDialogState(
+            title = "↔️ 作者自制皮对比 · ${sk.title}",
+            beforeLabel = "官方原版 #${sk.pid} ${sk.petName}",
+            afterLabel = sk.title,
+            loading = true,
+        )
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val (beforeBmp, afterBmp) = withContext(Dispatchers.IO) {
+                val origPair = engine.renderPetBeforeAfterBitmaps(sk.pid, size = 512)
+                val previewBmp = runCatching {
+                    ctx.assets.open("builtin_skins/${sk.id}/preview.png").use { BitmapFactory.decodeStream(it) }
+                }.getOrNull()
+                origPair.first to previewBmp
+            }
+            activeCompare = activeCompare?.copy(
+                beforeBitmap = beforeBmp,
+                afterBitmap = afterBmp,
+                loading = false,
+            )
+        }
+    }
+
+    fun dismissCompare() {
+        activeCompare = null
+    }
+
+    fun generateAndShareWeeklyPoster() {
+        if (posterGenerating || !gameValid) return
+        posterGenerating = true
+        viewModelScope.launch {
+            try {
+                val ctx = getApplication<Application>()
+                val ov = radarOverview ?: withContext(Dispatchers.IO) { radarEngine.loadOverview() }.also { radarOverview = it }
+                val file = withContext(Dispatchers.IO) {
+                    weeklyDigestPoster.generatePoster(overview = ov, diff = radarDiff) { step ->
+                        appendLog("[周更日报长图] $step")
+                    }
+                }
+                appendLog("[周更日报长图] 已生成 ${file.name} (${file.length() / 1024} KB)")
+                snackMessage = "✅ 已生成 1080px 周更图鉴日报，正在调起分享..."
+                WeeklyDigestPoster.sharePoster(ctx, file)
+            } catch (e: Throwable) {
+                appendLog("[周更日报长图] 生成失败：${e.message}")
+                snackMessage = "生成日报长图失败：${e.message}"
+            } finally {
+                posterGenerating = false
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.minakami.seerskin.ui
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.view.Surface
@@ -36,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,11 +45,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import com.minakami.seerskin.core.AndroidSkinEngine
 import com.minakami.seerskin.core.PetAnimationEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.URLDecoder
 import kotlin.math.roundToInt
@@ -170,7 +175,13 @@ fun PetAnimationPreviewDialog(
                             loadedAnim is PetAnimationEngine.LoadedPetAnimation.Spine4 -> {
                                 val a = loadedAnim as PetAnimationEngine.LoadedPetAnimation.Spine4
                                 buildString {
-                                    append("Spine 4.0 骨骼演出")
+                                    if (a.companions.isNotEmpty()) {
+                                        append("Spine 4.0 双骨架合体演出")
+                                        if (a.animations.isNotEmpty()) append(" · ${a.animations.size} 个动作")
+                                    } else {
+                                        append("Spine 4.0 骨骼演出")
+                                        if (a.animations.isNotEmpty()) append(" · ${a.animations.size} 个动作")
+                                    }
                                     if (a.note.isNotEmpty()) append(" · ${a.note}")
                                 }
                             }
@@ -431,7 +442,7 @@ fun PetAnimationPreviewDialog(
 
                         loadedAnim is PetAnimationEngine.LoadedPetAnimation.Spine4 -> {
                             val spAnim = loadedAnim as PetAnimationEngine.LoadedPetAnimation.Spine4
-                            key(spAnim.pid) {
+                            key(spAnim.pid, spAnim.companions.size, spAnim.animations.size) {
                                 Spine4WebPlayerView(
                                     anim = spAnim,
                                     darkBg = darkBg,
@@ -802,9 +813,15 @@ private fun FTRuntimePlayerView(
     var panX by remember(anim.pid) { mutableFloatStateOf(0f) }
     var panY by remember(anim.pid) { mutableFloatStateOf(0f) }
 
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val curSeq = seqs.getOrNull(selectedIdx)
     val frameCount = maxOf(1, curSeq?.frames?.size ?: 1)
     val scratch = remember { PetAnimationEngine.FrameRenderScratch() }
+    var isExportingZip by remember(anim.pid) { mutableStateOf(false) }
+    var exportProgress by remember(anim.pid) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var lastZipExport by remember(anim.pid, selectedIdx) { mutableStateOf<PetAnimationEngine.PngZipExportResult?>(null) }
+    var exportError by remember(anim.pid, selectedIdx) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(anim.pid, selectedIdx, playing, speed, frameCount) {
         if (!playing || frameCount <= 1) return@LaunchedEffect
@@ -926,6 +943,132 @@ private fun FTRuntimePlayerView(
                 }
             }
         }
+
+        // Export transparent PNG sequence .zip section
+        Surface(
+            color = Color(0xFF131D33),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, Color(0xFF233659)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            val seq = curSeq ?: return@FilledTonalButton
+                            if (isExportingZip) return@FilledTonalButton
+                            isExportingZip = true
+                            exportError = null
+                            exportProgress = 0 to seq.frames.size
+                            scope.launch {
+                                try {
+                                    val result = withContext(Dispatchers.IO) {
+                                        PetAnimationEngine.exportFTRuntimeSequencePngZip(
+                                            context = ctx,
+                                            anim = anim,
+                                            seq = seq,
+                                            canvasSizePx = 512,
+                                            onProgress = { done, total ->
+                                                scope.launch(Dispatchers.Main.immediate) {
+                                                    exportProgress = done to total
+                                                }
+                                            },
+                                        )
+                                    }
+                                    lastZipExport = result
+                                } catch (e: Throwable) {
+                                    exportError = e.message ?: e.javaClass.simpleName
+                                } finally {
+                                    isExportingZip = false
+                                    exportProgress = null
+                                }
+                            }
+                        },
+                        enabled = !isExportingZip && curSeq != null && curSeq.frames.isNotEmpty(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (isExportingZip) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            val p = exportProgress
+                            Text(
+                                if (p != null) "导出中 ${p.first}/${p.second} 帧..." else "正在打包 PNG 序列...",
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                            )
+                        } else {
+                            Text("📦 导出透明 PNG 序列 .zip", fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+
+                    val exported = lastZipExport
+                    if (exported != null && !isExportingZip) {
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    val uri = FileProvider.getUriForFile(
+                                        ctx,
+                                        "${ctx.packageName}.fileprovider",
+                                        exported.shareFile,
+                                    )
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/zip"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(
+                                            Intent.EXTRA_SUBJECT,
+                                            "${anim.name}_${curSeq?.label ?: "anim"}_PNG序列.zip",
+                                        )
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    ctx.startActivity(Intent.createChooser(shareIntent, "分享透明 PNG 序列 .zip"))
+                                } catch (e: Throwable) {
+                                    exportError = "拉起系统分享失败：${e.message ?: e.javaClass.simpleName}"
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Default.Share, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("分享", fontSize = 11.5.sp, maxLines = 1)
+                        }
+                    }
+                }
+
+                val exported = lastZipExport
+                if (exported != null) {
+                    val sizeText = if (exported.sizeBytes >= 1024 * 1024) {
+                        "%.2f MB".format(exported.sizeBytes / (1024.0 * 1024.0))
+                    } else {
+                        "%.0f KB".format(exported.sizeBytes / 1024.0)
+                    }
+                    Text(
+                        text = "已保存至 ${exported.relativeLabel}（${exported.frameCount} 帧 + meta.json · $sizeText）",
+                        fontSize = 10.5.sp,
+                        color = Color(0xFF86EFAC),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (exportError != null) {
+                    Text(
+                        text = "导出失败：$exportError",
+                        fontSize = 11.sp,
+                        color = Color(0xFFFCA5A5),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -936,14 +1079,27 @@ private fun Spine4WebPlayerView(
     darkBg: Boolean,
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var animNames by remember(anim.pid) { mutableStateOf<List<String>>(emptyList()) }
-    var curAnim by remember(anim.pid) { mutableStateOf("") }
+    var animSpecs by remember(anim.pid, anim.animations.size) {
+        mutableStateOf(anim.animations)
+    }
+    var curAnim by remember(anim.pid) {
+        mutableStateOf(anim.animations.firstOrNull()?.name ?: "")
+    }
     var playing by remember(anim.pid) { mutableStateOf(true) }
     var speed by remember(anim.pid) { mutableFloatStateOf(1.0f) }
     var webErr by remember(anim.pid) { mutableStateOf<String?>(null) }
     var pageLoaded by remember(anim.pid) { mutableStateOf(false) }
 
     val curAnimData by rememberUpdatedState(anim)
+
+    fun specToJsonObject(s: PetAnimationEngine.SpineAnimSpec): JSONObject = JSONObject().apply {
+        put("name", s.name)
+        put("label", s.label)
+        put("mainAnim", s.mainAnim)
+        put("mainAfter", s.mainAfter)
+        put("companionId", s.companionId)
+        put("companionAnim", s.companionAnim)
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -957,19 +1113,27 @@ private fun Spine4WebPlayerView(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (animNames.isNotEmpty()) {
+        if (animSpecs.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(animNames, key = { it }) { aname ->
+                items(animSpecs.indices.toList(), key = { "${animSpecs[it].name}_$it" }) { idx ->
+                    val spec = animSpecs[idx]
+                    val isCombo = spec.companionId.isNotEmpty() && spec.companionAnim.isNotEmpty()
                     FilterChip(
-                        selected = aname == curAnim,
+                        selected = spec.name == curAnim,
                         onClick = {
-                            curAnim = aname
-                            val escaped = aname.replace("\\", "\\\\").replace("'", "\\'")
-                            webViewRef?.evaluateJavascript("window.SeerSpine && window.SeerSpine.setAnim('$escaped')", null)
+                            curAnim = spec.name
+                            val jsObj = specToJsonObject(spec)
+                                .toString()
+                                .replace("\u2028", "\\u2028")
+                                .replace("\u2029", "\\u2029")
+                            webViewRef?.evaluateJavascript(
+                                "window.SeerSpine && window.SeerSpine.setAnimSpec($jsObj)",
+                                null,
+                            )
                         },
                         label = {
                             Text(
-                                PetAnimationEngine.mapSequenceLabel(aname),
+                                text = if (isCombo) "✨ ${spec.label}" else spec.label,
                                 fontSize = 11.5.sp,
                                 maxLines = 1,
                             )
@@ -1018,15 +1182,27 @@ private fun Spine4WebPlayerView(
                             object {
                                 @JavascriptInterface
                                 fun onLoaded(jsonAnims: String, picked: String) {
-                                    val list = try {
+                                    val rawList = try {
                                         val arr = JSONArray(jsonAnims)
                                         (0 until arr.length()).map { arr.getString(it) }
                                     } catch (_: Throwable) {
                                         emptyList()
                                     }
                                     post {
-                                        animNames = list
-                                        curAnim = picked
+                                        if (animSpecs.isEmpty() && rawList.isNotEmpty()) {
+                                            animSpecs = rawList.map { aname ->
+                                                PetAnimationEngine.SpineAnimSpec(
+                                                    name = aname,
+                                                    label = PetAnimationEngine.mapSequenceLabel(aname),
+                                                    mainAnim = aname,
+                                                )
+                                            }
+                                        }
+                                        if (picked.isNotEmpty()) {
+                                            curAnim = picked
+                                        } else if (curAnim.isEmpty() && animSpecs.isNotEmpty()) {
+                                            curAnim = animSpecs.first().name
+                                        }
                                         pageLoaded = true
                                     }
                                 }
@@ -1078,6 +1254,30 @@ private fun Spine4WebPlayerView(
                                     } catch (_: Throwable) {
                                         null
                                     }
+                                    path == "/meta" -> {
+                                        val metaJson = JSONObject().apply {
+                                            put("animations", JSONArray().apply {
+                                                for (s in d.animations) put(specToJsonObject(s))
+                                            })
+                                            put("companions", JSONArray().apply {
+                                                for (c in d.companions) {
+                                                    put(JSONObject().apply {
+                                                        put("id", c.id)
+                                                        put("bundleName", c.bundleName)
+                                                        put("pages", JSONArray(c.pagePngs.keys.toList()))
+                                                    })
+                                                }
+                                            })
+                                        }.toString()
+                                        WebResourceResponse(
+                                            "application/json",
+                                            "utf-8",
+                                            200,
+                                            "OK",
+                                            hdrs,
+                                            ByteArrayInputStream(metaJson.toByteArray(Charsets.UTF_8)),
+                                        )
+                                    }
                                     path == "/skel" -> WebResourceResponse(
                                         "application/octet-stream",
                                         null,
@@ -1105,12 +1305,54 @@ private fun Spine4WebPlayerView(
                                             WebResourceResponse("text/plain", "utf-8", 404, "Not Found", hdrs, ByteArrayInputStream(ByteArray(0)))
                                         }
                                     }
+                                    path.startsWith("/comp/") -> {
+                                        val rest = path.removePrefix("/comp/")
+                                        val slash = rest.indexOf('/')
+                                        if (slash <= 0) {
+                                            return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", hdrs, ByteArrayInputStream(ByteArray(0)))
+                                        }
+                                        val cid = URLDecoder.decode(rest.substring(0, slash), "UTF-8")
+                                        val sub = rest.substring(slash)
+                                        val comp = d.companions.firstOrNull { it.id == cid }
+                                            ?: return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", hdrs, ByteArrayInputStream(ByteArray(0)))
+                                        when {
+                                            sub == "/skel" -> WebResourceResponse(
+                                                "application/octet-stream",
+                                                null,
+                                                200,
+                                                "OK",
+                                                hdrs,
+                                                ByteArrayInputStream(comp.skelBytes),
+                                            )
+                                            sub == "/atlas" -> WebResourceResponse(
+                                                "text/plain",
+                                                "utf-8",
+                                                200,
+                                                "OK",
+                                                hdrs,
+                                                ByteArrayInputStream(comp.atlasText.toByteArray(Charsets.UTF_8)),
+                                            )
+                                            sub.startsWith("/tex/") -> {
+                                                val pn = URLDecoder.decode(sub.removePrefix("/tex/"), "UTF-8")
+                                                val png = comp.pagePngs[pn]
+                                                    ?: comp.pagePngs.entries.firstOrNull { it.key.equals(pn, ignoreCase = true) }?.value
+                                                if (png != null) {
+                                                    WebResourceResponse("image/png", null, 200, "OK", hdrs, ByteArrayInputStream(png))
+                                                } else {
+                                                    android.util.Log.w("SeerSkinSpine", "Missing companion($cid) tex page: $pn")
+                                                    WebResourceResponse("text/plain", "utf-8", 404, "Not Found", hdrs, ByteArrayInputStream(ByteArray(0)))
+                                                }
+                                            }
+                                            else -> WebResourceResponse("text/plain", "utf-8", 404, "Not Found", hdrs, ByteArrayInputStream(ByteArray(0)))
+                                        }
+                                    }
                                     else -> null
                                 }
                             }
                         }
 
-                        loadUrl("https://seerskin.local/spine_viewer.html?pid=${anim.pid}")
+                        val multiFlag = if (anim.companions.isNotEmpty() || anim.animations.isNotEmpty()) "&multi=1" else ""
+                        loadUrl("https://seerskin.local/spine_viewer.html?pid=${anim.pid}$multiFlag")
                         webViewRef = this
                     }
                 },

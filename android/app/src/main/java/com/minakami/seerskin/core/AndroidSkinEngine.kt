@@ -2041,6 +2041,13 @@ class AndroidSkinEngine(
                 }
                 pagePngs[pn] = pngBytes
             }
+            val mainAnims = runCatching {
+                ModesTables.Spine4BinaryTool.listSpine4Animations(skelBytes)
+            }.getOrDefault(emptyList())
+            val companions = runCatching {
+                PetAnimationEngine.loadCompanionsForSpine(this, effPid, bundleRec.name)
+            }.getOrDefault(emptyList())
+            val animSpecs = PetAnimationEngine.buildSpineAnimSpecs(mainAnims, companions)
             return PetAnimationEngine.LoadedPetAnimation.Spine4(
                 pid = pidS,
                 name = petName,
@@ -2049,6 +2056,8 @@ class AndroidSkinEngine(
                 atlasText = atlasText,
                 pagePngs = pagePngs,
                 note = note,
+                animations = animSpecs,
+                companions = companions,
             )
         }
 
@@ -4448,6 +4457,70 @@ class AndroidSkinEngine(
             }
             else -> "该类型记录（${primary.kind}）请在对应工坊页重新写入。"
         }
+    }
+
+    /**
+     * Render high-res (512px) true Before (official original backup) vs After (current live) Bitmaps
+     * for interactive Before/After comparison slider (`CompareSliderDialog`).
+     */
+    fun renderPetBeforeAfterBitmaps(
+        targetPid: String,
+        fallbackAfterPid: String = "",
+        size: Int = 512,
+    ): Pair<Bitmap?, Bitmap?> {
+        val pidS = cleanPid(targetPid)
+        val afterPid = cleanPid(fallbackAfterPid).ifEmpty { pidS }
+        val sz = size.coerceIn(256, 768)
+
+        fun renderFromBundleBytes(bytes: ByteArray?, depPid: String): Bitmap? {
+            if (bytes == null || bytes.isEmpty()) return null
+            val depBytes = runCatching {
+                val petLm = loadManifest(PET_PKG)
+                val depB = petLm.parsed.bundleByName["petanimpackage_share_assets_swf_$depPid.bundle"]
+                    ?: petLm.parsed.bundleByName["petanimpackage_share_assets_swf_$depPid"]
+                depB?.let { readBundleBytesOrApk(PET_PKG, it.fhash) }
+            }.getOrNull()
+            return runCatching {
+                PetThumbnailRenderer.renderBundleStandbyBitmap(bytes, size = sz, depBundleBytes = depBytes)
+            }.getOrNull()
+        }
+
+        // 1) BEFORE: prefer pristine official backup bundle if targetPid is currently swapped
+        var beforeBmp: Bitmap? = null
+        val petSwapRec = loadActiveSwaps().firstOrNull { it.targetPid == pidS && it.pkg == PET_PKG && it.origFhash.isNotEmpty() }
+        if (petSwapRec != null) {
+            val origFile = listOfNotNull(
+                petSwapRec.backupPath.takeIf { it.isNotEmpty() }?.let { File(it) },
+                File(backupDir, "$PET_PKG/${petSwapRec.origFhash.take(2)}/${petSwapRec.origFhash}/__data"),
+            ).firstOrNull { it.isFile }
+            val origBytes = origFile?.let { f -> runCatching { f.readBytes() }.getOrNull() }
+            beforeBmp = renderFromBundleBytes(origBytes, pidS)
+        }
+        if (beforeBmp == null) {
+            val liveBytes = runCatching {
+                val petLm = loadManifest(PET_PKG)
+                val hit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(pidS))
+                hit?.second?.let { readBundleBytesOrApk(PET_PKG, it.fhash) }
+            }.getOrNull()
+            beforeBmp = renderFromBundleBytes(liveBytes, pidS)
+        }
+        if (beforeBmp == null) {
+            beforeBmp = runCatching { getHeadBitmap(pidS) }.getOrNull()
+        }
+
+        // 2) AFTER: render current live bundle (or fallbackAfterPid)
+        var afterBmp: Bitmap? = null
+        val liveAfterBytes = runCatching {
+            val petLm = loadManifest(PET_PKG)
+            val hit = petLm.parsed.findAsset(PET_PREFAB_FMT.format(afterPid))
+            hit?.second?.let { readBundleBytesOrApk(PET_PKG, it.fhash) }
+        }.getOrNull()
+        afterBmp = renderFromBundleBytes(liveAfterBytes, afterPid)
+        if (afterBmp == null) {
+            afterBmp = runCatching { getHeadBitmap(afterPid) }.getOrNull()
+        }
+
+        return beforeBmp to afterBmp
     }
 
     fun reloadAllInactive(log: (String) -> Unit = {}): String {

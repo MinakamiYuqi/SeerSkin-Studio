@@ -438,4 +438,53 @@ object PetThumbnailRenderer {
         c.drawBitmap(fullBmp, Rect(srcLeft, srcTop, srcRight, srcBottom), Rect(dl, dt, dl + dw, dt + dh), p)
         return out
     }
+
+    /**
+     * Render a high-resolution transparent standby frame-0 Bitmap directly from raw UnityFS
+     * `.bundle` bytes (for example, a pristine official backup bundle before skin swap or a
+     * live swapped bundle), optionally using a split-atlas dependency bundle (`share_assets_swf_*`).
+     */
+    fun renderBundleStandbyBitmap(
+        bundleBytes: ByteArray,
+        size: Int = 512,
+        depBundleBytes: ByteArray? = null,
+    ): Bitmap? {
+        if (bundleBytes.isEmpty()) return null
+        val targetSize = size.coerceIn(64, 1024)
+        return try {
+            val bundle = UnityFsBundle.unpack(bundleBytes)
+            val sf = UnityFsBundle.parseSerializedFile(bundle.mainSerializedNode().data)
+            var atlasTex = UnityFsBundle.listTexture2Ds(sf).firstOrNull()
+            var atlasOwner = bundle
+
+            if (atlasTex == null && depBundleBytes != null && depBundleBytes.isNotEmpty()) {
+                val depBundle = UnityFsBundle.unpack(depBundleBytes)
+                val depSf = UnityFsBundle.parseSerializedFile(depBundle.mainSerializedNode().data)
+                val depTex = UnityFsBundle.listTexture2Ds(depSf).firstOrNull()
+                if (depTex != null && depTex.width > 0 && depTex.height > 0) {
+                    atlasTex = depTex
+                    atlasOwner = depBundle
+                }
+            }
+            val resolvedTex = atlasTex ?: return null
+            val frame0 = extractStandbyFrame0(
+                bundle = bundle,
+                texWidthOverride = resolvedTex.width,
+                texHeightOverride = resolvedTex.height,
+            ) ?: return null
+            val atlasBmp = UnityFsBundle.decodeTexture2D(
+                bundle = atlasOwner,
+                tex = resolvedTex,
+                premultiplyAlpha = true,
+                maxDim = 2048,
+            )
+            try {
+                renderFrame0Bitmap(atlasBmp, frame0, size = targetSize)
+            } finally {
+                if (!atlasBmp.isRecycled) atlasBmp.recycle()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 }

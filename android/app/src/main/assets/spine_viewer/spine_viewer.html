@@ -47,12 +47,26 @@
   let shader = null;
   let mvp = null;
   let placeholderTex = null;
+
+  // Main skeleton state
   let atlas = null;
   let skeletonData = null;
   let skeleton = null;
   let state = null;
+  const pageImgs = new Map();
+  const loadedPages = new Set();
+  const loadingPages = new Map();
+
+  // Companion skeletons: id -> { id, bundleName, atlas, skeletonData, skeleton, state, pageImgs, loadedPages, loadingPages }
+  const companions = new Map();
+  let activeCompanionId = null;
+  let animSpecs = [];
+  let curSpec = null;
   let curAnim = "";
+  let curLabel = "";
   let curDuration = 1.0;
+  let curTime = 0.0;
+
   let playing = true;
   let speed = 1.0;
   let zoom = 1.0;
@@ -61,18 +75,18 @@
   let isDarkBg = true;
   let texOk = 0;
   let texTotal = 0;
-  const pageImgs = new Map();
-  const loadedPages = new Set();
-  const loadingPages = new Map();
   let curExpr = "";
   let curSkins = [];
   let isExporting = false;
   let bounds = { x: 0, y: 120, w: 300, h: 300 };
+
   const urlParams = new URLSearchParams(window.location.search || "");
   const isLazyPages = urlParams.get("lazy") === "1";
+  const isMultiMode = urlParams.get("multi") === "1";
   let lastTs = 0;
   let rafId = 0;
   let glErrorReported = false;
+  const measureTmp = new Float32Array(2048);
 
   function setHud(text) {
     if (hud) {
@@ -138,18 +152,35 @@
     }
   }
 
-  function disposeAtlas() {
-    if (!atlas) return;
-    for (const p of atlas.pages) {
+  function disposeOneAtlas(targetAtlas) {
+    if (!targetAtlas) return;
+    for (const p of targetAtlas.pages) {
       if (p.texture && p.texture !== placeholderTex && !p.texture.__isPlaceholder) {
         try { if (typeof p.texture.dispose === "function") p.texture.dispose(); } catch (_) {}
       }
     }
+  }
+
+  function disposeAll() {
+    disposeOneAtlas(atlas);
     pageImgs.clear();
+    loadedPages.clear();
+    loadingPages.clear();
     atlas = null;
     skeleton = null;
     skeletonData = null;
     state = null;
+
+    for (const comp of companions.values()) {
+      disposeOneAtlas(comp.atlas);
+      if (comp.pageImgs) comp.pageImgs.clear();
+      if (comp.loadedPages) comp.loadedPages.clear();
+      if (comp.loadingPages) comp.loadingPages.clear();
+    }
+    companions.clear();
+    activeCompanionId = null;
+    animSpecs = [];
+    curSpec = null;
   }
 
   function makeSizedPlaceholder(page) {
@@ -177,9 +208,29 @@
     };
   }
 
-  function refreshMeshUVsForPage(pageName) {
-    if (!skeletonData) return;
-    for (const skin of skeletonData.skins) {
+  function buildSkeletonInstance(skelBuf, atlasText, defaultMix) {
+    const localAtlas = new spine.TextureAtlas(atlasText);
+    for (const reg of localAtlas.regions) {
+      if (reg.degrees === 270 && reg.page && reg.page.width > 0 && reg.page.height > 0) {
+        reg.u2 = (reg.x + reg.height) / reg.page.width;
+        reg.v2 = (reg.y + reg.width) / reg.page.height;
+      }
+    }
+    for (const page of localAtlas.pages) {
+      page.setTexture(makeSizedPlaceholder(page));
+    }
+    const bin = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(localAtlas));
+    const skData = bin.readSkeletonData(new Uint8Array(skelBuf));
+    const sk = new spine.Skeleton(skData);
+    const sd = new spine.AnimationStateData(skData);
+    sd.defaultMix = defaultMix;
+    const st = new spine.AnimationState(sd);
+    return { atlas: localAtlas, skeletonData: skData, skeleton: sk, state: st };
+  }
+
+  function refreshMeshUVsForSkeletonData(skData, pageName) {
+    if (!skData) return;
+    for (const skin of skData.skins) {
       for (const entry of skin.getAttachments()) {
         const att = entry.attachment;
         if (att && att instanceof spine.MeshAttachment && att.region && att.region.page && att.region.page.name === pageName) {
@@ -189,65 +240,170 @@
     }
   }
 
-  function recomputeBounds() {
-    if (!skeleton) return;
-    const tmp = new Float32Array(2048);
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const slot of skeleton.drawOrder) {
+  function measureSkeletonIntoBounds(sk, acc) {
+    if (!sk) return;
+    for (const slot of sk.drawOrder) {
       if (!slot.bone.active || slot.color.a <= 0.01) continue;
       const att = slot.getAttachment();
       if (!att) continue;
       if (att instanceof spine.RegionAttachment) {
-        att.computeWorldVertices(slot.bone, tmp, 0, 2);
+        att.computeWorldVertices(slot.bone, measureTmp, 0, 2);
         for (let i = 0; i < 8; i += 2) {
-          const x = tmp[i], y = tmp[i + 1];
-          if (x < minX) minX = x; if (x > maxX) maxX = x;
-          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          const x = measureTmp[i], y = measureTmp[i + 1];
+          if (x < acc.minX) acc.minX = x; if (x > acc.maxX) acc.maxX = x;
+          if (y < acc.minY) acc.minY = y; if (y > acc.maxY) acc.maxY = y;
         }
       } else if (att instanceof spine.MeshAttachment) {
         const need = att.worldVerticesLength;
-        const buf = need > tmp.length ? new Float32Array(need) : tmp;
+        const buf = need > measureTmp.length ? new Float32Array(need) : measureTmp;
         att.computeWorldVertices(slot, 0, need, buf, 0, 2);
         for (let i = 0; i < need; i += 2) {
           const x = buf[i], y = buf[i + 1];
-          if (x < minX) minX = x; if (x > maxX) maxX = x;
-          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (x < acc.minX) acc.minX = x; if (x > acc.maxX) acc.maxX = x;
+          if (y < acc.minY) acc.minY = y; if (y > acc.maxY) acc.maxY = y;
         }
       }
     }
-    if (isFinite(minX) && maxX > minX + 1 && maxY > minY + 1) {
+  }
+
+  function normalizeSpec(raw) {
+    if (!raw) return null;
+    if (typeof raw === "string") {
+      const hit = animSpecs.find(s => s.name === raw);
+      if (hit) return hit;
+      return { name: raw, label: raw, mainAnim: raw, mainAfter: "", companionId: "", companionAnim: "" };
+    }
+    const name = raw.name || raw.mainAnim || raw.main_anim || "";
+    const mainAnim = raw.mainAnim || raw.main_anim || name;
+    return {
+      name,
+      label: raw.label || name,
+      mainAnim,
+      mainAfter: raw.mainAfter || raw.main_after || "",
+      companionId: raw.companionId || raw.companion_id || "",
+      companionAnim: raw.companionAnim || raw.companion_anim || "",
+    };
+  }
+
+  function getActiveCompanion() {
+    return activeCompanionId ? (companions.get(activeCompanionId) || null) : null;
+  }
+
+  function resetTracksForSpec() {
+    if (!curSpec || !skeleton || !state || !skeletonData) return;
+    curTime = 0;
+    skeleton.setToSetupPose();
+    state.clearTracks();
+    const mName = curSpec.mainAnim || curSpec.name;
+    const mAnim = mName ? skeletonData.findAnimation(mName) : null;
+    if (mAnim) {
+      const hasAfter = !!(curSpec.mainAfter && skeletonData.findAnimation(curSpec.mainAfter));
+      const tr = state.setAnimation(0, mName, !hasAfter);
+      tr.mixDuration = 0;
+      if (hasAfter) {
+        const tr2 = state.addAnimation(0, curSpec.mainAfter, true, 0);
+        tr2.mixDuration = 0.08;
+      }
+    }
+    if (curExpr && skeletonData.findAnimation(curExpr)) {
+      state.setAnimation(1, curExpr, true);
+    }
+    state.apply(skeleton);
+    skeleton.updateWorldTransform();
+
+    const comp = getActiveCompanion();
+    if (comp && curSpec.companionAnim && comp.skeletonData.findAnimation(curSpec.companionAnim)) {
+      comp.skeleton.setToSetupPose();
+      comp.state.clearTracks();
+      const ctr = comp.state.setAnimation(0, curSpec.companionAnim, true);
+      ctr.mixDuration = 0;
+      comp.state.apply(comp.skeleton);
+      comp.skeleton.updateWorldTransform();
+    }
+  }
+
+  // Random-access exact time pose (ONLY used for scrubbing / multi-point bounds sampling / sticker export)
+  function applyAtTime(t) {
+    if (!curSpec || !skeleton || !state || !skeletonData) return;
+    const dur = Math.max(0.05, curDuration || 1.0);
+    const tt = ((t % dur) + dur) % dur;
+    curTime = tt;
+
+    skeleton.setToSetupPose();
+    state.clearTracks();
+    const mName = curSpec.mainAnim || curSpec.name;
+    const mAnim = mName ? skeletonData.findAnimation(mName) : null;
+    const mDur = mAnim ? Math.max(0.05, mAnim.duration || 0.05) : dur;
+    if (curSpec.mainAfter && tt >= mDur && skeletonData.findAnimation(curSpec.mainAfter)) {
+      const tr = state.setAnimation(0, curSpec.mainAfter, true);
+      tr.mixDuration = 0;
+      tr.trackTime = tt - mDur;
+    } else if (mAnim) {
+      const tr = state.setAnimation(0, mName, !curSpec.mainAfter);
+      tr.mixDuration = 0;
+      tr.trackTime = tt;
+    }
+    if (curExpr && skeletonData.findAnimation(curExpr)) {
+      const tr1 = state.setAnimation(1, curExpr, true);
+      tr1.mixDuration = 0;
+      tr1.trackTime = tt;
+    }
+    state.apply(skeleton);
+    skeleton.updateWorldTransform();
+
+    const comp = getActiveCompanion();
+    if (comp && curSpec.companionAnim && comp.skeletonData.findAnimation(curSpec.companionAnim)) {
+      comp.skeleton.setToSetupPose();
+      comp.state.clearTracks();
+      const ctr = comp.state.setAnimation(0, curSpec.companionAnim, true);
+      ctr.mixDuration = 0;
+      ctr.trackTime = tt;
+      comp.state.apply(comp.skeleton);
+      comp.skeleton.updateWorldTransform();
+    }
+  }
+
+  function recomputeBounds(singlePoseOnly) {
+    if (!skeleton) return;
+    const acc = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    const comp = getActiveCompanion();
+    if (singlePoseOnly || !comp) {
+      measureSkeletonIntoBounds(skeleton, acc);
+      if (comp && comp.skeleton) measureSkeletonIntoBounds(comp.skeleton, acc);
+    } else {
+      // Multi-point sample across the full combo clip so companion summons appearing mid-skill never clip!
+      const savedT = curTime || 0;
+      const dur = Math.max(0.1, curDuration || 1.0);
+      const samples = 10;
+      for (let i = 0; i <= samples; i++) {
+        applyAtTime((i / samples) * dur);
+        measureSkeletonIntoBounds(skeleton, acc);
+        if (comp.skeleton) measureSkeletonIntoBounds(comp.skeleton, acc);
+      }
+      applyAtTime(savedT);
+    }
+    if (isFinite(acc.minX) && acc.maxX > acc.minX + 1 && acc.maxY > acc.minY + 1) {
       bounds = {
-        x: (minX + maxX) * 0.5,
-        y: (minY + maxY) * 0.5,
-        w: Math.max(maxX - minX, 60),
-        h: Math.max(maxY - minY, 60),
+        x: (acc.minX + acc.maxX) * 0.5,
+        y: (acc.minY + acc.maxY) * 0.5,
+        w: Math.max(acc.maxX - acc.minX, 60),
+        h: Math.max(acc.maxY - acc.minY, 60),
       };
     } else {
       bounds = { x: 0, y: 200, w: 400, h: 400 };
     }
   }
 
-  function render2DFallback() {
-    if (!ctx2d || !skeleton) return;
-    resize();
-    const W = canvas.width, H = canvas.height;
-    ctx2d.setTransform(1, 0, 0, 1, 0, 0);
-    ctx2d.fillStyle = isDarkBg ? "#090d18" : "#e2e8f0";
-    ctx2d.fillRect(0, 0, W, H);
-    const { x, y, w, h } = bounds;
-    const scale = Math.min((W * 0.80) / Math.max(60, w), (H * 0.80) / Math.max(60, h)) * Math.max(0.2, zoom);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
-    const cx = W * 0.5 + panX * dpr;
-    const cy = H * 0.5 + panY * dpr;
+  function drawSkeleton2D(sk, imgsMap, cx, cy, x, y, scale) {
+    if (!sk || !ctx2d) return;
     const tmp = new Float32Array(8);
-    for (const slot of skeleton.drawOrder) {
+    for (const slot of sk.drawOrder) {
       if (!slot.bone.active || slot.color.a <= 0.01) continue;
       const att = slot.getAttachment();
       if (!(att instanceof spine.RegionAttachment) || !att.region || !att.region.page) continue;
-      const img = pageImgs.get(att.region.page.name);
+      const img = imgsMap.get(att.region.page.name);
       if (!img) continue;
       att.computeWorldVertices(slot.bone, tmp, 0, 2);
-      // Spine vertices: 0=BL, 1=UL, 2=UR, 3=BR (wait: region.offset/uvs map in world space)
       const p0x = cx + (tmp[0] - x) * scale, p0y = cy - (tmp[1] - y) * scale;
       const p1x = cx + (tmp[2] - x) * scale, p1y = cy - (tmp[3] - y) * scale;
       const p2x = cx + (tmp[4] - x) * scale, p2y = cy - (tmp[5] - y) * scale;
@@ -263,7 +419,27 @@
       ctx2d.drawImage(img, reg.x, reg.y, sw, sh, 0, 0, sw, sh);
       ctx2d.restore();
     }
-    setHud(`Canvas2D · ${curAnim} · 图集 ${texOk}/${texTotal}`);
+  }
+
+  function render2DFallback() {
+    if (!ctx2d || !skeleton) return;
+    resize();
+    const W = canvas.width, H = canvas.height;
+    ctx2d.setTransform(1, 0, 0, 1, 0, 0);
+    ctx2d.fillStyle = isDarkBg ? "#090d18" : "#e2e8f0";
+    ctx2d.fillRect(0, 0, W, H);
+    const { x, y, w, h } = bounds;
+    const scale = Math.min((W * 0.80) / Math.max(60, w), (H * 0.80) / Math.max(60, h)) * Math.max(0.2, zoom);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+    const cx = W * 0.5 + panX * dpr;
+    const cy = H * 0.5 + panY * dpr;
+    drawSkeleton2D(skeleton, pageImgs, cx, cy, x, y, scale);
+    const comp = getActiveCompanion();
+    if (comp && comp.skeleton) {
+      drawSkeleton2D(comp.skeleton, comp.pageImgs, cx, cy, x, y, scale);
+    }
+    const compTag = comp ? " · 双骨架合体" : "";
+    setHud(`Canvas2D · ${curLabel || curAnim}${compTag} · 图集 ${texOk}/${texTotal}`);
   }
 
   function render() {
@@ -284,7 +460,7 @@
     gl.clear(gl.COLOR_BUFFER_BIT);
     const { x, y, w, h } = bounds;
     const aspect = W / Math.max(1, H);
-    const pad = 1.24;
+    const pad = 1.22;
     const viewH = Math.max(h * pad, (w * pad) / aspect) / Math.max(0.2, zoom);
     const viewW = viewH * aspect;
     const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
@@ -297,6 +473,10 @@
     shader.setUniform4x4f(spine.Shader.MVP_MATRIX, mvp.values);
     batcher.begin(shader);
     renderer.draw(batcher, skeleton);
+    const comp = getActiveCompanion();
+    if (comp && comp.skeleton) {
+      renderer.draw(batcher, comp.skeleton);
+    }
     batcher.end();
     shader.unbind();
 
@@ -307,54 +487,219 @@
         console.warn("[SpineViewer] gl.getError() =", err);
       }
     }
-    setHud(`WebGL · ${curAnim} · 图集 ${texOk}/${texTotal} · 双指缩放/拖拽`);
+    const compTag = comp ? " · 双骨架合体" : "";
+    setHud(`WebGL · ${curLabel || curAnim}${compTag} · 图集 ${texOk}/${texTotal} · 双指缩放/拖拽`);
   }
 
   function tick(ts) {
     rafId = requestAnimationFrame(tick);
     if (!state || !skeleton) return;
-    const dt = lastTs ? Math.min(0.05, Math.max(0, (ts - lastTs) / 1000.0)) : 0.016;
+    const rawDt = lastTs ? Math.min(0.05, Math.max(0, (ts - lastTs) / 1000.0)) : 0.016;
     lastTs = ts;
     if (playing) {
-      state.update(dt * speed);
-      state.apply(skeleton);
-      skeleton.updateWorldTransform();
+      const dt = rawDt * speed;
+      const dur = Math.max(0.05, curDuration || 1.0);
+      const nextT = curTime + dt;
+      const comp = getActiveCompanion();
+      if (curSpec && curSpec.mainAfter && nextT >= dur) {
+        // Loop cleanly back to 0 once per cycle so main + companion stay locked in phase without per-frame GC
+        resetTracksForSpec();
+        const rem = nextT % dur;
+        if (rem > 0.0001) {
+          curTime = rem;
+          state.update(rem);
+          state.apply(skeleton);
+          skeleton.updateWorldTransform();
+          if (comp) {
+            comp.state.update(rem);
+            comp.state.apply(comp.skeleton);
+            comp.skeleton.updateWorldTransform();
+          }
+        }
+      } else {
+        // Zero-allocation native incremental 60FPS update
+        curTime = nextT % dur;
+        state.update(dt);
+        state.apply(skeleton);
+        skeleton.updateWorldTransform();
+        if (comp) {
+          comp.state.update(dt);
+          comp.state.apply(comp.skeleton);
+          comp.skeleton.updateWorldTransform();
+        }
+      }
     }
     render();
+  }
+
+  function recomputeLoadedTexCount() {
+    let ok = loadedPages.size;
+    for (const comp of companions.values()) {
+      ok += comp.loadedPages.size;
+    }
+    texOk = ok;
+  }
+
+  async function loadPagesForTarget(targetAtlas, targetSkData, imgsMap, loadedSet, loadingMap, pages, urlPrefix) {
+    const texErrors = [];
+    await Promise.all(pages.map(page => {
+      if (loadedSet.has(page.name)) return Promise.resolve();
+      if (loadingMap.has(page.name)) return loadingMap.get(page.name);
+      const pr = new Promise(resolve => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+          try {
+            if (targetAtlas) {
+              imgsMap.set(page.name, img);
+              if (!use2DFallback && gl) {
+                const tex = new spine.GLTexture(gl, img, false);
+                if (page.width > 0 && page.height > 0) {
+                  const pw = page.width, ph = page.height;
+                  tex.getImage = () => ({ width: pw, height: ph });
+                }
+                page.setTexture(tex);
+              }
+              refreshMeshUVsForSkeletonData(targetSkData, page.name);
+              loadedSet.add(page.name);
+              recomputeLoadedTexCount();
+            }
+          } catch (e) {
+            texErrors.push(page.name + ": " + (e && e.message ? e.message : e));
+          }
+          loadingMap.delete(page.name);
+          resolve();
+        };
+        img.onerror = () => {
+          texErrors.push("加载失败: " + page.name);
+          loadingMap.delete(page.name);
+          resolve();
+        };
+        img.src = urlPrefix + encodeURIComponent(page.name);
+      });
+      loadingMap.set(page.name, pr);
+      return pr;
+    }));
+    return texErrors;
+  }
+
+  async function loadAtlasPages(pages) {
+    return loadPagesForTarget(
+      atlas,
+      skeletonData,
+      pageImgs,
+      loadedPages,
+      loadingPages,
+      pages,
+      "https://seerskin.local/tex/",
+    );
+  }
+
+  function applyAnimSpecInternal(specRaw, skipRender) {
+    if (!state || !skeletonData || !specRaw) return;
+    const spec = normalizeSpec(specRaw);
+    if (!spec) return;
+    const mName = spec.mainAnim || spec.name;
+    const mAnim = mName ? skeletonData.findAnimation(mName) : null;
+    let maxDur = mAnim ? Math.max(0.05, mAnim.duration || 0.05) : 0.05;
+
+    activeCompanionId = null;
+    if (spec.companionId && spec.companionAnim && companions.has(spec.companionId)) {
+      const comp = companions.get(spec.companionId);
+      const cAnim = comp.skeletonData.findAnimation(spec.companionAnim);
+      if (cAnim) {
+        activeCompanionId = spec.companionId;
+        maxDur = Math.max(maxDur, cAnim.duration || 0.05);
+      }
+    }
+
+    curSpec = spec;
+    curAnim = spec.name || mName;
+    curLabel = spec.label || curAnim;
+    curDuration = Math.max(0.05, maxDur);
+
+    resetTracksForSpec();
+    recomputeBounds(false);
+    resetTracksForSpec();
+    if (!skipRender) render();
+  }
+
+  async function loadCompanionBundles(compMetaList) {
+    if (!Array.isArray(compMetaList) || compMetaList.length === 0) return [];
+    const loadedComps = [];
+    await Promise.all(compMetaList.map(async (cm) => {
+      if (!cm || !cm.id) return;
+      const cid = String(cm.id);
+      try {
+        const base = "https://seerskin.local/comp/" + encodeURIComponent(cid);
+        const [sResp, aResp] = await Promise.all([
+          fetch(base + "/skel"),
+          fetch(base + "/atlas"),
+        ]);
+        if (!sResp.ok || !aResp.ok) return;
+        const sBuf = await sResp.arrayBuffer();
+        const aText = await aResp.text();
+        const inst = buildSkeletonInstance(sBuf, aText, 0.08);
+        inst.id = cid;
+        inst.bundleName = cm.bundleName || "";
+        inst.pageImgs = new Map();
+        inst.loadedPages = new Set();
+        inst.loadingPages = new Map();
+        companions.set(cid, inst);
+        loadedComps.push(inst);
+      } catch (e) {
+        console.warn("[SpineViewer] companion load failed:", cid, e);
+      }
+    }));
+    return loadedComps;
   }
 
   async function boot() {
     try {
       if (!initRenderer()) return;
       setHud("正在读取骨骼与图集...");
-      const [skelResp, atlasResp] = await Promise.all([
+      const reqs = [
         fetch("https://seerskin.local/skel"),
         fetch("https://seerskin.local/atlas"),
-      ]);
+      ];
+      if (isMultiMode) {
+        reqs.push(fetch("https://seerskin.local/meta").catch(() => null));
+      }
+      const results = await Promise.all(reqs);
+      const skelResp = results[0];
+      const atlasResp = results[1];
+      const metaResp = isMultiMode ? results[2] : null;
+
       if (!skelResp.ok || !atlasResp.ok) {
         throw new Error("读取 Spine 资源失败 (" + skelResp.status + "/" + atlasResp.status + ")");
       }
       const skelBuf = await skelResp.arrayBuffer();
       const atlasText = await atlasResp.text();
-      disposeAtlas();
-
-      atlas = new spine.TextureAtlas(atlasText);
-      for (const reg of atlas.regions) {
-        if (reg.degrees === 270 && reg.page && reg.page.width > 0 && reg.page.height > 0) {
-          reg.u2 = (reg.x + reg.height) / reg.page.width;
-          reg.v2 = (reg.y + reg.width) / reg.page.height;
-        }
+      let metaObj = null;
+      if (metaResp && metaResp.ok) {
+        try { metaObj = await metaResp.json(); } catch (_) { metaObj = null; }
       }
-      for (const page of atlas.pages) page.setTexture(makeSizedPlaceholder(page));
 
-      const bin = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(atlas));
-      skeletonData = bin.readSkeletonData(new Uint8Array(skelBuf));
-      skeleton = new spine.Skeleton(skeletonData);
-      const sd = new spine.AnimationStateData(skeletonData);
-      sd.defaultMix = 0.1;
-      state = new spine.AnimationState(sd);
+      disposeAll();
+      const mainInst = buildSkeletonInstance(skelBuf, atlasText, 0.1);
+      atlas = mainInst.atlas;
+      skeletonData = mainInst.skeletonData;
+      skeleton = mainInst.skeleton;
+      state = mainInst.state;
+
+      // Load companion skeletons if provided by /meta
+      let loadedComps = [];
+      if (metaObj && Array.isArray(metaObj.companions) && metaObj.companions.length > 0) {
+        loadedComps = await loadCompanionBundles(metaObj.companions);
+      }
 
       const anims = skeletonData.animations.map(a => a.name);
+      if (metaObj && Array.isArray(metaObj.animations) && metaObj.animations.length > 0) {
+        animSpecs = metaObj.animations.map(normalizeSpec).filter(Boolean);
+      } else {
+        animSpecs = anims.map(a => ({ name: a, label: a, mainAnim: a, mainAfter: "", companionId: "", companionAnim: "" }));
+      }
+
       const initAnimParam = urlParams.get("anim") || "";
       const initExprParam = urlParams.get("expr") || "";
       const initSkinsParam = urlParams.get("skins") || "";
@@ -368,41 +713,72 @@
         } catch (_) {}
       }
 
-      const pick = (initAnimParam && anims.includes(initAnimParam))
-        ? initAnimParam
-        : (anims.includes("await") ? "await" : (anims.includes("stay") ? "stay" : (anims.includes("wait") ? "wait" : (anims.includes("standby") ? "standby" : (anims.includes("idle") ? "idle" : (anims[0] || ""))))));
-      curAnim = pick;
-      if (pick) {
-        const animObj = skeletonData.findAnimation(pick);
-        if (animObj) {
-          curDuration = Math.max(0.05, animObj.duration || 1.0);
-          state.setAnimation(0, pick, true);
-        }
-      }
       if (initExprParam && anims.includes(initExprParam)) {
         curExpr = initExprParam;
-        state.setAnimation(1, initExprParam, true);
       }
-      if (pick || curExpr) {
+
+      let pickSpec = null;
+      if (initAnimParam) {
+        pickSpec = animSpecs.find(s => s.name === initAnimParam || s.mainAnim === initAnimParam) || null;
+      }
+      if (!pickSpec) {
+        for (const cand of ["await", "stay", "wait", "standby", "idle"]) {
+          pickSpec = animSpecs.find(s => s.name === cand || s.mainAnim === cand) || null;
+          if (pickSpec) break;
+        }
+      }
+      if (!pickSpec && animSpecs.length > 0) {
+        pickSpec = animSpecs[0];
+      }
+
+      if (pickSpec) {
+        applyAnimSpecInternal(pickSpec, true);
+      } else if (curExpr) {
+        state.setAnimation(1, curExpr, true);
         state.apply(skeleton);
         skeleton.updateWorldTransform();
       }
 
       texOk = 0;
-      texTotal = atlas.pages.length;
       const pagesToLoad = isLazyPages ? collectActivePages() : atlas.pages;
-      if (isLazyPages) texTotal = pagesToLoad.length;
-      const texErrors = await loadAtlasPages(pagesToLoad);
+      texTotal = pagesToLoad.length;
+      for (const comp of loadedComps) {
+        texTotal += comp.atlas.pages.length;
+      }
 
-      console.log("[SpineViewer] loaded pages:", texOk + "/" + texTotal, "anims:", anims.length, "use2D:", use2DFallback);
+      const loadTasks = [loadAtlasPages(pagesToLoad)];
+      for (const comp of loadedComps) {
+        const compPrefix = "https://seerskin.local/comp/" + encodeURIComponent(comp.id) + "/tex/";
+        loadTasks.push(
+          loadPagesForTarget(
+            comp.atlas,
+            comp.skeletonData,
+            comp.pageImgs,
+            comp.loadedPages,
+            comp.loadingPages,
+            comp.atlas.pages,
+            compPrefix,
+          )
+        );
+      }
+      const errLists = await Promise.all(loadTasks);
+      const texErrors = errLists.flat();
+
+      console.log(
+        "[SpineViewer] loaded pages:", texOk + "/" + texTotal,
+        "anims:", animSpecs.length,
+        "companions:", loadedComps.length,
+        "use2D:", use2DFallback,
+      );
       if (texOk === 0 && texTotal > 0) {
         reportError("所有 Spine 贴图页加载失败: " + texErrors.join("; "));
       }
 
-      recomputeBounds();
+      recomputeBounds(false);
+      resetTracksForSpec();
       render();
       if (window.AndroidBridge && typeof window.AndroidBridge.onLoaded === "function") {
-        window.AndroidBridge.onLoaded(JSON.stringify(anims), pick);
+        window.AndroidBridge.onLoaded(JSON.stringify(animSpecs.map(s => s.name)), curAnim);
       }
       lastTs = 0;
       if (!rafId) rafId = requestAnimationFrame(tick);
@@ -460,102 +836,28 @@
     return list.length > 0 ? list : atlas.pages.slice(0, 3);
   }
 
-  async function loadAtlasPages(pages) {
-    const texErrors = [];
-    await Promise.all(pages.map(page => {
-      if (loadedPages.has(page.name)) return Promise.resolve();
-      if (loadingPages.has(page.name)) return loadingPages.get(page.name);
-      const pr = new Promise(resolve => {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
-          try {
-            if (atlas) {
-              pageImgs.set(page.name, img);
-              if (!use2DFallback && gl) {
-                const tex = new spine.GLTexture(gl, img, false);
-                if (page.width > 0 && page.height > 0) {
-                  const pw = page.width, ph = page.height;
-                  tex.getImage = () => ({ width: pw, height: ph });
-                }
-                page.setTexture(tex);
-              }
-              refreshMeshUVsForPage(page.name);
-              loadedPages.add(page.name);
-              texOk = loadedPages.size;
-            }
-          } catch (e) {
-            texErrors.push(page.name + ": " + (e && e.message ? e.message : e));
-          }
-          loadingPages.delete(page.name);
-          resolve();
-        };
-        img.onerror = () => {
-          texErrors.push("加载失败: " + page.name);
-          loadingPages.delete(page.name);
-          resolve();
-        };
-        img.src = "https://seerskin.local/tex/" + encodeURIComponent(page.name);
-      });
-      loadingPages.set(page.name, pr);
-      return pr;
-    }));
-    return texErrors;
-  }
-
-  function sampleAnimationUnionBounds(animName, exprName, sampleSteps) {
+  function sampleAnimationUnionBounds(sampleSteps) {
     if (!skeleton || !state || !skeletonData) return { ...bounds };
-    const animObj = skeletonData.findAnimation(animName);
-    const dur = animObj ? Math.max(0.05, animObj.duration || 1.0) : 1.0;
     const savedPlaying = playing;
+    const savedT = curTime;
     playing = false;
-    state.setAnimation(0, animName, true);
-    if (exprName && skeletonData.findAnimation(exprName)) {
-      state.setAnimation(1, exprName, true);
-    } else {
-      state.clearTrack(1);
-    }
-    const tmp = new Float32Array(2048);
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const dur = Math.max(0.05, curDuration || 1.0);
+    const acc = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    const comp = getActiveCompanion();
     const steps = Math.max(4, sampleSteps || 12);
     for (let s = 0; s < steps; s++) {
-      const t = (dur * s) / steps;
-      const tr0 = state.getCurrent(0);
-      if (tr0) tr0.trackTime = t;
-      const tr1 = state.getCurrent(1);
-      if (tr1) tr1.trackTime = t;
-      state.apply(skeleton);
-      skeleton.updateWorldTransform();
-      for (const slot of skeleton.drawOrder) {
-        if (!slot.bone.active || slot.color.a <= 0.01) continue;
-        const att = slot.getAttachment();
-        if (!att) continue;
-        if (att instanceof spine.RegionAttachment) {
-          att.computeWorldVertices(slot.bone, tmp, 0, 2);
-          for (let i = 0; i < 8; i += 2) {
-            const x = tmp[i], y = tmp[i + 1];
-            if (x < minX) minX = x; if (x > maxX) maxX = x;
-            if (y < minY) minY = y; if (y > maxY) maxY = y;
-          }
-        } else if (att instanceof spine.MeshAttachment) {
-          const need = att.worldVerticesLength;
-          const buf = need > tmp.length ? new Float32Array(need) : tmp;
-          att.computeWorldVertices(slot, 0, need, buf, 0, 2);
-          for (let i = 0; i < need; i += 2) {
-            const x = buf[i], y = buf[i + 1];
-            if (x < minX) minX = x; if (x > maxX) maxX = x;
-            if (y < minY) minY = y; if (y > maxY) maxY = y;
-          }
-        }
-      }
+      applyAtTime((dur * s) / steps);
+      measureSkeletonIntoBounds(skeleton, acc);
+      if (comp && comp.skeleton) measureSkeletonIntoBounds(comp.skeleton, acc);
     }
+    applyAtTime(savedT);
     playing = savedPlaying;
-    if (isFinite(minX) && maxX > minX + 1 && maxY > minY + 1) {
+    if (isFinite(acc.minX) && acc.maxX > acc.minX + 1 && acc.maxY > acc.minY + 1) {
       return {
-        x: (minX + maxX) * 0.5,
-        y: (minY + maxY) * 0.5,
-        w: Math.max(maxX - minX, 60),
-        h: Math.max(maxY - minY, 60),
+        x: (acc.minX + acc.maxX) * 0.5,
+        y: (acc.minY + acc.maxY) * 0.5,
+        w: Math.max(acc.maxX - acc.minX, 60),
+        h: Math.max(acc.maxY - acc.minY, 60),
       };
     }
     return { ...bounds };
@@ -565,6 +867,7 @@
     if (isExporting || !skeleton || !state || !atlas) return;
     isExporting = true;
     const savedPlaying = playing;
+    const savedT = curTime;
     playing = false;
     const size = Math.max(128, Math.min(512, Number(sizePx) || 320));
     const targetFps = Math.max(6, Math.min(24, Number(fps) || 14));
@@ -574,8 +877,8 @@
     let expGl = null;
     const savedPageTextures = new Map();
     const expTextures = [];
+    const comp = getActiveCompanion();
     try {
-      // Ensure active pages are loaded
       const activePages = collectActivePages();
       await loadAtlasPages(activePages);
 
@@ -604,29 +907,34 @@
       expGl.disable(expGl.CULL_FACE);
       expGl.enable(expGl.BLEND);
 
-      // Swap atlas page textures to export GL context temporarily
       const tiny = document.createElement("canvas");
       tiny.width = 2; tiny.height = 2;
       const expPlaceholder = new spine.GLTexture(expGl, tiny, false);
       expTextures.push(expPlaceholder);
-      for (const page of atlas.pages) {
-        savedPageTextures.set(page, page.texture);
-        const img = pageImgs.get(page.name);
-        if (img) {
-          const t = new spine.GLTexture(expGl, img, false);
-          if (page.width > 0 && page.height > 0) {
-            const pw = page.width, ph = page.height;
-            t.getImage = () => ({ width: pw, height: ph });
+
+      function bindAtlasToExpGl(targetAtlas, imgsMap) {
+        if (!targetAtlas) return;
+        for (const page of targetAtlas.pages) {
+          savedPageTextures.set(page, page.texture);
+          const img = imgsMap.get(page.name);
+          if (img) {
+            const t = new spine.GLTexture(expGl, img, false);
+            if (page.width > 0 && page.height > 0) {
+              const pw = page.width, ph = page.height;
+              t.getImage = () => ({ width: pw, height: ph });
+            }
+            page.setTexture(t);
+            expTextures.push(t);
+          } else {
+            page.setTexture(expPlaceholder);
           }
-          page.setTexture(t);
-          expTextures.push(t);
-        } else {
-          page.setTexture(expPlaceholder);
         }
       }
+      bindAtlasToExpGl(atlas, pageImgs);
+      if (comp) bindAtlasToExpGl(comp.atlas, comp.pageImgs);
 
       const box = (mode === "gif")
-        ? sampleAnimationUnionBounds(curAnim, curExpr, 12)
+        ? sampleAnimationUnionBounds(12)
         : { ...bounds };
       const pad = 1.18;
       const span = Math.max(box.w * pad, box.h * pad);
@@ -635,26 +943,13 @@
       let frameCount = 1;
       let dur = curDuration;
       if (mode === "gif") {
-        const animObj = skeletonData.findAnimation(curAnim);
-        dur = animObj ? Math.max(0.2, Math.min(maxDur, animObj.duration || 1.0)) : 1.0;
+        dur = Math.max(0.2, Math.min(maxDur, curDuration || 1.0));
         frameCount = Math.max(6, Math.min(48, Math.round(dur * targetFps)));
-        state.setAnimation(0, curAnim, true);
-        if (curExpr && skeletonData.findAnimation(curExpr)) {
-          state.setAnimation(1, curExpr, true);
-        } else {
-          state.clearTrack(1);
-        }
       }
 
       for (let fi = 0; fi < frameCount; fi++) {
         if (mode === "gif") {
-          const t = (dur * fi) / frameCount;
-          const tr0 = state.getCurrent(0);
-          if (tr0) tr0.trackTime = t;
-          const tr1 = state.getCurrent(1);
-          if (tr1) tr1.trackTime = t;
-          state.apply(skeleton);
-          skeleton.updateWorldTransform();
+          applyAtTime((dur * fi) / frameCount);
         }
         expGl.viewport(0, 0, size, size);
         expGl.clearColor(0, 0, 0, 0);
@@ -664,6 +959,9 @@
         expShader.setUniform4x4f(spine.Shader.MVP_MATRIX, expMvp.values);
         expBatcher.begin(expShader);
         expRenderer.draw(expBatcher, skeleton);
+        if (comp && comp.skeleton) {
+          expRenderer.draw(expBatcher, comp.skeleton);
+        }
         expBatcher.end();
         expShader.unbind();
         expGl.finish();
@@ -673,7 +971,6 @@
         if (window.AndroidBridge && typeof window.AndroidBridge.onExportFrame === "function") {
           window.AndroidBridge.onExportFrame(fi, frameCount, b64);
         }
-        // Yield briefly every 4 frames so UI stays responsive
         if ((fi & 3) === 3) {
           await new Promise(r => setTimeout(r, 0));
         }
@@ -689,7 +986,6 @@
         reportError("导出失败: " + (e && e.message ? e.message : e));
       }
     } finally {
-      // Restore main GL textures cleanly
       for (const [page, origTex] of savedPageTextures.entries()) {
         page.setTexture(origTex);
       }
@@ -702,6 +998,7 @@
           if (ext) ext.loseContext();
         }
       } catch (_) {}
+      applyAtTime(savedT);
       playing = savedPlaying;
       isExporting = false;
       render();
@@ -762,16 +1059,13 @@
 
   window.SeerSpine = {
     setAnim(name) {
-      if (!state || !skeletonData || !name) return;
-      const animObj = skeletonData.findAnimation(name);
-      if (!animObj) return;
-      curAnim = name;
-      curDuration = Math.max(0.05, animObj.duration || 1.0);
-      state.setAnimation(0, name, true);
-      state.apply(skeleton);
-      skeleton.updateWorldTransform();
-      recomputeBounds();
-      render();
+      if (!name) return;
+      applyAnimSpecInternal(name, false);
+    },
+    setAnimSpec(specOrJson) {
+      if (!specOrJson) return;
+      const obj = typeof specOrJson === "string" ? JSON.parse(specOrJson) : specOrJson;
+      applyAnimSpecInternal(obj, false);
     },
     setPlaying(p) {
       playing = !!p;
@@ -786,10 +1080,17 @@
       render();
     },
     seekRatio(r) {
-      if (!state) return;
+      if (!state || !skeleton) return;
+      const ratio = Math.max(0, Math.min(1, Number(r) || 0));
+      if (curSpec && (curSpec.mainAfter || activeCompanionId)) {
+        applyAtTime(ratio * Math.max(0.05, curDuration || 1.0));
+        render();
+        return;
+      }
       const tr = state.getCurrent(0);
       if (!tr) return;
-      tr.trackTime = Math.max(0, Math.min(1, Number(r) || 0)) * curDuration;
+      curTime = ratio * curDuration;
+      tr.trackTime = curTime;
       state.apply(skeleton);
       skeleton.updateWorldTransform();
       render();
@@ -819,7 +1120,7 @@
         const pages = collectActivePages();
         texTotal = Math.max(texTotal, pages.length);
         await loadAtlasPages(pages);
-        recomputeBounds();
+        recomputeBounds(false);
         render();
       } catch (e) {
         reportError("切换混血部件失败: " + (e && e.message ? e.message : e));
