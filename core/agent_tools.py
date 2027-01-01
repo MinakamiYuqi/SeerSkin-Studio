@@ -1689,9 +1689,9 @@ def _tool_install_uploaded_file(ctrl: Any, args: Dict[str, Any]) -> Dict[str, An
 
     if action == "compile_and_install_swf":
         pid = _clean_pid(args.get("target_pid"), "目标精灵 ID")
-        quality = str(args.get("quality") or "hd_4k").strip().lower()
-        zoom = 2.0 if quality == "ultra_8k" else 1.5
-        max_atlas = 8192 if quality == "ultra_8k" else 4096
+        quality = str(args.get("quality") or "ultra_8k").strip().lower()
+        zoom = 1.5 if quality == "hd_4k" else 2.0
+        max_atlas = 8192
 
         def _compile_and_install() -> Dict[str, Any]:
             comp = swfc.compile_swf_to_bundle(
@@ -1773,9 +1773,9 @@ def _tool_install_community_swf(ctrl: Any, args: Dict[str, Any]) -> Dict[str, An
     if not swf_id:
         raise AgentToolError("请提供云端社区 SWF 编号 (swf_id)，可先用 list_builtin_and_community_skins 查询")
     pid = _clean_pid(args.get("target_pid"), "目标精灵 ID")
-    quality = str(args.get("quality") or "hd_4k").strip().lower()
-    zoom = 2.0 if quality == "ultra_8k" else 1.5
-    max_atlas = 8192 if quality == "ultra_8k" else 4096
+    quality = str(args.get("quality") or "ultra_8k").strip().lower()
+    zoom = 1.5 if quality == "hd_4k" else 2.0
+    max_atlas = 8192
 
     def _run_pipeline() -> Dict[str, Any]:
         dl = cswf.download_community_swf(swf_id, droot, log=ctrl.log)
@@ -2344,8 +2344,8 @@ _TOOL_DEFS: List[ToolDef] = [
                 },
                 "quality": {
                     "type": "string",
-                    "enum": ["hd_4k", "ultra_8k"],
-                    "description": "仅编译 .swf 时生效，默认 hd_4k",
+                    "enum": ["ultra_8k", "hd_4k"],
+                    "description": "仅编译 .swf 时生效，默认 ultra_8k（2.0x + 8K 图集上限，最清晰防压糊）",
                 },
             },
             "required": ["file_path"],
@@ -2364,8 +2364,8 @@ _TOOL_DEFS: List[ToolDef] = [
                 "target_pid": {"type": "string", "description": "目标精灵数字编号（如 3430）"},
                 "quality": {
                     "type": "string",
-                    "enum": ["hd_4k", "ultra_8k"],
-                    "description": "编译清晰度，默认 hd_4k",
+                    "enum": ["ultra_8k", "hd_4k"],
+                    "description": "编译清晰度，默认 ultra_8k（2.0x + 8K 图集上限，最清晰防压糊）",
                 },
             },
             "required": ["swf_id", "target_pid"],
@@ -2623,7 +2623,7 @@ def describe_tool_action(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     elif name == "install_community_swf":
         sid = str(a.get("swf_id") or a.get("skin_id") or "")
         tpid = str(a.get("target_pid") or "")
-        q = str(a.get("quality") or "hd_4k")
+        q = str(a.get("quality") or "ultra_8k")
         title = "一键下载编译并安装社区 SWF"
         summary = f"从云展厅下载「{sid}」高清编译（{q}）并安装到精灵 #{tpid}"
         details = [f"展厅条目：{sid}", f"目标精灵：#{tpid}", f"画质：{q}"]
