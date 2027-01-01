@@ -16,6 +16,11 @@ _win7_shim = _os.path.join(_os.path.dirname(_sys.executable), "api-ms-win-core-p
 if _os.path.isfile(_win7_shim):
     binaries.append((_win7_shim, "."))
 hiddenimports = [
+    "core.agent_tools",
+    "core.ai_asset_radar",
+    "core.ai_copilot",
+    "core.ai_providers",
+    "core.ai_stickers",
     "core.anim_preview",
     "core.app_updater",
     "core.atlas_parts",
@@ -29,6 +34,7 @@ hiddenimports = [
     "core.game_env",
     "core.head_service",
     "core.littlehero_studio",
+    "core.mcp_server",
     "core.media_ui_studio",
     "core.mintmark_studio",
     "core.modes_catalog",

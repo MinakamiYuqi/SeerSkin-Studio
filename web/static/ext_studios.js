@@ -1772,6 +1772,7 @@
         standalone_bg: e.category === "room_bg" ? "基地小屋壁纸" : "巅峰全景背景",
         battle_scene_bg: "实机对战背景",
         ui_canvas_sprite: "界面实机拼图",
+        ui_any_sprite: "✨ AI 万能贴图",
         ui_sprite: uiPackBadge[e.pack_id] || "大厅/登录UI",
       };
       const badge = badgeMap[e.kind] || "界面定制";

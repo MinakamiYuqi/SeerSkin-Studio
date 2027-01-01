@@ -17,6 +17,11 @@ import traceback
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
+from core import agent_tools as atools
+from core import ai_asset_radar as ar
+from core import ai_copilot as aicop
+from core import ai_providers as aip
+from core import ai_stickers as astk
 from core import anim_preview as anim_p
 from core import app_updater as app_upd
 from core import atlas_parts as ap
@@ -28,6 +33,7 @@ from core import community_swf as cswf
 from core import config_diff_tables as cdt
 from core import game_env as ge
 from core import littlehero_studio as lhs
+from core import mcp_server as mcps
 from core import media_ui_studio as mus
 from core import mintmark_studio as mms
 from core import modes_catalog as mc
@@ -64,6 +70,7 @@ class StudioController:
         self._busy_lock = threading.Lock()
         self._swf_job_lock = threading.Lock()
         self._staged_preview_map: Dict[str, str] = {}
+        self._ai_staged_files: set[str] = set()
         self._swf_job: Optional[Dict[str, Any]] = None
         self._swf_cancel_event = threading.Event()
         self._cswf_dl_lock = threading.Lock()
@@ -102,6 +109,7 @@ class StudioController:
             log_fn=self.log,
         )
         self.replay_watcher.start()
+        self.copilot = aicop.CopilotManager(self)
 
     def _save_config(self) -> None:
         self._config["game_root"] = self.game_root
@@ -4872,6 +4880,13 @@ class StudioController:
                     self._staged_preview_map.pop(old_k, None)
             self._staged_preview_map[pid_tok] = ap
             preview_url = f"/api/temp_upload_preview?id={pid_tok}"
+        try:
+            real_ap = os.path.realpath(ap)
+            if len(self._ai_staged_files) > 256:
+                self._ai_staged_files.clear()
+            self._ai_staged_files.add(real_ap)
+        except Exception:
+            pass
         return {
             "path": ap,
             "orig_name": orig_name,
@@ -4973,6 +4988,155 @@ class StudioController:
     def api_radar_latest(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         return ur.get_latest_additions_overview(self.game_root, self.engine.data_root)
 
+    # ------------------------------------------------------------------
+    # AI Copilot, Dual Provider Config & MCP Server Info (v2.1)
+    # ------------------------------------------------------------------
+    def _resolve_saved_ai_key(self, role: str, raw_key: str) -> str:
+        k = str(raw_key or "").strip()
+        if k in ("", "__SAVED__", "__KEEP__") or "****" in k:
+            saved = aip.get_ai_config(self._config.get("ai_config"), mask_keys=False)
+            sec = saved.get("image" if role == "image" else "llm") or {}
+            return str(sec.get("api_key") or "").strip()
+        return k
+
+    def api_ai_config_get(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return aip.get_ai_config(self._config.get("ai_config"), mask_keys=True)
+
+    def api_ai_config_save(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        merged = aip.merge_ai_config(self._config.get("ai_config"), payload or {})
+        self._config["ai_config"] = merged
+        self._save_config()
+        self.log("[AI配置] 已保存本地 AI 模型配置（密钥仅保存在本机 studio_config.json）")
+        return aip.get_ai_config(merged, mask_keys=True)
+
+    def api_ai_fetch_models(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        role = str(payload.get("role") or "llm").strip().lower()
+        if role not in ("llm", "image"):
+            role = "llm"
+        saved = aip.get_ai_config(self._config.get("ai_config"), mask_keys=False)
+        sec = saved.get(role) or {}
+        base_url = str(payload.get("base_url") or sec.get("base_url") or "").strip()
+        api_key = self._resolve_saved_ai_key(role, str(payload.get("api_key") or ""))
+        protocol = str(payload.get("protocol") or sec.get("protocol") or "auto").strip()
+        use_proxy = str(payload.get("use_proxy") or sec.get("use_proxy") or "auto").strip()
+        return aip.fetch_models(role, base_url, api_key, protocol=protocol, use_proxy=use_proxy)
+
+    def api_ai_test_connection(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        role = str(payload.get("role") or "llm").strip().lower()
+        if role not in ("llm", "image"):
+            role = "llm"
+        saved = aip.get_ai_config(self._config.get("ai_config"), mask_keys=False)
+        base_sec = dict(saved.get(role) or {})
+        override = payload.get("config") if isinstance(payload.get("config"), dict) else {}
+        merged_sec = dict(base_sec)
+        for k, v in override.items():
+            if k == "api_key":
+                merged_sec["api_key"] = self._resolve_saved_ai_key(role, str(v or ""))
+            elif v is not None:
+                merged_sec[k] = v
+        return aip.test_connection(role, merged_sec)
+
+    def api_ai_upload_image(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        import base64
+        import io
+        from PIL import Image
+
+        raw_data = str(payload.get("data_url") or payload.get("base64") or "").strip()
+        orig_name = str(payload.get("filename") or "image.png").strip()
+        if not raw_data:
+            raise aip.AIProviderError("缺少图片数据")
+        if "," in raw_data and raw_data.lower().startswith("data:"):
+            raw_data = raw_data.split(",", 1)[1]
+        try:
+            raw_bytes = base64.b64decode(raw_data, validate=False)
+        except Exception as e:
+            raise aip.AIProviderError(f"图片 Base64 解码失败：{e}") from e
+        if not raw_bytes or len(raw_bytes) > 16 * 1024 * 1024:
+            raise aip.AIProviderError("图片大小需在 1B ~ 16MB 之间")
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as im0:
+                im = im0.convert("RGBA")
+                w, h = im.size
+                buf = io.BytesIO()
+                im.save(buf, format="PNG", compress_level=2)
+                png_bytes = buf.getvalue()
+        except Exception as e:
+            raise aip.AIProviderError(f"无法解析图片文件（请上传 PNG/JPG/WebP 等常见格式）：{e}") from e
+
+        up_dir = os.path.join(self.engine.data_root, "exports", "ai_uploads")
+        os.makedirs(up_dir, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fn = f"up_{ts}_{secrets.token_hex(4)}.png"
+        abs_path = os.path.abspath(os.path.join(up_dir, fn))
+        ge.atomic_write_bytes(abs_path, png_bytes)
+        try:
+            self._ai_staged_files.add(os.path.realpath(abs_path))
+        except Exception:
+            pass
+        self.log(f"[AI助手] 已上传图片附件：{fn} ({w}×{h})")
+        return {
+            "path": abs_path,
+            "filename": fn,
+            "orig_name": os.path.basename(orig_name) or fn,
+            "url": f"/api/ai_media/uploads/{fn}",
+            "width": w,
+            "height": h,
+        }
+
+    def api_ai_chat_send(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        sid = str(payload.get("session_id") or "default").strip() or "default"
+        msg = str(payload.get("message") or "").strip()
+        raw_atts = payload.get("attachments")
+        attachments = raw_atts if isinstance(raw_atts, list) else []
+        auto_approve = payload.get("auto_approve") if "auto_approve" in payload else None
+        if not msg and not attachments:
+            raise aip.AIProviderError("请输入消息内容或附带图片")
+        res = self.copilot.send_message(
+            sid,
+            msg,
+            attachments=attachments,
+            auto_approve=(bool(auto_approve) if auto_approve is not None else None),
+        )
+        if res.get("refresh_state"):
+            try:
+                res["state"] = self.get_state()
+            except Exception:
+                pass
+        return res
+
+    def api_ai_chat_approve(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        sid = str(payload.get("session_id") or "default").strip() or "default"
+        aid = str(payload.get("approval_id") or "").strip()
+        approved = bool(payload.get("approved", False))
+        approve_all = bool(payload.get("approve_all", False))
+        res = self.copilot.approve_action(sid, aid, approved, approve_all=approve_all)
+        if approved and res.get("refresh_state"):
+            try:
+                res["state"] = self.get_state()
+            except Exception:
+                pass
+        return res
+
+    def api_ai_chat_reset(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        sid = str(payload.get("session_id") or "default").strip() or "default"
+        return self.copilot.reset_session(sid)
+
+    def api_ai_chat_history(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        sid = str(payload.get("session_id") or "default").strip() or "default"
+        return self.copilot.get_session_history(sid)
+
+    def api_ai_mcp_info(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        info = mcps.build_mcp_client_snippets()
+        info["tools"] = atools.list_tools()
+        return info
+
+    def api_ai_pick_sticker_dir(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        chosen = self._tk_dialog("folder", title="选择本地自定义表情包文件夹（含 GIF / PNG / WebP）")
+        if not chosen:
+            return {"cancelled": True}
+        cnt = len(astk.scan_custom_sticker_dir(chosen))
+        return {"cancelled": False, "custom_dir": chosen, "count": cnt}
+
     def dispatch(self, method: str, payload: Dict[str, Any]) -> Any:
         fn = getattr(self, f"api_{method}", None)
         if fn is None or not callable(fn):
@@ -5045,6 +5209,7 @@ def start_local_server(
                 "/static/universal_upload_studio.js",
                 "/static/compare_slider.js",
                 "/static/v2_studios.js",
+                "/static/ai_copilot.js",
             ):
                 static_map = {
                     "/favicon.ico": ("icon.ico", "image/x-icon"),
@@ -5116,6 +5281,10 @@ def start_local_server(
                     ),
                     "/static/v2_studios.js": (
                         "v2_studios.js",
+                        "application/javascript; charset=utf-8",
+                    ),
+                    "/static/ai_copilot.js": (
+                        "ai_copilot.js",
                         "application/javascript; charset=utf-8",
                     ),
                 }
@@ -5334,6 +5503,65 @@ def start_local_server(
                 self.send_header("Cache-Control", "public, max-age=86400")
                 self.end_headers()
                 self.wfile.write(png_b)
+                return
+
+            if path.startswith("/api/ai_sticker/custom/"):
+                fn = unquote(path[len("/api/ai_sticker/custom/") :]).strip("/")
+                raw_ai = (ctrl._config or {}).get("ai_config")
+                stk_cfg = (aip.get_ai_config(raw_ai, mask_keys=True).get("stickers") or {})
+                fp = astk.resolve_custom_sticker_file(str(stk_cfg.get("custom_dir") or ""), fn)
+                if not fp:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                ext = os.path.splitext(fp)[1].lower()
+                ct_type = {
+                    ".gif": "image/gif",
+                    ".png": "image/png",
+                    ".webp": "image/webp",
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                }.get(ext, "application/octet-stream")
+                with open(fp, "rb") as f:
+                    data = f.read()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ct_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            if path.startswith("/api/ai_media/"):
+                rest = unquote(path[len("/api/ai_media/") :]).strip("/")
+                segs = rest.split("/", 1)
+                if len(segs) != 2 or segs[0] not in ("generated", "previews", "uploads"):
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid AI media path")
+                    return
+                sub_map = {"generated": "ai_generated", "previews": "ai_previews", "uploads": "ai_uploads"}
+                fn = os.path.basename(segs[1])
+                fp = os.path.join(ctrl.engine.data_root, "exports", sub_map[segs[0]], fn)
+                if not fn or not os.path.isfile(fp):
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                ext = os.path.splitext(fn)[1].lower()
+                ct_type = {
+                    ".png": "image/png",
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                    ".webp": "image/webp",
+                }.get(ext, "application/octet-stream")
+                with open(fp, "rb") as f:
+                    data = f.read()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ct_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
                 return
 
             if path.startswith("/api/exported_media/"):
@@ -6734,6 +6962,9 @@ def start_local_server(
                 prof_m.ProfileManagerError,
                 bi.BatchImportError,
                 ads.AvatarDressupError,
+                aip.AIProviderError,
+                atools.AgentToolError,
+                ar.AssetRadarError,
             ) as e:
                 ctrl.log(f"[错误] {e}")
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": str(e)})

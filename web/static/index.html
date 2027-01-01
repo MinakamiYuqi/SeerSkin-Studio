@@ -1015,6 +1015,7 @@ html, body {
         <span class="path-badge" id="topbar-path" title="">未设置游戏目录</span>
       </div>
       <div class="topbar-actions">
+        <button class="btn btn-sm btn-teal" onclick="window.AiCopilot && window.AiCopilot.toggle()" title="打开内置 AI 副驾驶与 MCP 接口配置">✨ AI 助手</button>
         <button class="btn btn-sm" onclick="openNoticeModal()">📢 公告<span id="notice-upd-dot" style="display:none;margin-left:5px;font-size:10.5px;padding:1px 6px;border-radius:999px;background:rgba(16,185,129,0.22);color:#10b981;font-weight:700">有新版</span></button>
         <button class="btn btn-sm" onclick="browseGameDir()">📁 选择目录</button>
         <button class="btn btn-sm" onclick="refreshState()">🔄 刷新</button>
@@ -8998,5 +8999,6 @@ async function repairAllHeadBundles() {
 <script src="/static/battle_result_studio.js"></script>
 <script src="/static/compare_slider.js"></script>
 <script src="/static/v2_studios.js"></script>
+<script src="/static/ai_copilot.js"></script>
 </body>
 </html>

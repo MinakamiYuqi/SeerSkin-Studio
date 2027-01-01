@@ -3326,7 +3326,7 @@ def restore_media_ui_entry(
                         sfx_clips: List[str] = []
                         strip_lobby_vid = False
                         for e in blist:
-                            if e.get("kind") in ("ui_sprite", "ui_canvas_sprite", "startup_image") and e.get("item"):
+                            if e.get("kind") in ("ui_sprite", "ui_canvas_sprite", "ui_any_sprite", "startup_image") and e.get("item"):
                                 nm = str(e["item"])
                                 rep_imgs[nm] = uap.extract_sprite_or_texture_png(bak_bytes, nm)
                             elif e.get("kind") == "lobby_bg" and e.get("prefix"):
@@ -3636,6 +3636,22 @@ def reload_inactive_media_ui(
                     reloaded += 1
                 else:
                     failed.append(f"{e.get('label', eid)}: 缺少缓存壁纸，请重新替换一次")
+            elif k == "ui_any_sprite" and e.get("bundle_name") and (e.get("item") or e.get("item_name")):
+                from . import ai_asset_radar as ar
+                if cp and os.path.isfile(cp):
+                    ar.replace_any_ui_sprite(
+                        norm,
+                        data_root,
+                        str(e["bundle_name"]),
+                        str(e.get("item") or e.get("item_name")),
+                        cp,
+                        fit_mode=str(e.get("fit_mode") or "contain"),
+                        label=str(e.get("source_desc") or ""),
+                        log=log,
+                    )
+                    reloaded += 1
+                else:
+                    failed.append(f"{e.get('label', eid)}: 缺少缓存贴图，请重新替换一次")
             elif k == "ui_canvas_sprite" and e.get("bundle_name") and e.get("item"):
                 from . import ui_layout_composer as ulc
                 if cp and os.path.isfile(cp):

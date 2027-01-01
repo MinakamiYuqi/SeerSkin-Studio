@@ -3,6 +3,7 @@
 Usage:
     python app.py                   # Launch native Edge WebView2 desktop window (falls back to browser)
     python app.py --browser         # Launch in default web browser
+    python app.py --mcp             # Run stdio JSON-RPC 2.0 MCP Server for external AI agents
     python app.py --game <path>     # Override initial game root (useful for sandbox testing)
 """
 
@@ -101,16 +102,27 @@ def _has_webview2_runtime() -> bool:
 
 
 def main() -> None:
-    _ensure_stdio()
-    _set_win_app_id()
     parser = argparse.ArgumentParser(description="SeerSkin Studio - 免费开源赛尔号换肤与自制皮肤工作台")
     parser.add_argument("--browser", action="store_true", help="使用系统默认浏览器打开界面")
     parser.add_argument("--headless", action="store_true", help="仅启动本地 HTTP 服务，不打开桌面窗口或浏览器（用于自动化验收）")
+    parser.add_argument("--mcp", action="store_true", help="以标准 stdio JSON-RPC 2.0 MCP Server 模式运行（供 Antigravity / Claude / Cursor / dsh 等 AI 接入）")
     parser.add_argument("--port", type=int, default=0, help="指定本地监听端口（默认随机空闲端口）")
     parser.add_argument("--game", type=str, default="", help="指定游戏根目录（如测试用副本目录）")
     parser.add_argument("--data", type=str, default="", help="指定备份与数据目录")
     parser.add_argument("--keep-console", action="store_true", help="保留调试控制台窗口")
     args = parser.parse_args()
+
+    if args.mcp:
+        from core.mcp_server import run_mcp_stdio_server
+
+        code = run_mcp_stdio_server(
+            game_root_override=args.game or None,
+            data_root=args.data or None,
+        )
+        raise SystemExit(code)
+
+    _ensure_stdio()
+    _set_win_app_id()
 
     if not args.keep_console and not args.browser:
         _hide_console_if_owned()
